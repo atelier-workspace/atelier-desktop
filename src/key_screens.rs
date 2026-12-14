@@ -1,15 +1,14 @@
-//! The two screens of the recovery phrase (ADR 0007 in the docs
-//! repository):
+//! The screens that open a workspace which can't open by itself (ADR 0007
+//! in the docs repository):
 //!
-//! - [`RecoveryPhraseScreen`]: shown before a workspace is created (or
-//!   encrypted for the first time): the 24 words to keep somewhere safe. It
-//!   is the last screen of the onboarding window (see `onboarding`);
 //! - [`UnlockScreen`]: when the phrase is needed (the key isn't on this
 //!   computer, or the keys file is missing): the user types or pastes it;
 //! - [`MissingDatabaseScreen`]: when the pages (`workspace.db`) are missing:
 //!   put them back, or start over with the same phrase.
 //!
-//! Each other screen is its own small window. Once done, a screen opens the
+//! The phrase of a new workspace is shown by `onboarding`.
+//!
+//! Each screen is its own small window. Once done, a screen opens the
 //! editor window and closes its own. Simple and functional for now: their final
 //! design comes from the Figma prototype.
 
@@ -17,168 +16,16 @@ use std::path::PathBuf;
 
 use atelier_core::{
     BackupError, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedFolder, MissingDatabase,
-    NewWorkspace, OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
+    OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
 };
 use gpui::{
-    App, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    PathPromptOptions, Render, SharedString, Window, div, prelude::*, px,
+    App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, PathPromptOptions, Render,
+    SharedString, Window, div, prelude::*, px,
 };
 use zeroize::Zeroizing;
 
 use crate::startup::ready_to_show;
 use crate::{theme, window_frame};
-
-// --- The phrase to keep ---------------------------------------------------------
-
-/// Shows the 24 words of a new workspace's recovery phrase. The workspace is
-/// created, and the editor opens, only after the user says the phrase is
-/// stored somewhere safe.
-pub struct RecoveryPhraseScreen {
-    new_workspace: Box<NewWorkspace>,
-    /// Where the new workspace's key goes.
-    vault: Box<dyn KeyVault>,
-    words: Vec<&'static str>,
-    /// Whether the words were copied (the button says so).
-    copied: bool,
-    /// Whether the user ticked "I have stored it somewhere safe".
-    confirmed: bool,
-    /// Why the workspace couldn't be created, under the button.
-    error: Option<SharedString>,
-}
-
-impl RecoveryPhraseScreen {
-    /// A screen showing the phrase of `new_workspace`, then creating it with
-    /// its key in `vault`.
-    pub fn new(new_workspace: Box<NewWorkspace>, vault: Box<dyn KeyVault>) -> Self {
-        Self {
-            words: new_workspace.phrase().words(),
-            new_workspace,
-            vault,
-            copied: false,
-            confirmed: false,
-            error: None,
-        }
-    }
-
-    fn copy_words(&mut self, cx: &mut Context<Self>) {
-        let text = Zeroizing::new(self.words.join(" "));
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-        self.copied = true;
-        cx.notify();
-    }
-
-    /// Creates the workspace and opens it. A failed creation is said here,
-    /// and "Continue" tries again with the same phrase.
-    fn continue_to_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.confirmed {
-            return;
-        }
-        match self.new_workspace.create(self.vault.as_mut()) {
-            Ok(workspace) => match ready_to_show(workspace) {
-                Ok((workspace, start_page)) => {
-                    crate::open_editor_window(workspace, start_page, cx);
-                    window.remove_window();
-                }
-                Err(failure) => {
-                    crate::open_failure_window(failure, cx);
-                    window.remove_window();
-                }
-            },
-            Err(error) => {
-                self.error = Some(sentence(&error.to_string()).into());
-                cx.notify();
-            }
-        }
-    }
-}
-
-impl Render for RecoveryPhraseScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let word_grid =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .children(self.words.iter().enumerate().map(|(index, word)| {
-                    div()
-                        .w(px(120.))
-                        .flex()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .bg(theme::palette(cx).hover)
-                        .child(
-                            div()
-                                .w(px(20.))
-                                .text_color(theme::palette(cx).text_muted)
-                                .child(format!("{}", index + 1)),
-                        )
-                        .child(*word)
-                }));
-        let checkbox = div()
-            .id("confirm")
-            .debug_selector(|| "confirm".to_string())
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .cursor_pointer()
-            .child(
-                div()
-                    .size(px(16.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(theme::palette(cx).stroke_strong)
-                    .when(self.confirmed, |checkbox| {
-                        checkbox
-                            .bg(theme::palette(cx).check)
-                            .border_color(theme::palette(cx).check)
-                    }),
-            )
-            .child("I have stored it somewhere safe")
-            .on_click(cx.listener(|screen, _, _, cx| {
-                screen.confirmed = !screen.confirmed;
-                cx.notify();
-            }));
-
-        // The onboarding window draws the frame around this.
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .w(px(540.))
-            .child(title("Your recovery phrase"))
-            .child(explanation("These 24 words open your workspace on another computer, or if this Mac's keychain is lost. \
-                 Store them in a password manager (Apple Passwords, Bitwarden, 1Password…) or on paper. \
-                 They are shown only now: nobody, not even Atelier, can find them again.", cx))
-            .child(word_grid)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(
-                        button("copy", if self.copied { "Copied" } else { "Copy the words" }, false, cx)
-                            .on_click(cx.listener(|screen, _, _, cx| screen.copy_words(cx))),
-                    ),
-            )
-            .child(checkbox)
-            .child(
-                div().flex().child(
-                    button("continue", "Continue", self.confirmed, cx).on_click(cx.listener(
-                        |screen, _, window, cx| screen.continue_to_workspace(window, cx),
-                    )),
-                ),
-            )
-            .when_some(self.error.clone(), |screen, error| {
-                screen.child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(theme::palette(cx).danger)
-                        .child(error),
-                )
-            })
-    }
-}
 
 // --- The phrase to type ---------------------------------------------------------
 

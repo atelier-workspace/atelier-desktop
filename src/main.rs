@@ -60,8 +60,8 @@ use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
 use gpui::{
     App, Bounds, Context, Focusable, FontWeight, Menu, MenuItem, QuitMode, Render, SharedString,
-    TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, actions, div, point,
-    prelude::*, px, size,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point, prelude::*, px,
+    size,
 };
 use startup::Startup;
 
@@ -277,16 +277,6 @@ fn updated_from() -> Option<String> {
     file.record_launch(crate::build_kind::APP_VERSION)
 }
 
-/// Opens a small window (the recovery phrase screens, messages) with the
-/// app's transparent title bar, and brings the app forward.
-fn open_small_window<V: Render + 'static>(
-    window_size: gpui::Size<gpui::Pixels>,
-    cx: &mut App,
-    build_view: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V>,
-) -> gpui::WindowHandle<V> {
-    open_window_of_kind(WindowKind::Normal, window_size, cx, build_view)
-}
-
 /// Opens the onboarding of a new workspace (see `onboarding`), in a window
 /// that stays above the others.
 fn open_onboarding_window(
@@ -295,29 +285,25 @@ fn open_onboarding_window(
     cx: &mut App,
 ) {
     let (width, height) = theme::ONBOARDING_WINDOW_SIZE;
-    open_window_of_kind(
-        WindowKind::Floating,
-        size(px(width), px(height)),
-        cx,
-        |_, cx| {
-            cx.new(|cx| {
-                let mut onboarding = onboarding::Onboarding::new(new_workspace, vault, cx);
-                // Without a home folder, the look isn't remembered.
-                if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
-                    onboarding.use_preferences_file(preferences_file);
-                }
-                onboarding
-            })
-        },
-    );
-    onboarding::stay_visible_when_inactive();
+    open_small_window(size(px(width), px(height)), cx, |window, cx| {
+        cx.new(|cx| {
+            // The "System" tint follows an accent changed meanwhile.
+            system_accent::follow(window, cx);
+            let mut onboarding = onboarding::Onboarding::new(new_workspace, vault, cx);
+            // Without a home folder, the look isn't remembered.
+            if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
+                onboarding.use_preferences_file(preferences_file);
+            }
+            onboarding
+        })
+    });
+    onboarding::float_until_used();
 }
 
-/// Opens a centred window of a fixed size with the app's transparent title
-/// bar, and brings the app forward. `kind` says how it stacks with the other
-/// windows.
-fn open_window_of_kind<V: Render + 'static>(
-    kind: WindowKind,
+/// Opens a small window (the onboarding, the key screens, messages): centred,
+/// of a fixed size, with the app's transparent title bar, and brings the app
+/// forward.
+fn open_small_window<V: Render + 'static>(
     window_size: gpui::Size<gpui::Pixels>,
     cx: &mut App,
     build_view: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V>,
@@ -329,7 +315,8 @@ fn open_window_of_kind<V: Render + 'static>(
                 // The app moves its windows itself (`window_frame::drag_area`).
                 app_owns_titlebar_drag: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                kind,
+                // Their content is laid out for this size.
+                is_resizable: false,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Atelier".into()),
                     appears_transparent: true,

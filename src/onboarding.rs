@@ -4,49 +4,77 @@
 //! - [`OnboardingStep`]: the screens, in the order they are shown;
 //! - [`Onboarding`]: the window's content, the current screen and the bar
 //!   that moves between screens;
-//! - `appearance`: light or dark, and the tint.
+//! - `appearance`: light or dark, and the tint;
+//! - `phrase`: the recovery phrase, explained, shown and checked;
+//! - `print`: its words sent to the printer (macOS).
 //!
-//! The last screen is the recovery phrase ([`RecoveryPhraseScreen`]). Nothing
-//! of the workspace is written before the user says the phrase is stored:
-//! only then is it created and opened in the editor.
+//! The last screens are those of the recovery phrase (`phrase`). Nothing of
+//! the workspace is written before its words were checked: only then is it
+//! created and opened in the editor.
 
 mod appearance;
+mod phrase;
+#[cfg(any(target_os = "macos", test))]
+mod print;
 
 use atelier_core::{KeyVault, NewWorkspace};
-use gpui::{Context, Entity, Window, div, img, prelude::*, px};
+use gpui::{Context, FocusHandle, Window, div, img, prelude::*, px};
 
-use crate::key_screens::{RecoveryPhraseScreen, button, screen_frame, title};
+use crate::editor::full_background;
+use crate::key_screens::{button, screen_frame, title};
 use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, Appearance, TintChoice};
 use crate::window_frame;
+use phrase::Phrase;
 
 /// What Atelier is, on the first screen.
 const WELCOME_TEXT: &str = "Your pages, databases and whiteboards, kept on this computer and \
     encrypted. No account, and nothing to sign up to.";
 
-/// Keeps the onboarding window on screen while another app is in front: the
-/// user goes to their password manager to store the phrase. macOS hides a
-/// floating window of an inactive app unless told otherwise. Call it once
-/// the window is open.
+/// Puts the onboarding window above the others, so that it is seen at
+/// launch. Call it once the window is open, while it is the only one.
+///
+/// It stays an ordinary window, not a floating panel: macOS can't bring a
+/// panel back from the app's Dock icon once minimised there.
 #[cfg(target_os = "macos")]
-pub fn stay_visible_when_inactive() {
+pub fn float_until_used() {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
+    move_windows(NSNormalWindowLevel, NSFloatingWindowLevel);
+}
+
+/// Lets other windows come in front of the onboarding window, from the first
+/// time the user uses it.
+#[cfg(target_os = "macos")]
+fn stop_floating() {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
+    move_windows(NSFloatingWindowLevel, NSNormalWindowLevel);
+}
+
+/// Moves the app's windows stacked at `from` to `to`, leaving those the
+/// system stacks elsewhere where they are.
+#[cfg(target_os = "macos")]
+fn move_windows(from: objc2_app_kit::NSWindowLevel, to: objc2_app_kit::NSWindowLevel) {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSFloatingWindowLevel};
+    use objc2_app_kit::NSApplication;
 
     // Windows belong to the main thread; GPUI opens them there.
     let Some(main_thread) = MainThreadMarker::new() else {
         return;
     };
     for window in NSApplication::sharedApplication(main_thread).windows() {
-        if window.level() == NSFloatingWindowLevel {
-            window.setHidesOnDeactivate(false);
+        if window.level() == from {
+            window.setLevel(to);
         }
     }
 }
 
-/// Only macOS hides the windows of an inactive app.
+/// Elsewhere, the window system decides how windows stack.
 #[cfg(not(target_os = "macos"))]
-pub fn stay_visible_when_inactive() {}
+pub fn float_until_used() {}
+
+/// Elsewhere, the window system decides how windows stack.
+#[cfg(not(target_os = "macos"))]
+fn stop_floating() {}
 
 /// One screen of the onboarding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,20 +83,43 @@ enum OnboardingStep {
     Welcome,
     /// Light or dark, and the tint.
     Appearance,
+    /// What the recovery phrase is for.
+    PhraseExplanation,
     /// The 24 words to keep.
-    RecoveryPhrase,
+    PhraseWords,
+    /// Three of them typed back.
+    PhraseCheck,
 }
 
 impl OnboardingStep {
     /// Every screen, first to last.
-    const ALL: [Self; 3] = [Self::Welcome, Self::Appearance, Self::RecoveryPhrase];
+    const ALL: [Self; 5] = [
+        Self::Welcome,
+        Self::Appearance,
+        Self::PhraseExplanation,
+        Self::PhraseWords,
+        Self::PhraseCheck,
+    ];
 
     /// The place of this screen in [`Self::ALL`].
     fn index(self) -> usize {
         match self {
             Self::Welcome => 0,
             Self::Appearance => 1,
-            Self::RecoveryPhrase => 2,
+            Self::PhraseExplanation => 2,
+            Self::PhraseWords => 3,
+            Self::PhraseCheck => 4,
+        }
+    }
+
+    /// The button that leaves this screen forward.
+    fn next_label(self) -> &'static str {
+        match self {
+            Self::Welcome => "Get started",
+            Self::Appearance => "Continue",
+            Self::PhraseExplanation => "Show my 24 words",
+            Self::PhraseWords => "I've saved them",
+            Self::PhraseCheck => "Open Atelier",
         }
     }
 
@@ -88,7 +139,11 @@ impl OnboardingStep {
 pub struct Onboarding {
     step: OnboardingStep,
     /// Kept from one screen to another, so that going back forgets nothing.
-    recovery_phrase: Entity<RecoveryPhraseScreen>,
+    phrase: Phrase,
+    /// Takes the keyboard, for the words typed back.
+    focus_handle: FocusHandle,
+    /// Whether the user has used the window: it no longer stays on top.
+    used: bool,
     /// Where the chosen look is kept; without one it only lasts until the
     /// app closes.
     preferences_file: Option<PreferencesFile>,
@@ -104,8 +159,18 @@ impl Onboarding {
     ) -> Self {
         Self {
             step: OnboardingStep::Welcome,
-            recovery_phrase: cx.new(|_| RecoveryPhraseScreen::new(new_workspace, vault)),
+            phrase: Phrase::new(new_workspace, vault),
+            focus_handle: cx.focus_handle(),
             preferences_file: None,
+            used: false,
+        }
+    }
+
+    /// The first click or key: from then on the window stacks like any other.
+    fn note_use(&mut self) {
+        if !self.used {
+            self.used = true;
+            stop_floating();
         }
     }
 
@@ -142,10 +207,20 @@ impl Onboarding {
         }
     }
 
-    fn show(&mut self, step: Option<OnboardingStep>, cx: &mut Context<Self>) {
+    fn show(&mut self, step: Option<OnboardingStep>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(step) = step {
             self.step = step;
+            self.phrase.wake_caret();
+            window.focus(&self.focus_handle, cx);
             cx.notify();
+        }
+    }
+
+    /// The footer's main button: the next screen, or the end.
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.step.next() {
+            Some(step) => self.show(Some(step), window, cx),
+            None => self.create_workspace(window, cx),
         }
     }
 
@@ -178,12 +253,8 @@ impl Onboarding {
                 theme::palette(cx).stroke_strong
             })
         });
-        // The recovery phrase has its own button, under the words.
-        let next_label = match self.step {
-            OnboardingStep::Welcome => Some("Get started"),
-            OnboardingStep::Appearance => Some("Continue"),
-            OnboardingStep::RecoveryPhrase => None,
-        };
+        // The last button waits for the words to be checked.
+        let next_is_ready = self.step != OnboardingStep::PhraseCheck || self.phrase.is_verified();
         // Both sides have the same width, to keep the dots in the middle.
         let side = || div().flex().w(px(140.));
 
@@ -192,16 +263,22 @@ impl Onboarding {
             .items_center()
             .justify_between()
             .child(side().when(previous.is_some(), |side| {
-                side.child(button("onboarding-back", "Back", false, cx).on_click(
-                    cx.listener(move |onboarding, _, _, cx| onboarding.show(previous, cx)),
-                ))
+                side.child(
+                    button("onboarding-back", "Back", false, cx).on_click(cx.listener(
+                        move |onboarding, _, window, cx| onboarding.show(previous, window, cx),
+                    )),
+                )
             }))
             .child(div().flex().gap(px(6.)).children(dots))
-            .child(side().justify_end().when_some(next_label, |side, label| {
-                side.child(button("onboarding-next", label, true, cx).on_click(
-                    cx.listener(|onboarding, _, _, cx| onboarding.show(onboarding.step.next(), cx)),
-                ))
-            }))
+            .child(
+                side().justify_end().child(
+                    button("onboarding-next", self.step.next_label(), true, cx)
+                        .when(!next_is_ready, |next| next.opacity(0.4))
+                        .on_click(
+                            cx.listener(|onboarding, _, window, cx| onboarding.go_on(window, cx)),
+                        ),
+                ),
+            )
     }
 }
 
@@ -210,9 +287,24 @@ impl Render for Onboarding {
         let content = match self.step {
             OnboardingStep::Welcome => self.welcome(cx).into_any_element(),
             OnboardingStep::Appearance => appearance::screen(cx).into_any_element(),
-            OnboardingStep::RecoveryPhrase => self.recovery_phrase.clone().into_any_element(),
+            OnboardingStep::PhraseExplanation => phrase::explanation_screen(cx).into_any_element(),
+            OnboardingStep::PhraseWords => {
+                phrase::words_screen(&self.phrase, cx).into_any_element()
+            }
+            OnboardingStep::PhraseCheck => {
+                let caret_opacity = self.blink_caret(window, cx);
+                phrase::check_screen(&self.phrase, caret_opacity, cx).into_any_element()
+            }
         };
         let screen = screen_frame(window, cx)
+            .track_focus(&self.focus_handle)
+            .capture_any_mouse_down(cx.listener(|onboarding, _, _, _| onboarding.note_use()))
+            .on_key_down(cx.listener(|onboarding, event, window, cx| {
+                onboarding.note_use();
+                if onboarding.step == OnboardingStep::PhraseCheck {
+                    onboarding.type_word(event, window, cx);
+                }
+            }))
             .child(
                 div()
                     .flex_1()
@@ -222,15 +314,36 @@ impl Render for Onboarding {
                     .justify_center()
                     .child(content),
             )
-            .child(self.footer(cx));
-        window_frame::frame(screen, window, cx)
+            .child(self.footer(cx))
+            // The strip that moves the window: on macOS the app declares it
+            // (on Linux, `screen_frame` already has one).
+            .when(cfg!(target_os = "macos"), |screen| {
+                screen.child(
+                    window_frame::drag_area("onboarding-drag-area", window, cx)
+                        .debug_selector(|| "onboarding-drag-area".to_string())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(theme::TOP_BAR_HEIGHT)),
+                )
+            });
+        // The app's dotted sheet, under the screen.
+        let corners = window_frame::corner_radii(window);
+        let sheet = window_frame::round_like_window(div(), corners)
+            .relative()
+            .size_full()
+            .bg(theme::palette(cx).app_background)
+            .child(full_background())
+            .child(screen.relative().bg(gpui::transparent_black()));
+        window_frame::frame(sheet, window, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use atelier_core::{MemoryKeyVault, OpenedFolder, open_workspace_folder};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -279,7 +392,7 @@ mod tests {
     #[test]
     fn the_first_step_has_no_previous_and_the_last_no_next() {
         assert_eq!(OnboardingStep::Welcome.previous(), None);
-        assert_eq!(OnboardingStep::RecoveryPhrase.next(), None);
+        assert_eq!(OnboardingStep::PhraseCheck.next(), None);
     }
 
     #[gpui::test]
@@ -287,20 +400,134 @@ mod tests {
         let cx = onboarding(cx);
         assert!(cx.debug_bounds("onboarding-welcome").is_some());
         assert!(cx.debug_bounds("onboarding-back").is_none());
-        assert!(cx.debug_bounds("continue").is_none());
+        assert!(cx.debug_bounds("onboarding-words").is_none());
     }
+
+    /// Every screen after the welcome, by the name of its content.
+    const LATER_SCREENS: [&str; 4] = [
+        "onboarding-appearance",
+        "onboarding-explanation",
+        "onboarding-words",
+        "onboarding-check",
+    ];
 
     #[gpui::test]
     fn the_screens_come_in_order_and_back_returns(cx: &mut TestAppContext) {
         let cx = onboarding(cx);
-        click("onboarding-next", cx);
-        assert!(cx.debug_bounds("onboarding-appearance").is_some());
-        click("onboarding-next", cx);
-        assert!(cx.debug_bounds("continue").is_some(), "the phrase screen");
-        click("onboarding-back", cx);
-        assert!(cx.debug_bounds("onboarding-appearance").is_some());
+        for screen in LATER_SCREENS {
+            click("onboarding-next", cx);
+            assert!(cx.debug_bounds(screen).is_some(), "{screen}");
+        }
+        for screen in LATER_SCREENS.iter().rev().skip(1) {
+            click("onboarding-back", cx);
+            assert!(cx.debug_bounds(screen).is_some(), "{screen}");
+        }
         click("onboarding-back", cx);
         assert!(cx.debug_bounds("onboarding-welcome").is_some());
+    }
+
+    /// Types `word` on the check screen.
+    fn type_text(word: &str, cx: &mut VisualTestContext) {
+        for letter in word.chars() {
+            cx.simulate_keystrokes(&letter.to_string());
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn only_the_right_words_pass_the_check(cx: &mut TestAppContext) {
+        let (root, view, cx) = new_onboarding(cx);
+        for _ in LATER_SCREENS {
+            click("onboarding-next", cx);
+        }
+        let asked = view.read_with(cx, |onboarding, _| {
+            onboarding
+                .phrase
+                .asked
+                .map(|place| onboarding.phrase.words[place])
+        });
+
+        type_text("wrong", cx);
+        // The last button does nothing: no workspace is written.
+        click("onboarding-next", cx);
+        assert!(cx.debug_bounds("onboarding-check").is_some());
+        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
+        for _ in 0.."wrong".len() {
+            cx.simulate_keystrokes("backspace");
+        }
+
+        for (field, word) in asked.into_iter().enumerate() {
+            if field > 0 {
+                cx.simulate_keystrokes("tab");
+            }
+            type_text(word, cx);
+        }
+        assert!(view.read_with(cx, |onboarding, _| onboarding.phrase.is_verified()));
+    }
+
+    #[gpui::test]
+    fn the_caret_is_in_the_field_the_keyboard_writes_in(cx: &mut TestAppContext) {
+        let (_root, _, cx) = new_onboarding(cx);
+        for _ in LATER_SCREENS {
+            click("onboarding-next", cx);
+        }
+        let field = cx.debug_bounds("onboarding-word-0").expect("drawn");
+        let empty_caret = cx.debug_bounds("onboarding-caret-0").expect("drawn");
+        // At the start of an empty field.
+        assert!(empty_caret.left() - field.left() < px(12.));
+        type_text("abc", cx);
+        let typed_caret = cx.debug_bounds("onboarding-caret-0").expect("drawn");
+        assert!(typed_caret.left() > empty_caret.left(), "after the letters");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("onboarding-caret-0").is_none());
+        assert!(cx.debug_bounds("onboarding-caret-1").is_some());
+    }
+
+    #[gpui::test]
+    fn copied_words_leave_the_clipboard_after_a_minute(cx: &mut TestAppContext) {
+        let (_root, _, cx) = new_onboarding(cx);
+        for _ in 0..3 {
+            click("onboarding-next", cx);
+        }
+        let held = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+        #[cfg(target_os = "macos")]
+        assert!(cx.debug_bounds("onboarding-print").is_some());
+        click("onboarding-copy", cx);
+        assert_eq!(held(cx).map(|text| text.split(' ').count()), Some(24));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(61));
+        cx.run_until_parked();
+        assert_eq!(held(cx).unwrap_or_default(), "");
+
+        // Something else copied meanwhile is left alone.
+        click("onboarding-copy", cx);
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("mine".to_string()))
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(61));
+        cx.run_until_parked();
+        assert_eq!(held(cx).as_deref(), Some("mine"));
+    }
+
+    #[gpui::test]
+    fn the_window_stops_floating_at_the_first_use(cx: &mut TestAppContext) {
+        let (_root, view, cx) = new_onboarding(cx);
+        assert!(!view.read_with(cx, |onboarding, _| onboarding.used));
+        click("onboarding-next", cx);
+        assert!(view.read_with(cx, |onboarding, _| onboarding.used));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_top_of_the_window_moves_it(cx: &mut TestAppContext) {
+        let cx = onboarding(cx);
+        let area = cx.debug_bounds("onboarding-drag-area").expect("drawn");
+        assert_eq!(area.top(), px(0.));
+        assert!(area.size.height > px(0.));
     }
 
     #[gpui::test]
@@ -335,20 +562,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_phrase_fits_above_the_bar_in_the_real_window(cx: &mut TestAppContext) {
+    fn every_screen_fits_above_the_bar_in_the_real_window(cx: &mut TestAppContext) {
         let cx = onboarding(cx);
         let (width, height) = theme::ONBOARDING_WINDOW_SIZE;
         cx.simulate_resize(gpui::size(px(width), px(height)));
-        click("onboarding-next", cx);
-        let appearance = cx.debug_bounds("onboarding-appearance").expect("drawn");
-        assert!(appearance.left() >= px(0.) && appearance.right() <= px(width));
-        click("onboarding-next", cx);
-        let last_of_phrase = cx.debug_bounds("continue").expect("drawn");
-        let bar = cx.debug_bounds("onboarding-back").expect("drawn");
-        assert!(
-            last_of_phrase.bottom() <= bar.top(),
-            "{last_of_phrase:?} {bar:?}"
-        );
-        assert!(bar.bottom() <= px(height), "{bar:?}");
+        for screen in LATER_SCREENS {
+            click("onboarding-next", cx);
+            let content = cx.debug_bounds(screen).expect("drawn");
+            let bar = cx.debug_bounds("onboarding-back").expect("drawn");
+            assert!(
+                content.left() >= px(0.) && content.right() <= px(width),
+                "{screen}: {content:?}"
+            );
+            assert!(content.top() >= px(0.), "{screen}: {content:?}");
+            assert!(content.bottom() <= bar.top(), "{screen}: {content:?}");
+            assert!(bar.bottom() <= px(height), "{screen}: {bar:?}");
+        }
     }
 }

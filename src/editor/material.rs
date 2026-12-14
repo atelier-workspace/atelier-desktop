@@ -80,6 +80,11 @@ pub(super) fn app_background(page_left: f32, page_top: f32) -> impl IntoElement 
         .child(paper_grain(PaperCorners::Square, theme::BACKGROUND_GRAIN))
 }
 
+/// The sheet with no page on it: dots and grain over the whole window.
+pub(crate) fn full_background() -> impl IntoElement {
+    app_background(f32::INFINITY, 0.)
+}
+
 /// Whether a dot shows: left of the page, or above it when the tab bar has
 /// pushed it down. The page's rounded corners show the dots under them.
 fn is_background_dot_seen(x: f32, y: f32, page_left: f32, page_top: f32) -> bool {
