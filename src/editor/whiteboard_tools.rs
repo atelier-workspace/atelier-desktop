@@ -12,10 +12,10 @@
 //! - Everything is placed on the dots of the board.
 
 use atelier_core::{
-    BlockFont, BoardTable, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect,
-    CanvasSize, Connector, ConnectorEnd, ConnectorRoute, DOCUMENT_CARD_SIZE, DocumentDisplay,
-    DocumentId, DocumentKind, ElementId, ElementKind, FILE_CARD_SIZE, NEW_TABLE_SIZE, OptionColor,
-    PropertyType, SECTION_SIZE, SHAPE_SIZE, Shape, ShapeForm, StrokeTool, TEXT_SIZE,
+    BlockFont, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize,
+    Connector, ConnectorEnd, ConnectorRoute, DOCUMENT_CARD_SIZE, DocumentDisplay, DocumentId,
+    DocumentKind, ElementId, ElementKind, FILE_CARD_SIZE, NEW_TABLE_SIZE, OptionColor,
+    PropertyType, SECTION_SIZE, SHAPE_SIZE, Shape, ShapeForm, StrokeTool, TEXT_SIZE, TextTable,
     WhiteboardElement,
 };
 use gpui::{
@@ -201,7 +201,7 @@ impl BoardTool {
                 title: "Section".to_string(),
                 color: OptionColor::Default,
             },
-            Self::Table => ElementKind::Table(BoardTable::new(NEW_TABLE_SIZE.0, NEW_TABLE_SIZE.1)),
+            Self::Table => ElementKind::Table(TextTable::new(NEW_TABLE_SIZE.0, NEW_TABLE_SIZE.1)),
             Self::Arrow { route, has_head } => ElementKind::Connector(Connector::new(
                 ConnectorEnd::Free(CanvasPoint::new(frame.origin.x, frame.bottom())),
                 ConnectorEnd::Free(CanvasPoint::new(frame.right(), frame.origin.y)),

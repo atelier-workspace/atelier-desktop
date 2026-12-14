@@ -129,3 +129,27 @@ pub const COVER_CARD_GAP: f32 = 10.;
 pub const COVER_CARD_RADIUS: f32 = 7.2;
 /// Space between two pattern cards.
 pub const COVER_CARD_SPACING: f32 = 12.;
+
+/// The narrowest a column of a page's simple table gets: with more of them
+/// than fit, the table scrolls sideways.
+pub const TABLE_BLOCK_MIN_COLUMN_WIDTH: f32 = 96.;
+/// Space left and right of a table cell's text.
+pub const TABLE_BLOCK_CELL_PADDING_X: f32 = 10.;
+/// Space above and below a table cell's text.
+pub const TABLE_BLOCK_CELL_PADDING_Y: f32 = 6.;
+/// Space above a table, and under its bar that adds a row.
+pub const TABLE_BLOCK_MARGIN: f32 = 6.;
+/// Room for a bar that adds a row or a column, along an edge of a table.
+pub const TABLE_BLOCK_BAR_SIZE: f32 = 20.;
+/// Space between a table's edge and such a bar, inside that room.
+pub const TABLE_BLOCK_BAR_GAP: f32 = 4.;
+/// Corner radius of such a bar.
+pub const TABLE_BLOCK_BAR_RADIUS: f32 = 4.;
+/// Size of the "+" of such a bar, and of the dots of the typed cell's tab.
+pub const TABLE_BLOCK_BAR_ICON_SIZE: f32 = 12.;
+/// The tab on top of the typed cell, which opens its menu.
+pub const TABLE_BLOCK_TAB_WIDTH: f32 = 26.;
+/// See [`TABLE_BLOCK_TAB_WIDTH`].
+pub const TABLE_BLOCK_TAB_HEIGHT: f32 = 14.;
+/// Width of the cursor in a text.
+pub const TEXT_CARET_WIDTH: f32 = 1.5;

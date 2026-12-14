@@ -13,8 +13,8 @@
 //!   at each end, to take it elsewhere.
 
 use atelier_core::{
-    BlockFont, BoardTable, CanvasPoint, CanvasRect, Connector, DocumentDisplay, ElementId,
-    ElementKind, ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, Whiteboard,
+    BlockFont, CanvasPoint, CanvasRect, Connector, DocumentDisplay, ElementId, ElementKind,
+    ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, TextTable, Whiteboard,
     WhiteboardElement, arrowhead, path_middle,
 };
 use gpui::{
@@ -449,7 +449,7 @@ impl Editor {
     fn render_board_table(
         &self,
         id: ElementId,
-        table: &BoardTable,
+        table: &TextTable,
         view: &WhiteboardView,
         cx: &mut Context<Self>,
     ) -> AnyElement {

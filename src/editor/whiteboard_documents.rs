@@ -754,6 +754,43 @@ impl Editor {
                         .child(text()),
                 )
                 .into_any_element(),
+            BlockKind::Table => {
+                let Some(table) = &block.table else {
+                    return div().into_any_element();
+                };
+                let rows = table.rows().iter().enumerate().map(|(row_index, cells)| {
+                    let is_header = table.has_header && row_index == 0;
+                    div()
+                        .flex()
+                        .border_b_1()
+                        .border_color(stroke)
+                        .when(row_index == 0, |line| line.border_t_1())
+                        .when(is_header, |line| {
+                            line.bg(hover).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .children(cells.iter().enumerate().map(|(column, cell)| {
+                            div()
+                                .flex_1()
+                                .flex_basis(px(0.))
+                                .min_w_0()
+                                .px(px(theme::TABLE_BLOCK_CELL_PADDING_X * zoom))
+                                .py(px(theme::TABLE_BLOCK_CELL_PADDING_Y * zoom))
+                                .border_r_1()
+                                .border_color(stroke)
+                                .when(column == 0, |cell| cell.border_l_1())
+                                .child(if cell.is_empty() {
+                                    "\u{00A0}".to_string()
+                                } else {
+                                    cell.clone()
+                                })
+                        }))
+                });
+                div()
+                    .py(px(theme::TABLE_BLOCK_MARGIN * zoom))
+                    .pl(px(block.depth as f32 * 18. * zoom))
+                    .children(rows)
+                    .into_any_element()
+            }
             BlockKind::Divider => div()
                 .my(px(8. * zoom))
                 .h(px(1.))

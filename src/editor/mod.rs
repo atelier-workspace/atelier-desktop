@@ -156,6 +156,7 @@ mod sidebar_keyboard;
 mod sidebar_motion;
 mod tab_bar;
 mod table;
+mod table_blocks;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod text_field;
@@ -386,6 +387,8 @@ enum SlashMenuItem {
     Block(BlockKind),
     /// Create a sub-page here and open it.
     NewPage,
+    /// Put a simple table here, and type in its first cell.
+    NewTable,
     /// Create a database here, shown as a link, and open it.
     NewDatabase,
     /// Create a database here, shown in the page itself.
@@ -410,12 +413,13 @@ impl SlashMenuItem {
             .map(SlashMenuItem::Block)
             .collect();
         items.insert(1, SlashMenuItem::NewPage);
-        items.insert(2, SlashMenuItem::NewInlineDatabase);
-        items.insert(3, SlashMenuItem::NewDatabase);
-        items.insert(4, SlashMenuItem::NewImage);
-        items.insert(5, SlashMenuItem::NewFile);
-        items.insert(6, SlashMenuItem::NewWhiteboard);
-        items.insert(7, SlashMenuItem::Scene);
+        items.insert(2, SlashMenuItem::NewTable);
+        items.insert(3, SlashMenuItem::NewInlineDatabase);
+        items.insert(4, SlashMenuItem::NewDatabase);
+        items.insert(5, SlashMenuItem::NewImage);
+        items.insert(6, SlashMenuItem::NewFile);
+        items.insert(7, SlashMenuItem::NewWhiteboard);
+        items.insert(8, SlashMenuItem::Scene);
         items.push(SlashMenuItem::Import);
         items
     }
@@ -424,6 +428,7 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.label(),
             SlashMenuItem::NewPage => "Page",
+            SlashMenuItem::NewTable => BlockKind::Table.label(),
             SlashMenuItem::NewDatabase => "Database – Full page",
             SlashMenuItem::NewInlineDatabase => "Database – Inline",
             SlashMenuItem::NewImage => "Image",
@@ -438,6 +443,7 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.keywords(),
             SlashMenuItem::NewPage => "page subpage document",
+            SlashMenuItem::NewTable => BlockKind::Table.keywords(),
             SlashMenuItem::NewDatabase => "database table collection page",
             SlashMenuItem::NewInlineDatabase => "database table collection inline",
             SlashMenuItem::NewImage => "image picture photo",
@@ -453,6 +459,7 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.markdown_shortcut().unwrap_or_default(),
             SlashMenuItem::NewPage
+            | SlashMenuItem::NewTable
             | SlashMenuItem::NewDatabase
             | SlashMenuItem::NewInlineDatabase
             | SlashMenuItem::NewImage
@@ -745,6 +752,10 @@ pub struct Editor {
     page_menu: Option<PageMenu>,
     /// The row menu, while open (see `row_menu`).
     row_menu: Option<RowMenu>,
+    /// The cell of a page's table being typed in (see `table_blocks`).
+    table_cell_editing: Option<table_blocks::TableCellEditing>,
+    /// The menu of a cell of a page's table, while open.
+    table_menu: Option<table_blocks::TableMenu>,
     /// The rows last copied with the row menu, to paste them back.
     copied_rows: Option<CopiedRows>,
     /// A copy of rows waiting for `Confirmation::CopyRows`'s answer.
@@ -997,6 +1008,8 @@ impl Editor {
             shift_held: false,
             page_menu: None,
             row_menu: None,
+            table_cell_editing: None,
+            table_menu: None,
             copied_rows: None,
             asked_row_copy: None,
             text_system: cx.text_system().clone(),
@@ -1133,6 +1146,7 @@ impl Editor {
         file_blocks::forget_opened_files();
         self.log_page_repairs();
         self.finish_board_text(cx);
+        self.finish_table_cell(cx);
         // A reminder set a moment before quitting is handed over too.
         self.schedule_reminders();
         // The editor goes right after: it keeps an empty workspace meanwhile.
@@ -1817,7 +1831,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.board_text_line_break(cx) {
+        if self.board_text_line_break(cx) || self.table_cell_line_break(cx) {
             return;
         }
         let enter_does_it = self.has_focused_field()
@@ -1881,6 +1895,7 @@ impl Editor {
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
             || self.row_menu.take().is_some()
+            || self.table_menu.take().is_some()
             || self.slash_menu.take().is_some()
             || self.mention_menu.take().is_some()
             || self.pane.block_selection.take().is_some()
@@ -2057,6 +2072,7 @@ impl Editor {
     /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
         if self.move_to_board_cell(true, cx)
+            || self.move_to_table_cell(true, cx)
             || self.complete_mention_menu_date(cx)
             || self.date_panel_tab(true, cx)
             || self.omnisearch_tab(cx)
@@ -2087,6 +2103,7 @@ impl Editor {
     /// Shift+Tab: moves the block one level up.
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
         if self.move_to_board_cell(false, cx)
+            || self.move_to_table_cell(false, cx)
             || self.date_panel_tab(false, cx)
             || self.has_focused_field()
             || self.indent_selected_blocks(true, cx)
@@ -2388,8 +2405,11 @@ impl Editor {
         // A new document leaves the messages about the previous one.
         self.notice = None;
         self.toast = None;
-        // What is being typed on a board is part of it.
+        // What is being typed on a board, or in a page's table, is part of
+        // it.
         self.finish_board_text(cx);
+        self.finish_table_cell(cx);
+        self.table_menu = None;
         // Leaving a document saves it at once, rather than 1 second later.
         self.save_now();
         self.save_tabs();
@@ -2581,6 +2601,7 @@ impl Editor {
         let chosen_kind = match chosen_item {
             SlashMenuItem::Block(kind) => kind,
             SlashMenuItem::NewPage => return self.create_sub_page(block_index, cx),
+            SlashMenuItem::NewTable => return self.place_table(block_index, cx),
             SlashMenuItem::NewDatabase => return self.create_sub_database(block_index, cx),
             SlashMenuItem::NewInlineDatabase => {
                 // Where its data comes from is chosen in the palette.
@@ -3537,6 +3558,9 @@ impl Editor {
         if let BlockKind::File { file, size } = kind {
             return self.render_file_block(block_index, file, size, cx);
         }
+        if kind == BlockKind::Table {
+            return self.render_table_block(block_index, cx);
+        }
         if kind == BlockKind::Divider {
             return div()
                 .py(px(11.))
@@ -3684,8 +3708,10 @@ impl Editor {
         let text_layout = styled_text.layout().clone();
         let block_layouts = self.pane.block_layouts.clone();
         // Selected blocks hide the cursor: keys act on the blocks.
-        let draws_caret =
-            has_caret && self.selected_range().is_empty() && self.pane.block_selection.is_none();
+        let draws_caret = has_caret
+            && self.selected_range().is_empty()
+            && self.pane.block_selection.is_none()
+            && self.table_cell_editing.is_none();
         let reveals_caret = has_caret && self.pane.reveal_caret_in_frame;
         let caret_offset = block_text.displayed_offset(self.pane.caret.offset);
         let caret_look = self.pane.caret_look;
@@ -4094,6 +4120,7 @@ impl Editor {
             | BlockKind::Divider
             | BlockKind::Page { .. }
             | BlockKind::DatabaseView { .. }
+            | BlockKind::Table
             | BlockKind::Image { .. }
             | BlockKind::File { .. }
             | BlockKind::Equation
@@ -4403,6 +4430,7 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Divider
         | BlockKind::Page { .. }
         | BlockKind::DatabaseView { .. }
+        | BlockKind::Table
         | BlockKind::Image { .. }
         | BlockKind::File { .. } => "",
         BlockKind::Equation => r"LaTeX, like \frac{a}{b}",
@@ -5317,6 +5345,7 @@ impl Render for Editor {
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
             .children(self.render_row_menu(cx))
+            .children(self.render_table_menu(cx))
             .children(self.render_card_menu(cx))
             .children(self.render_page_palette(window, cx))
             .children(self.render_text_menu(window, cx))

@@ -115,6 +115,7 @@ impl Editor {
             || self.workspace_name_field.is_some()
             || self.whiteboard_field().is_some()
             || self.cell_editor.is_some()
+            || self.table_cell_editing.is_some()
             || self.block_menu_search_is_typed()
             || self.property_menu.is_some()
             || self.view_menu.is_some()
@@ -186,7 +187,8 @@ impl Editor {
             None => self
                 .cell_editor
                 .as_ref()
-                .map(|cell_editor| &cell_editor.field),
+                .map(|cell_editor| &cell_editor.field)
+                .or_else(|| Some(self.table_cell_editing.as_ref()?.field())),
         }
     }
 
@@ -238,7 +240,8 @@ impl Editor {
             None => self
                 .cell_editor
                 .as_mut()
-                .map(|cell_editor| &mut cell_editor.field),
+                .map(|cell_editor| &mut cell_editor.field)
+                .or_else(|| Some(self.table_cell_editing.as_mut()?.field_mut())),
         }
     }
 
@@ -317,6 +320,9 @@ impl Editor {
             }
             return self.close_view_menu(cx);
         }
+        if self.table_cell_enter(cx) {
+            return;
+        }
         let highlighted = self
             .cell_editor
             .as_ref()
@@ -373,6 +379,7 @@ impl Editor {
             || self.move_icon_highlight(down, cx)
             || self.move_block_menu_highlight(down, cx)
             || self.move_new_view_highlight(down, cx)
+            || self.move_table_caret(down, cx)
         {
             return;
         }
@@ -462,6 +469,7 @@ impl Editor {
         self.close_view_menu(cx);
         self.close_view_tab_menu(cx);
         self.finish_cell_edit(cx);
+        self.finish_table_cell(cx);
     }
 
     // --- Text input (IME) -------------------------------------------------------

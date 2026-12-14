@@ -458,7 +458,7 @@ fn shortcut_element(shortcut: Shortcut, cx: &gpui::App) -> AnyElement {
         .into_any_element()
 }
 
-fn icon(icon_path: &'static str, size: f32, cx: &gpui::App) -> gpui::Svg {
+pub(super) fn icon(icon_path: &'static str, size: f32, cx: &gpui::App) -> gpui::Svg {
     svg()
         .path(icon_path)
         .size(px(size))

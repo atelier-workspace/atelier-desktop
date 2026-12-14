@@ -611,14 +611,14 @@ fn style_button(id: &'static str, is_on: bool, cx: &gpui::App) -> gpui::Stateful
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{BoardTable, CanvasPoint, TABLE_CELL_SIZE};
+    use atelier_core::{CanvasPoint, TABLE_CELL_SIZE, TextTable};
 
     use super::*;
 
     #[test]
     fn a_new_row_makes_the_table_taller_and_keeps_the_others() {
         let mut table = WhiteboardElement::new(
-            ElementKind::Table(BoardTable::new(3, 2)),
+            ElementKind::Table(TextTable::new(3, 2)),
             CanvasRect::new(CanvasPoint::default(), CanvasSize::new(288., 108.)),
         );
         apply(&mut table, StyleChange::AddRow);

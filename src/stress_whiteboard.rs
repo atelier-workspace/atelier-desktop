@@ -12,9 +12,9 @@
 //! ```
 
 use atelier_core::{
-    Block, BlockFont, BlockKind, BoardTable, BoardText, BoardTextSize, CanvasPoint, CanvasRect,
-    CanvasSize, Connector, ConnectorEnd, ConnectorRoute, DocumentDisplay, DocumentId, DocumentKind,
-    ElementId, ElementKind, OptionColor, Shape, ShapeForm, Stroke, StrokePoint, StrokeTool,
+    Block, BlockFont, BlockKind, BoardText, BoardTextSize, CanvasPoint, CanvasRect, CanvasSize,
+    Connector, ConnectorEnd, ConnectorRoute, DocumentDisplay, DocumentId, DocumentKind, ElementId,
+    ElementKind, OptionColor, Shape, ShapeForm, Stroke, StrokePoint, StrokeTool, TextTable,
     Whiteboard, WhiteboardElement, Workspace,
 };
 
@@ -172,7 +172,7 @@ fn add_one_of_everything(board: &mut Whiteboard) {
         }),
         CanvasRect::new(CanvasPoint::new(1350., 432.), CanvasSize::new(360., 90.)),
     ));
-    let mut table = BoardTable::new(3, 3);
+    let mut table = TextTable::new(3, 3);
     for (column, name) in ["City", "Days", "With"].into_iter().enumerate() {
         table.set_cell(0, column, name);
     }

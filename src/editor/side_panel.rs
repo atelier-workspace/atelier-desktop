@@ -127,6 +127,7 @@ impl Editor {
         }
         // A text typed on a board is saved when the panel takes the keys.
         self.finish_board_text(cx);
+        self.finish_table_cell(cx);
         self.put_in_place(panel);
         self.panel_has_focus = panel;
         cx.notify();
