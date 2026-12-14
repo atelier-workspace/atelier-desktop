@@ -187,10 +187,14 @@ jobs:
           cat >> ../notes.md << 'NOTES'
           Early test version of Atelier. Expect rough edges.
 
+          **From a terminal** (macOS or Linux), the simplest way:
+          `curl -fsSL https://atelier-workspace.github.io/atelier-website/install.sh | sh`
+          (the version the website shows, which may follow this release by a little).
+
           **macOS (Apple Silicon)**: open the `.dmg` and drag Atelier to Applications.
-          The app is not notarized by Apple yet, so macOS refuses to open it the first
-          time: right-click Atelier, choose Open, then confirm. If macOS still refuses:
-          `xattr -d com.apple.quarantine /Applications/Atelier.app`.
+          The app is not notarised by Apple yet, so macOS refuses to open it the first
+          time: open it once and close the warning, then in System Settings ›
+          Privacy & Security, choose **Open Anyway**.
 
           **Linux (x86_64)**: make the `.AppImage` executable and run it
           (`chmod +x Atelier-*.AppImage && ./Atelier-*.AppImage`). It needs a graphics

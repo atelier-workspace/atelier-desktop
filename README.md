@@ -69,14 +69,27 @@ devices, an iPad version) is on its way.
 
 ## Install
 
-Download the latest version from the
+From a terminal, on macOS (Apple silicon) or Linux (x86-64):
+
+```bash
+curl -fsSL https://atelier-workspace.github.io/atelier-website/install.sh | sh
+```
+
+The [script](https://atelier-workspace.github.io/atelier-website/install.sh)
+checks its download against the checksum recorded on the website, then puts
+Atelier in `/Applications` (macOS), or the AppImage in `~/Applications`
+(Linux). Installed this way, the app opens on a Mac without a warning.
+
+Or download the latest version from the
 [Releases](https://github.com/atelier-workspace/atelier-desktop/releases):
 
-- **macOS** (Apple silicon): the `.dmg`. The app is not
-  notarised yet: the first time, open it with a right-click › Open.
-- **Linux** (x86-64): the `.AppImage`. Make it executable, then run it.
-  The workspace key goes into the Secret Service (GNOME Keyring, or KWallet
-  with its Secret Service enabled).
+- **macOS**: the `.dmg`. The app is not notarised yet, so macOS refuses to
+  open it the first time: open it once and close the warning, then in
+  System Settings › Privacy & Security, choose **Open Anyway**.
+- **Linux**: the `.AppImage`. Make it executable, then run it.
+
+On Linux, the workspace key goes into the Secret Service (GNOME Keyring, or
+KWallet with its Secret Service enabled).
 
 Windows is not supported yet.
 
