@@ -223,13 +223,15 @@ impl Editor {
 }
 
 /// Whether something of `board` is in the `width` pixels at the left of the
-/// window. The arrows come last: their path takes longer to work out.
+/// window, or about to be: the ground is there before it arrives. The arrows come last: their path takes longer to work out.
 fn holds_something_under(board: &Whiteboard, view: &WhiteboardView, width: f32) -> bool {
     if width <= 0. {
         return false;
     }
     let mut under = view.seen_rect();
-    under.size.width = width / view.camera.zoom;
+    // What is seen starts a little out of the window.
+    let right = view.camera.origin.x + (width + theme::SIDEBAR_GROUND_REACH) / view.camera.zoom;
+    under.size.width = right - under.origin.x;
     let arrows = || {
         board
             .elements

@@ -1462,6 +1462,11 @@ fn the_sidebar_has_a_ground_only_over_something_of_the_board(cx: &mut TestAppCon
     assert_eq!(shown(-400., cx), 0.);
     assert_eq!(shown(-100., cx), 1.);
     assert_eq!(shown(-400., cx), 0.);
+    // A little before the card reaches it.
+    let edge = crate::theme::PINNED_PAGE_LEFT;
+    let reach = crate::theme::SIDEBAR_GROUND_REACH;
+    assert_eq!(shown(-(edge + reach + 4.), cx), 0.);
+    assert_eq!(shown(-(edge + reach - 4.), cx), 1.);
     // A press there isn't one on the card underneath.
     shown(-100., cx);
     cx.simulate_click(point(px(150.), px(700.)), Modifiers::none());
