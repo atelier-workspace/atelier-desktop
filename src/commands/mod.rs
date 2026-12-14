@@ -781,6 +781,20 @@ pub(crate) static COMMANDS: &[Command] = &[
     .in_palette(),
     editor(
         AppGroup,
+        "Report a bug",
+        || Box::new(editor::ReportBug),
+        &[],
+    )
+    .in_palette(),
+    editor(
+        AppGroup,
+        "Suggest an idea",
+        || Box::new(editor::SuggestIdea),
+        &[],
+    )
+    .in_palette(),
+    editor(
+        AppGroup,
         "Quit Atelier",
         || Box::new(Quit),
         &[all("secondary-q")],

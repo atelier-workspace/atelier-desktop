@@ -107,6 +107,10 @@ pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (20., 19.);
 pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
 /// The macOS window buttons of the small windows (unlocking a workspace…).
 pub const WINDOW_BUTTONS_SMALL_WINDOW: (f32, f32) = (14., 13.);
+/// The window of a new workspace's first launch (width, height).
+pub const ONBOARDING_WINDOW_SIZE: (f32, f32) = (960., 600.);
+/// The app's icon on the welcome screen.
+pub const ONBOARDING_ICON_SIZE: f32 = 96.;
 /// Distance between the dots of the app's background: the grid every panel
 /// of the window lines up on.
 pub const DOT_PITCH: f32 = 18.;
@@ -152,6 +156,8 @@ pub const SIDEBAR_DRAG_LABEL_WIDTH: f32 = 240.;
 pub const SETTINGS_WIDTH: f32 = 560.;
 pub const SETTINGS_SCREEN_MARGIN: f32 = 40.;
 pub const SETTINGS_PADDING: f32 = 20.;
+/// Atelier's logo at the top of the Settings panel.
+pub const SETTINGS_LOGO_SIZE: f32 = 88.;
 
 /// The list of keyboard shortcuts: its width, its tallest height, the
 /// height of a line and the space above each section.

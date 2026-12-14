@@ -12,7 +12,8 @@
 #   - With `ATELIER_SIGNING_IDENTITY` set (see `run.sh`), the app is signed
 #     with that certificate.
 #   - Otherwise it gets an "ad-hoc" signature (`-`): free, but not notarized by
-#     Apple, so Gatekeeper warns on the first launch (right-click > Open).
+#     Apple, so a downloaded copy is refused at its first launch until it is
+#     allowed in System Settings › Privacy & Security ("Open Anyway").
 #
 # The app icon is `assets/app-icon/icon-1024.png` (see the README there),
 # turned into `AppIcon.icns`. Without it, the app gets macOS's default icon.

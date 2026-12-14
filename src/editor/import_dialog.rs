@@ -8,8 +8,8 @@
 
 use atelier_core::ImportDestination;
 use gpui::{
-    AnyElement, Context, CursorStyle, ExternalPaths, FontWeight, MouseButton, div, prelude::*, px,
-    svg,
+    AnyElement, Context, CursorStyle, ExternalPaths, FontWeight, Img, MouseButton, div, img,
+    prelude::*, px, svg,
 };
 
 use super::import_screen::ImportSource;
@@ -39,8 +39,43 @@ impl ImportSource {
         }
     }
 
+    /// The id of its card on the onboarding's import screen.
+    pub(crate) fn onboarding_card_id(self) -> &'static str {
+        match self {
+            Self::HtmlExport => "onboarding-source-notion",
+            Self::MarkdownFolder => "onboarding-source-obsidian",
+            Self::WorkspaceBackup => "onboarding-source-appflowy",
+            Self::ObjectBundle => "onboarding-source-anytype",
+        }
+    }
+
+    /// The path of the app's logo, shown with its name.
+    pub(crate) fn logo(self) -> &'static str {
+        match self {
+            Self::HtmlExport => "import-logos/html-export.png",
+            Self::MarkdownFolder => "import-logos/markdown-folder.svg",
+            Self::WorkspaceBackup => "import-logos/workspace-backup.svg",
+            Self::ObjectBundle => "import-logos/object-bundle.svg",
+        }
+    }
+
+    /// The path of the logo at twice the size, for the onboarding's cards.
+    pub(crate) fn large_logo(self) -> &'static str {
+        match self {
+            Self::HtmlExport => "import-logos/large/html-export.png",
+            Self::MarkdownFolder => "import-logos/large/markdown-folder.png",
+            Self::WorkspaceBackup => "import-logos/large/workspace-backup.png",
+            Self::ObjectBundle => "import-logos/large/object-bundle.png",
+        }
+    }
+
+    /// The logo, at the size of a menu's icons.
+    pub(super) fn logo_image(self) -> Img {
+        img(self.logo()).size(px(theme::MENU_ICON_SIZE)).flex_none()
+    }
+
     /// The name on its tab.
-    fn app_name(self) -> &'static str {
+    pub(crate) fn app_name(self) -> &'static str {
         match self {
             Self::HtmlExport => "Notion",
             Self::MarkdownFolder => "Obsidian",
@@ -50,7 +85,7 @@ impl ImportSource {
     }
 
     /// How to get what the tab takes.
-    fn instructions(self) -> &'static str {
+    pub(crate) fn instructions(self) -> &'static str {
         match self {
             Self::HtmlExport => {
                 "In Notion, export your workspace or a page as HTML, with sub-pages and files."
@@ -252,7 +287,7 @@ impl Editor {
         )
     }
 
-    /// One tab: the app's name, underlined when selected.
+    /// One tab: the app's logo and name, underlined when selected.
     fn render_import_tab(
         &self,
         source: ImportSource,
@@ -263,6 +298,9 @@ impl Editor {
         div()
             .id(id)
             .debug_selector(move || id.to_string())
+            .flex()
+            .items_center()
+            .gap(px(6.))
             // The underline sits on the row's bottom border.
             .mb(px(-1.))
             .pb(px(6.))
@@ -279,6 +317,7 @@ impl Editor {
             })
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.text_color(theme::palette(cx).text))
+            .child(source.logo_image())
             .child(source.app_name())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, _, cx| editor.select_import_tab(source, cx)))
@@ -291,13 +330,23 @@ mod tests {
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
     use atelier_core::{Caret, DocumentId, Workspace};
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{AssetSource, Entity, TestAppContext, VisualTestContext};
 
     fn open(cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext, DocumentId) {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(1, 0));
         (editor, cx, notes)
+    }
+
+    #[test]
+    fn every_import_source_has_its_logo_in_the_app() {
+        for source in ImportSource::ALL {
+            let logo = crate::assets::Assets.load(source.logo()).unwrap();
+            assert!(logo.is_some(), "{} is not shipped", source.logo());
+            let large = crate::assets::Assets.load(source.large_logo()).unwrap();
+            assert!(large.is_some(), "{} is not shipped", source.large_logo());
+        }
     }
 
     #[gpui::test]

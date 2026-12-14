@@ -1,5 +1,6 @@
 //! The files GPUI loads by path, read into the program when it is compiled:
-//! the interface's icons (`assets/icons/`) and the symbols a page can use
+//! the app's icon (`assets/app-icon/`), the interface's icons (`assets/icons/`),
+//! the logos of the import sources (`assets/import-logos/`) and the symbols a page can use
 //! as its icon (`assets/page-icons/`, see `page_icons`).
 
 use std::borrow::Cow;
@@ -10,6 +11,18 @@ use crate::page_icons::PAGE_SYMBOLS;
 
 /// Every icon, with the path the interface asks for.
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "app-icon/atelier.svg",
+        include_bytes!("../assets/app-icon/atelier.svg"),
+    ),
+    (
+        "icons/lightbulb.svg",
+        include_bytes!("../assets/icons/lightbulb.svg"),
+    ),
+    (
+        "icons/triangle-alert.svg",
+        include_bytes!("../assets/icons/triangle-alert.svg"),
+    ),
     (
         "icons/align-left.svg",
         include_bytes!("../assets/icons/align-left.svg"),
@@ -298,9 +311,46 @@ const ICONS: &[(&str, &[u8])] = &[
     ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
 ];
 
+/// The logos of the apps notes are imported from, drawn in their colours
+/// (see `assets/import-logos/`).
+const IMPORT_LOGOS: &[(&str, &[u8])] = &[
+    (
+        "import-logos/large/html-export.png",
+        include_bytes!("../assets/import-logos/large/html-export.png"),
+    ),
+    (
+        "import-logos/large/markdown-folder.png",
+        include_bytes!("../assets/import-logos/large/markdown-folder.png"),
+    ),
+    (
+        "import-logos/large/workspace-backup.png",
+        include_bytes!("../assets/import-logos/large/workspace-backup.png"),
+    ),
+    (
+        "import-logos/large/object-bundle.png",
+        include_bytes!("../assets/import-logos/large/object-bundle.png"),
+    ),
+    (
+        "import-logos/html-export.png",
+        include_bytes!("../assets/import-logos/html-export.png"),
+    ),
+    (
+        "import-logos/markdown-folder.svg",
+        include_bytes!("../assets/import-logos/markdown-folder.svg"),
+    ),
+    (
+        "import-logos/workspace-backup.svg",
+        include_bytes!("../assets/import-logos/workspace-backup.svg"),
+    ),
+    (
+        "import-logos/object-bundle.svg",
+        include_bytes!("../assets/import-logos/object-bundle.svg"),
+    ),
+];
+
 /// Every file shipped inside the app, with its path.
 fn all_assets() -> impl Iterator<Item = (&'static str, &'static [u8])> {
-    ICONS.iter().copied().chain(
+    ICONS.iter().chain(IMPORT_LOGOS).copied().chain(
         PAGE_SYMBOLS
             .iter()
             .map(|symbol| (symbol.path, symbol.bytes)),
@@ -334,7 +384,12 @@ mod tests {
         for (icon_path, bytes) in all_assets() {
             let loaded = Assets.load(icon_path).unwrap().unwrap();
             assert_eq!(loaded.as_ref(), bytes);
-            assert!(loaded.starts_with(b"<svg"), "{icon_path}");
+            let start: &[u8] = if icon_path.ends_with(".png") {
+                b"\x89PNG"
+            } else {
+                b"<svg"
+            };
+            assert!(loaded.starts_with(start), "{icon_path}");
         }
         assert!(Assets.load("icons/missing.svg").unwrap().is_none());
     }
