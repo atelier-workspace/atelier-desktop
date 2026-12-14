@@ -300,7 +300,16 @@ fn open_onboarding_window(
         WindowKind::Floating,
         size(px(width), px(height)),
         cx,
-        |_, cx| cx.new(|cx| onboarding::Onboarding::new(workspace, start_page, phrase, cx)),
+        |_, cx| {
+            cx.new(|cx| {
+                let mut onboarding = onboarding::Onboarding::new(workspace, start_page, phrase, cx);
+                // Without a home folder, the look isn't remembered.
+                if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
+                    onboarding.use_preferences_file(preferences_file);
+                }
+                onboarding
+            })
+        },
     );
     onboarding::stay_visible_when_inactive();
 }

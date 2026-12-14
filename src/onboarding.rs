@@ -3,16 +3,21 @@
 //!
 //! - [`OnboardingStep`]: the screens, in the order they are shown;
 //! - [`Onboarding`]: the window's content, the current screen and the bar
-//!   that moves between screens.
+//!   that moves between screens;
+//! - `appearance`: light or dark, and the tint.
 //!
 //! The last screen is the recovery phrase ([`RecoveryPhraseScreen`]), which
 //! opens the editor once the user says the phrase is stored.
+
+mod appearance;
 
 use atelier_core::{DocumentId, RecoveryPhrase, Workspace};
 use gpui::{Context, Entity, Window, div, img, prelude::*, px};
 
 use crate::key_screens::{RecoveryPhraseScreen, button, screen_frame, title};
-use crate::{theme, window_frame};
+use crate::preferences::{DevicePreferences, PreferencesFile};
+use crate::theme::{self, Appearance, TintChoice};
+use crate::window_frame;
 
 /// What Atelier is, on the first screen.
 const WELCOME_TEXT: &str = "Your pages, databases and whiteboards, kept on this computer and \
@@ -47,19 +52,22 @@ pub fn stay_visible_when_inactive() {}
 enum OnboardingStep {
     /// What Atelier is.
     Welcome,
+    /// Light or dark, and the tint.
+    Appearance,
     /// The 24 words to keep.
     RecoveryPhrase,
 }
 
 impl OnboardingStep {
     /// Every screen, first to last.
-    const ALL: [Self; 2] = [Self::Welcome, Self::RecoveryPhrase];
+    const ALL: [Self; 3] = [Self::Welcome, Self::Appearance, Self::RecoveryPhrase];
 
     /// The place of this screen in [`Self::ALL`].
     fn index(self) -> usize {
         match self {
             Self::Welcome => 0,
-            Self::RecoveryPhrase => 1,
+            Self::Appearance => 1,
+            Self::RecoveryPhrase => 2,
         }
     }
 
@@ -80,6 +88,9 @@ pub struct Onboarding {
     step: OnboardingStep,
     /// Kept from one screen to another, so that going back forgets nothing.
     recovery_phrase: Entity<RecoveryPhraseScreen>,
+    /// Where the chosen look is kept; without one it only lasts until the
+    /// app closes.
+    preferences_file: Option<PreferencesFile>,
 }
 
 impl Onboarding {
@@ -94,6 +105,40 @@ impl Onboarding {
         Self {
             step: OnboardingStep::Welcome,
             recovery_phrase: cx.new(|_| RecoveryPhraseScreen::new(workspace, start_page, phrase)),
+            preferences_file: None,
+        }
+    }
+
+    /// Saves the look chosen here to `preferences_file`.
+    pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
+        self.preferences_file = Some(preferences_file);
+    }
+
+    fn select_tint(&mut self, tint: TintChoice, cx: &mut Context<Self>) {
+        theme::set_tint(tint, cx);
+        self.save_look(cx);
+    }
+
+    fn select_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        theme::set_appearance(appearance, cx);
+        self.save_look(cx);
+    }
+
+    /// Saves the tint and appearance, keeping the file's other choices. A
+    /// failed save is only logged: the look still applies until the app
+    /// closes.
+    fn save_look(&self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(preferences_file) = &self.preferences_file else {
+            return;
+        };
+        let preferences = DevicePreferences {
+            tint: theme::tint_choice(cx),
+            appearance: theme::appearance(cx),
+            ..preferences_file.load()
+        };
+        if let Err(error) = preferences_file.save(preferences) {
+            log::warn!("the device's preferences weren't saved: {error}");
         }
     }
 
@@ -136,6 +181,7 @@ impl Onboarding {
         // The recovery phrase has its own button, under the words.
         let next_label = match self.step {
             OnboardingStep::Welcome => Some("Get started"),
+            OnboardingStep::Appearance => Some("Continue"),
             OnboardingStep::RecoveryPhrase => None,
         };
         // Both sides have the same width, to keep the dots in the middle.
@@ -163,6 +209,7 @@ impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.step {
             OnboardingStep::Welcome => self.welcome(cx).into_any_element(),
+            OnboardingStep::Appearance => appearance::screen(cx).into_any_element(),
             OnboardingStep::RecoveryPhrase => self.recovery_phrase.clone().into_any_element(),
         };
         let screen = screen_frame(window, cx)
@@ -225,13 +272,50 @@ mod tests {
     }
 
     #[gpui::test]
-    fn get_started_shows_the_phrase_and_back_returns(cx: &mut TestAppContext) {
+    fn the_screens_come_in_order_and_back_returns(cx: &mut TestAppContext) {
         let cx = onboarding(cx);
         click("onboarding-next", cx);
+        assert!(cx.debug_bounds("onboarding-appearance").is_some());
+        click("onboarding-next", cx);
         assert!(cx.debug_bounds("continue").is_some(), "the phrase screen");
-        assert!(cx.debug_bounds("onboarding-welcome").is_none());
+        click("onboarding-back", cx);
+        assert!(cx.debug_bounds("onboarding-appearance").is_some());
         click("onboarding-back", cx);
         assert!(cx.debug_bounds("onboarding-welcome").is_some());
+    }
+
+    #[gpui::test]
+    fn the_chosen_look_applies_at_once_and_is_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let file = PreferencesFile::at(folder.path().join("preferences.txt"));
+        // A choice made elsewhere, which this screen must keep.
+        file.save(DevicePreferences {
+            automatic_updates: false,
+            ..DevicePreferences::default()
+        })
+        .expect("saved");
+        let phrase = RecoveryPhrase::generate().expect("the system gives random bytes");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Onboarding::new(Workspace::new(), DocumentId::new(), &phrase, cx)
+        });
+        view.update(cx, |onboarding, _| {
+            onboarding.use_preferences_file(file.clone())
+        });
+        cx.run_until_parked();
+
+        click("onboarding-next", cx);
+        click("onboarding-appearance-dark", cx);
+        click("onboarding-tint-sage", cx);
+
+        let sage = TintChoice::Chosen(theme::Tint::Sage);
+        cx.update(|_, cx| {
+            assert_eq!(theme::appearance(cx), Appearance::Dark);
+            assert_eq!(theme::tint_choice(cx), sage);
+        });
+        let saved = file.load();
+        assert_eq!(saved.appearance, Appearance::Dark);
+        assert_eq!(saved.tint, sage);
+        assert!(!saved.automatic_updates, "kept");
     }
 
     #[gpui::test]
@@ -239,6 +323,9 @@ mod tests {
         let cx = onboarding(cx);
         let (width, height) = theme::ONBOARDING_WINDOW_SIZE;
         cx.simulate_resize(gpui::size(px(width), px(height)));
+        click("onboarding-next", cx);
+        let appearance = cx.debug_bounds("onboarding-appearance").expect("drawn");
+        assert!(appearance.left() >= px(0.) && appearance.right() <= px(width));
         click("onboarding-next", cx);
         let last_of_phrase = cx.debug_bounds("continue").expect("drawn");
         let bar = cx.debug_bounds("onboarding-back").expect("drawn");
