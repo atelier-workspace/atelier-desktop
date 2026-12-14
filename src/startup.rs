@@ -34,8 +34,8 @@
 use std::path::{Path, PathBuf};
 
 use atelier_core::{
-    DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, NewerWorkspace,
-    OpenedFolder, PAGE_FORMAT_VERSION, PageFormatError, PendingUpgrade, RecoveryPhrase, StoreError,
+    DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, NewWorkspace,
+    NewerWorkspace, OpenedFolder, PAGE_FORMAT_VERSION, PageFormatError, PendingUpgrade, StoreError,
     SystemKeyVault, Workspace, open_workspace_folder,
 };
 
@@ -47,9 +47,9 @@ use crate::stress_databases::StressDatabases;
 pub enum Startup {
     /// A workspace, and the page to show first.
     Ready(Box<Workspace>, DocumentId),
-    /// A new workspace: its recovery phrase must be shown once, then the
-    /// workspace.
-    ShowPhrase(Box<Workspace>, DocumentId, RecoveryPhrase),
+    /// No workspace yet: the onboarding shows its recovery phrase, then
+    /// creates it.
+    Onboarding(Box<NewWorkspace>, Box<dyn KeyVault>),
     /// The recovery phrase is needed: the key isn't on this computer, or
     /// the keys file is missing.
     AskPhrase(Box<LockedFolder>, Box<dyn KeyVault>),
@@ -208,12 +208,7 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
             Err(failure) => failed_in_folder(failure),
         },
-        OpenedFolder::Created { workspace, phrase } => match ready_to_show(workspace) {
-            Ok((workspace, start_page)) => {
-                Startup::ShowPhrase(Box::new(workspace), start_page, phrase)
-            }
-            Err(failure) => failed_in_folder(failure),
-        },
+        OpenedFolder::New(new) => Startup::Onboarding(Box::new(new), vault),
         OpenedFolder::Locked(locked) => Startup::AskPhrase(Box::new(locked), vault),
         OpenedFolder::DatabaseMissing(missing) => {
             Startup::DatabaseMissing(Box::new(missing), vault)
@@ -516,19 +511,25 @@ mod tests {
         Box::new(InsecureFileKeyVault::new(root.join("keys")))
     }
 
+    /// Ends the onboarding of a new folder the way its last screen does.
+    fn create_workspace(folder: &Path, root: &Path) -> DocumentId {
+        let Startup::Onboarding(mut new, mut vault) = open_folder(folder, test_vault(root)) else {
+            panic!("a new folder starts with the onboarding");
+        };
+        let workspace = new.create(vault.as_mut()).expect("created");
+        let Ok((workspace, start_page)) = ready_to_show(workspace) else {
+            panic!("ready to show");
+        };
+        assert!(workspace.document_count() > 1, "welcome pages");
+        assert!(!workspace.has_unsaved_changes(), "saved at once");
+        start_page
+    }
+
     #[test]
-    fn a_new_folder_shows_the_phrase_once_then_opens_directly() {
+    fn a_new_folder_has_the_onboarding_once_then_opens_directly() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
-        let first_page = match open_folder(&folder, test_vault(root.path())) {
-            Startup::ShowPhrase(workspace, start_page, phrase) => {
-                assert!(workspace.document_count() > 1, "welcome pages");
-                assert!(!workspace.has_unsaved_changes(), "saved at once");
-                assert_eq!(phrase.words().len(), 24);
-                start_page
-            }
-            _ => panic!("a new workspace shows its phrase"),
-        };
+        let first_page = create_workspace(&folder, root.path());
         match open_folder(&folder, test_vault(root.path())) {
             Startup::Ready(workspace, start_page) => {
                 assert_eq!(start_page, first_page, "same pages, not new ones");
@@ -536,6 +537,18 @@ mod tests {
             }
             _ => panic!("this computer has the key now"),
         }
+    }
+
+    #[test]
+    fn leaving_before_the_phrase_is_confirmed_shows_a_phrase_again() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        // Closed during the onboarding: the first launch's result is dropped.
+        drop(open_folder(&folder, test_vault(root.path())));
+        assert!(matches!(
+            open_folder(&folder, test_vault(root.path())),
+            Startup::Onboarding(..)
+        ));
     }
 
     #[test]
@@ -556,10 +569,7 @@ mod tests {
     fn another_computer_asks_for_the_phrase() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
-        assert!(matches!(
-            open_folder(&folder, test_vault(root.path())),
-            Startup::ShowPhrase(..)
-        ));
+        create_workspace(&folder, root.path());
         let other_computer = root.path().join("other computer");
         assert!(matches!(
             open_folder(&folder, test_vault(&other_computer)),
@@ -572,7 +582,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
         let first = open_folder(&folder, test_vault(root.path()));
-        assert!(matches!(first, Startup::ShowPhrase(..)));
+        assert!(matches!(first, Startup::Onboarding(..)));
         assert!(matches!(
             open_folder(&folder, test_vault(root.path())),
             Startup::AlreadyOpen

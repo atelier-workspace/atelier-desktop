@@ -1,7 +1,7 @@
 //! The two screens of the recovery phrase (ADR 0007 in the docs
 //! repository):
 //!
-//! - [`RecoveryPhraseScreen`]: shown once, when a workspace is created (or
+//! - [`RecoveryPhraseScreen`]: shown before a workspace is created (or
 //!   encrypted for the first time): the 24 words to keep somewhere safe. It
 //!   is the last screen of the onboarding window (see `onboarding`);
 //! - [`UnlockScreen`]: when the phrase is needed (the key isn't on this
@@ -16,8 +16,8 @@
 use std::path::PathBuf;
 
 use atelier_core::{
-    BackupError, DocumentId, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedFolder,
-    MissingDatabase, OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
+    BackupError, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedFolder, MissingDatabase,
+    NewWorkspace, OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
 };
 use gpui::{
     App, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -30,28 +30,33 @@ use crate::{theme, window_frame};
 
 // --- The phrase to keep ---------------------------------------------------------
 
-/// Shows the 24 words of a new workspace's recovery phrase, once. The editor
-/// opens only after the user says the phrase is stored somewhere safe.
+/// Shows the 24 words of a new workspace's recovery phrase. The workspace is
+/// created, and the editor opens, only after the user says the phrase is
+/// stored somewhere safe.
 pub struct RecoveryPhraseScreen {
-    /// The workspace, handed to the editor when the user continues.
-    workspace: Option<Workspace>,
-    start_page: DocumentId,
+    new_workspace: Box<NewWorkspace>,
+    /// Where the new workspace's key goes.
+    vault: Box<dyn KeyVault>,
     words: Vec<&'static str>,
     /// Whether the words were copied (the button says so).
     copied: bool,
     /// Whether the user ticked "I have stored it somewhere safe".
     confirmed: bool,
+    /// Why the workspace couldn't be created, under the button.
+    error: Option<SharedString>,
 }
 
 impl RecoveryPhraseScreen {
-    /// A screen showing `phrase`, then opening `workspace` at `start_page`.
-    pub fn new(workspace: Workspace, start_page: DocumentId, phrase: &RecoveryPhrase) -> Self {
+    /// A screen showing the phrase of `new_workspace`, then creating it with
+    /// its key in `vault`.
+    pub fn new(new_workspace: Box<NewWorkspace>, vault: Box<dyn KeyVault>) -> Self {
         Self {
-            workspace: Some(workspace),
-            start_page,
-            words: phrase.words(),
+            words: new_workspace.phrase().words(),
+            new_workspace,
+            vault,
             copied: false,
             confirmed: false,
+            error: None,
         }
     }
 
@@ -62,13 +67,27 @@ impl RecoveryPhraseScreen {
         cx.notify();
     }
 
+    /// Creates the workspace and opens it. A failed creation is said here,
+    /// and "Continue" tries again with the same phrase.
     fn continue_to_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.confirmed {
             return;
         }
-        if let Some(workspace) = self.workspace.take() {
-            crate::open_editor_window(workspace, self.start_page, cx);
-            window.remove_window();
+        match self.new_workspace.create(self.vault.as_mut()) {
+            Ok(workspace) => match ready_to_show(workspace) {
+                Ok((workspace, start_page)) => {
+                    crate::open_editor_window(workspace, start_page, cx);
+                    window.remove_window();
+                }
+                Err(failure) => {
+                    crate::open_failure_window(failure, cx);
+                    window.remove_window();
+                }
+            },
+            Err(error) => {
+                self.error = Some(sentence(&error.to_string()).into());
+                cx.notify();
+            }
         }
     }
 }
@@ -150,6 +169,14 @@ impl Render for RecoveryPhraseScreen {
                     )),
                 ),
             )
+            .when_some(self.error.clone(), |screen, error| {
+                screen.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme::palette(cx).danger)
+                        .child(error),
+                )
+            })
     }
 }
 

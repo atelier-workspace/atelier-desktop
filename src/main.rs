@@ -134,8 +134,8 @@ fn main() {
                 Startup::Ready(workspace, start_page) => {
                     open_editor_window(*workspace, start_page, cx);
                 }
-                Startup::ShowPhrase(workspace, start_page, phrase) => {
-                    open_onboarding_window(*workspace, start_page, &phrase, cx);
+                Startup::Onboarding(new_workspace, vault) => {
+                    open_onboarding_window(new_workspace, vault, cx);
                 }
                 Startup::AskPhrase(locked, vault) => {
                     open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
@@ -290,9 +290,8 @@ fn open_small_window<V: Render + 'static>(
 /// Opens the onboarding of a new workspace (see `onboarding`), in a window
 /// that stays above the others.
 fn open_onboarding_window(
-    workspace: Workspace,
-    start_page: DocumentId,
-    phrase: &atelier_core::RecoveryPhrase,
+    new_workspace: Box<atelier_core::NewWorkspace>,
+    vault: Box<dyn atelier_core::KeyVault>,
     cx: &mut App,
 ) {
     let (width, height) = theme::ONBOARDING_WINDOW_SIZE;
@@ -302,7 +301,7 @@ fn open_onboarding_window(
         cx,
         |_, cx| {
             cx.new(|cx| {
-                let mut onboarding = onboarding::Onboarding::new(workspace, start_page, phrase, cx);
+                let mut onboarding = onboarding::Onboarding::new(new_workspace, vault, cx);
                 // Without a home folder, the look isn't remembered.
                 if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
                     onboarding.use_preferences_file(preferences_file);

@@ -6,12 +6,13 @@
 //!   that moves between screens;
 //! - `appearance`: light or dark, and the tint.
 //!
-//! The last screen is the recovery phrase ([`RecoveryPhraseScreen`]), which
-//! opens the editor once the user says the phrase is stored.
+//! The last screen is the recovery phrase ([`RecoveryPhraseScreen`]). Nothing
+//! of the workspace is written before the user says the phrase is stored:
+//! only then is it created and opened in the editor.
 
 mod appearance;
 
-use atelier_core::{DocumentId, RecoveryPhrase, Workspace};
+use atelier_core::{KeyVault, NewWorkspace};
 use gpui::{Context, Entity, Window, div, img, prelude::*, px};
 
 use crate::key_screens::{RecoveryPhraseScreen, button, screen_frame, title};
@@ -94,17 +95,16 @@ pub struct Onboarding {
 }
 
 impl Onboarding {
-    /// The onboarding of a new `workspace`, whose recovery phrase is
-    /// `phrase`. It ends by opening the editor at `start_page`.
+    /// The onboarding of `new_workspace`. It ends by creating it, its key
+    /// going into `vault`, and opening the editor.
     pub fn new(
-        workspace: Workspace,
-        start_page: DocumentId,
-        phrase: &RecoveryPhrase,
+        new_workspace: Box<NewWorkspace>,
+        vault: Box<dyn KeyVault>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             step: OnboardingStep::Welcome,
-            recovery_phrase: cx.new(|_| RecoveryPhraseScreen::new(workspace, start_page, phrase)),
+            recovery_phrase: cx.new(|_| RecoveryPhraseScreen::new(new_workspace, vault)),
             preferences_file: None,
         }
     }
@@ -229,16 +229,35 @@ impl Render for Onboarding {
 
 #[cfg(test)]
 mod tests {
+    use atelier_core::{MemoryKeyVault, OpenedFolder, open_workspace_folder};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
 
-    fn onboarding(cx: &mut TestAppContext) -> &mut VisualTestContext {
-        let phrase = RecoveryPhrase::generate().expect("the system gives random bytes");
-        let (_, cx) = cx.add_window_view(|_, cx| {
-            Onboarding::new(Workspace::new(), DocumentId::new(), &phrase, cx)
-        });
+    /// The onboarding of an empty folder (kept alive with it).
+    fn new_onboarding(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Onboarding>,
+        &mut VisualTestContext,
+    ) {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let mut vault = MemoryKeyVault::default();
+        let Ok(OpenedFolder::New(new_workspace)) = open_workspace_folder(root.path(), &mut vault)
+        else {
+            panic!("an empty folder is new");
+        };
+        let (view, cx) = cx
+            .add_window_view(|_, cx| Onboarding::new(Box::new(new_workspace), Box::new(vault), cx));
         cx.run_until_parked();
+        (root, view, cx)
+    }
+
+    fn onboarding(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let (root, _, cx) = new_onboarding(cx);
+        // Nothing is written in these tests: the folder may stay behind.
+        let _ = root.keep();
         cx
     }
 
@@ -294,10 +313,7 @@ mod tests {
             ..DevicePreferences::default()
         })
         .expect("saved");
-        let phrase = RecoveryPhrase::generate().expect("the system gives random bytes");
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            Onboarding::new(Workspace::new(), DocumentId::new(), &phrase, cx)
-        });
+        let (_root, view, cx) = new_onboarding(cx);
         view.update(cx, |onboarding, _| {
             onboarding.use_preferences_file(file.clone())
         });
