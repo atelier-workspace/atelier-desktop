@@ -1,7 +1,7 @@
 [package]
 name = "atelier-desktop"
 description = "The Atelier desktop app (macOS, Linux, Windows), built with GPUI."
-version = "0.0.8"
+version = "0.0.9"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
