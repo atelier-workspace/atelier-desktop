@@ -1,0 +1,895 @@
+//! The tools of a whiteboard and its toolbar (ADR 0067).
+//!
+//! - A click on a tool puts it "in hand": the next click on the board
+//!   places its element there, at its usual size, and a drag draws its
+//!   size. The pointer tool then comes back. The pen, the highlighter and
+//!   the eraser stay in hand until Escape, V or another tool.
+//! - A tool can also be dragged from the toolbar and dropped on the board.
+//! - Shapes and arrows are behind one button each, which opens their list
+//!   above the toolbar. The file button lists what a file can come from:
+//!   the computer, or the address of an image.
+//! - What the tool in hand would place follows the pointer, faded.
+//! - Everything is placed on the dots of the board.
+
+use atelier_core::{
+    BoardTable, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize,
+    Connector, ConnectorEnd, ConnectorRoute, DOCUMENT_CARD_SIZE, DocumentDisplay, DocumentId,
+    DocumentKind, ElementId, ElementKind, FILE_CARD_SIZE, NEW_TABLE_SIZE, OptionColor,
+    PropertyType, SECTION_SIZE, SHAPE_SIZE, Shape, ShapeForm, StrokeTool, TEXT_SIZE,
+    WhiteboardElement,
+};
+use gpui::{
+    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, Point, canvas, div,
+    prelude::*, px, svg,
+};
+
+use super::Editor;
+use super::page_palette::PalettePurpose;
+use super::text_field::TextField;
+use super::tooltip;
+use super::whiteboard_gestures::BoardGesture;
+use super::whiteboard_text::{BoardTextPlace, new_table_size};
+use super::whiteboard_view::WhiteboardView;
+use crate::theme;
+
+/// The smallest drag, in canvas units, that draws a size instead of placing
+/// the usual one.
+const SMALLEST_DRAWN_SIZE: f32 = 18.;
+
+/// What a press on the board does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum BoardTool {
+    /// Selects, moves and opens.
+    #[default]
+    Select,
+    /// Writes by hand, with the pen or the highlighter.
+    Write(StrokeTool),
+    /// Erases the lines drawn by hand.
+    Eraser,
+    /// Places a shape.
+    Shape(ShapeForm),
+    /// Draws an arrow, or a line when it has no head.
+    Arrow {
+        route: ConnectorRoute,
+        has_head: bool,
+    },
+    /// Places a free text.
+    Text,
+    /// Places a section.
+    Section,
+    /// Places a simple table.
+    Table,
+    /// Creates a document and places its card (a database: its content).
+    Document(DocumentKind),
+    /// Places the card of a document that exists already.
+    Link,
+    /// Places a file chosen on the computer.
+    File,
+}
+
+/// Every arrow of the toolbar's list, with its icon and its name.
+const ARROWS: [(BoardTool, &str, &str); 4] = [
+    (
+        BoardTool::Arrow {
+            route: ConnectorRoute::Elbow,
+            has_head: true,
+        },
+        "icons/arrow-elbow.svg",
+        "Elbow arrow",
+    ),
+    (
+        BoardTool::Arrow {
+            route: ConnectorRoute::Curved,
+            has_head: true,
+        },
+        "icons/arrow-curved.svg",
+        "Curved arrow",
+    ),
+    (
+        BoardTool::Arrow {
+            route: ConnectorRoute::Straight,
+            has_head: true,
+        },
+        "icons/arrow-straight.svg",
+        "Straight arrow",
+    ),
+    (
+        BoardTool::Arrow {
+            route: ConnectorRoute::Straight,
+            has_head: false,
+        },
+        "icons/line.svg",
+        "Line",
+    ),
+];
+
+/// The icon and the name of a shape.
+fn shape_look(form: ShapeForm) -> (&'static str, &'static str) {
+    match form {
+        ShapeForm::Rectangle => ("icons/shape-square.svg", "Square"),
+        ShapeForm::Ellipse => ("icons/shape-circle.svg", "Circle"),
+        ShapeForm::Diamond => ("icons/shape-diamond.svg", "Diamond"),
+        ShapeForm::TriangleUp => ("icons/shape-triangle-up.svg", "Triangle up"),
+        ShapeForm::TriangleDown => ("icons/shape-triangle-down.svg", "Triangle down"),
+        ShapeForm::Pill => ("icons/shape-pill.svg", "Pill"),
+        ShapeForm::Cylinder => ("icons/shape-cylinder.svg", "Cylinder"),
+    }
+}
+
+impl BoardTool {
+    /// Whether a click on the board places something with it.
+    pub(super) fn places_an_element(self) -> bool {
+        !matches!(
+            self,
+            Self::Select | Self::Write(_) | Self::Eraser | Self::Arrow { .. }
+        )
+    }
+
+    /// The size of what it places with a click.
+    fn usual_size(self) -> CanvasSize {
+        match self {
+            Self::Shape(ShapeForm::Pill) => {
+                CanvasSize::new(SHAPE_SIZE.width, theme::BOARD_PILL_HEIGHT)
+            }
+            Self::Shape(_) | Self::Arrow { .. } => SHAPE_SIZE,
+            Self::Text => TEXT_SIZE,
+            Self::Section => SECTION_SIZE,
+            Self::Table => new_table_size(NEW_TABLE_SIZE.0, NEW_TABLE_SIZE.1),
+            Self::Document(DocumentKind::Database) => atelier_core::DATABASE_PREVIEW_SIZE,
+            Self::File => FILE_CARD_SIZE,
+            Self::Select | Self::Write(_) | Self::Eraser | Self::Document(_) | Self::Link => {
+                DOCUMENT_CARD_SIZE
+            }
+        }
+    }
+
+    /// Whether a drag can draw the size of what it places: cards have
+    /// theirs, unless a page is drawn big enough to show its content.
+    fn can_be_drawn(self, size: CanvasSize) -> bool {
+        match self {
+            Self::Link | Self::File | Self::Document(DocumentKind::Whiteboard) => false,
+            Self::Document(_) => size.height > 2. * DOCUMENT_CARD_SIZE.height,
+            _ => true,
+        }
+    }
+
+    /// Where its element goes after a press at `start` released at `end`:
+    /// between the two, or centred on the press at its usual size when they
+    /// are about the same place. On the dots either way.
+    pub(super) fn drawn_frame(self, start: CanvasPoint, end: CanvasPoint) -> CanvasRect {
+        let drawn = CanvasRect::between(start.on_grid(), end.on_grid());
+        let is_big_enough =
+            drawn.size.width >= SMALLEST_DRAWN_SIZE && drawn.size.height >= SMALLEST_DRAWN_SIZE;
+        if is_big_enough && self.can_be_drawn(drawn.size) {
+            return drawn;
+        }
+        let size = self.usual_size();
+        let corner = start.moved_by(CanvasOffset::new(-size.width / 2., -size.height / 2.));
+        CanvasRect::new(corner.on_grid(), size)
+    }
+
+    /// The element it places in `frame`, for the tools that need nothing
+    /// else: `None` for those that create a document or ask for a file.
+    pub(super) fn new_element(self, frame: CanvasRect) -> Option<WhiteboardElement> {
+        let kind = match self {
+            Self::Shape(form) => ElementKind::Shape(Shape::new(form)),
+            Self::Text => ElementKind::Text(BoardText {
+                text: String::new(),
+                size: BoardTextSize::Medium,
+                color: OptionColor::Default,
+            }),
+            Self::Section => ElementKind::Section {
+                title: "Section".to_string(),
+                color: OptionColor::Default,
+            },
+            Self::Table => ElementKind::Table(BoardTable::new(NEW_TABLE_SIZE.0, NEW_TABLE_SIZE.1)),
+            Self::Arrow { route, has_head } => ElementKind::Connector(Connector::new(
+                ConnectorEnd::Free(CanvasPoint::new(frame.origin.x, frame.bottom())),
+                ConnectorEnd::Free(CanvasPoint::new(frame.right(), frame.origin.y)),
+                route,
+                has_head,
+            )),
+            _ => return None,
+        };
+        Some(WhiteboardElement::new(kind, frame))
+    }
+
+    /// Its icon and its name, for the ghost following the pointer.
+    fn look(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Select => ("icons/mouse-pointer-2.svg", "Select"),
+            Self::Write(StrokeTool::Pen) => ("icons/pen.svg", "Pen"),
+            Self::Write(StrokeTool::Highlighter) => ("icons/highlighter.svg", "Highlighter"),
+            Self::Eraser => ("icons/eraser.svg", "Eraser"),
+            Self::Shape(form) => shape_look(form),
+            Self::Arrow { .. } => ARROWS
+                .iter()
+                .find(|(tool, ..)| *tool == self)
+                .map_or(("icons/arrow-straight.svg", "Arrow"), |(_, icon, name)| {
+                    (icon, name)
+                }),
+            Self::Text => ("icons/type.svg", "Text"),
+            Self::Section => ("icons/section.svg", "Section"),
+            Self::Table => ("icons/table.svg", "Table"),
+            Self::Document(DocumentKind::Page) => ("icons/file.svg", "New page"),
+            Self::Document(DocumentKind::Database) => ("icons/database.svg", "New database"),
+            Self::Document(DocumentKind::Whiteboard) => {
+                ("icons/presentation.svg", "New whiteboard")
+            }
+            Self::Link => ("icons/link.svg", "Link to a document"),
+            Self::File => ("icons/paperclip.svg", "File"),
+        }
+    }
+}
+
+/// A list opened above the toolbar or the zoom menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoardPopover {
+    Shapes,
+    Arrows,
+    Files,
+    /// The board's scenes (see `whiteboard_scenes`).
+    Scenes,
+}
+
+impl WhiteboardView {
+    /// The tool held by a drag from the toolbar, and where it is on screen.
+    fn dragged_tool(&self) -> Option<(BoardTool, Point<Pixels>)> {
+        match &self.gesture {
+            Some(BoardGesture::DragTool {
+                tool,
+                position,
+                is_dragged: true,
+                ..
+            }) => Some((*tool, *position)),
+            _ => None,
+        }
+    }
+
+    /// Whether `position` is over the toolbar.
+    fn is_on_toolbar(&self, position: Point<Pixels>) -> bool {
+        self.toolbar_bounds
+            .get()
+            .is_some_and(|bounds| bounds.contains(&position))
+    }
+}
+
+impl Editor {
+    /// Takes `tool` in hand; what was selected no longer is, except for the
+    /// pointer tool.
+    pub(super) fn take_board_tool(&mut self, tool: BoardTool, cx: &mut Context<Self>) {
+        self.finish_board_text(cx);
+        if self.is_read_only() && tool != BoardTool::Select {
+            return;
+        }
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        view.tool = tool;
+        view.popover = None;
+        if tool != BoardTool::Select {
+            view.selected.clear();
+        }
+        cx.notify();
+    }
+
+    /// A tool of the toolbar is released: a click takes it in hand (or puts
+    /// it back when it already was), a drag drops its element on the board.
+    pub(super) fn finish_tool_drag(
+        &mut self,
+        tool: BoardTool,
+        position: Point<Pixels>,
+        is_dragged: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        view.popover = None;
+        let can_be_dropped = tool.places_an_element() || matches!(tool, BoardTool::Arrow { .. });
+        if !is_dragged || !can_be_dropped {
+            let is_put_back = view.tool == tool;
+            let tool = if is_put_back { BoardTool::Select } else { tool };
+            return self.take_board_tool(tool, cx);
+        }
+        if view.is_on_toolbar(position) || self.pointer_is_on_sidebar(position) {
+            return;
+        }
+        let Some(point) = self
+            .pane
+            .whiteboard
+            .as_ref()
+            .and_then(|view| view.canvas_point(position))
+        else {
+            return;
+        };
+        self.place_board_tool(tool, tool.drawn_frame(point, point), cx);
+    }
+
+    /// Places what `tool` makes in `frame`, in one undo step, and takes the
+    /// pointer tool back.
+    pub(super) fn place_board_tool(
+        &mut self,
+        tool: BoardTool,
+        frame: CanvasRect,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        view.tool = BoardTool::Select;
+        let board = view.id;
+        match tool {
+            BoardTool::Document(kind) => return self.create_on_board(board, kind, frame, cx),
+            BoardTool::Link => {
+                view.link_place = Some(frame.origin);
+                return self.open_page_palette(PalettePurpose::PlaceBoardLink, None, cx);
+            }
+            BoardTool::File => return self.choose_board_files(frame.origin, cx),
+            _ => {}
+        }
+        let Some(element) = tool.new_element(frame) else {
+            return;
+        };
+        self.start_whiteboard_undo_step(board);
+        let placed = self
+            .workspace
+            .edit_whiteboard(board, |board| board.add_element(element));
+        let Some(placed) = placed else {
+            return cx.notify();
+        };
+        if let Some(view) = &mut self.pane.whiteboard {
+            view.selected = vec![placed];
+        }
+        // A text and a section's title are typed at once; a shape waits for
+        // a double-click or Enter, so the arrow keys still move it.
+        match tool {
+            BoardTool::Text => {
+                self.edit_board_text(placed, BoardTextPlace::Element, false, true, cx);
+            }
+            BoardTool::Section => {
+                self.edit_board_text(placed, BoardTextPlace::Element, true, true, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Creates a document of `kind` on the board, in `frame`. A page opens
+    /// beside the board, ready for its title; a database shows its content
+    /// and, like a whiteboard, gets its title on the board.
+    fn create_on_board(
+        &mut self,
+        board: DocumentId,
+        kind: DocumentKind,
+        frame: CanvasRect,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_whiteboard_undo_step(board);
+        let Some(document) = self
+            .workspace
+            .create_on_whiteboard(board, kind, "", frame.origin)
+        else {
+            return cx.notify();
+        };
+        let Some(element) = self.element_showing(board, document) else {
+            return cx.notify();
+        };
+        if let Some(view) = &mut self.pane.whiteboard {
+            view.selected = vec![element];
+        }
+        let shows_content = match kind {
+            DocumentKind::Page => frame.size != DOCUMENT_CARD_SIZE,
+            DocumentKind::Database => true,
+            DocumentKind::Whiteboard => false,
+        };
+        if kind == DocumentKind::Database {
+            let tags = PropertyType::MultiSelect {
+                options: Vec::new(),
+            };
+            if let Err(error) = self.workspace.add_property(document, "Tags", tags) {
+                self.show_notice(error.to_string());
+            }
+        }
+        if shows_content {
+            self.workspace
+                .show_on_whiteboard(board, element, DocumentDisplay::Content);
+            self.workspace
+                .edit_whiteboard(board, |board| board.set_frame(element, frame));
+        }
+        if kind == DocumentKind::Page {
+            self.open_document_beside(document, cx);
+        } else {
+            let title = BoardTextPlace::DocumentTitle(document);
+            self.edit_board_text(element, title, true, true, cx);
+        }
+        cx.notify();
+    }
+
+    /// The card of the sub-document `document` on `board`.
+    pub(super) fn element_showing(
+        &self,
+        board: DocumentId,
+        document: DocumentId,
+    ) -> Option<ElementId> {
+        let board = self.workspace.whiteboard(board)?;
+        let index = board.card_of(document)?;
+        board.elements.get(index).map(|element| element.id)
+    }
+
+    /// The document chosen in the palette for the "Link" tool: its card goes
+    /// where the tool was clicked.
+    pub(super) fn place_board_link(&mut self, document: DocumentId, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        let (board, Some(corner)) = (view.id, view.link_place.take()) else {
+            return;
+        };
+        self.start_whiteboard_undo_step(board);
+        let placed = self
+            .workspace
+            .place_link_on_whiteboard(board, document, corner);
+        if let Some(view) = &mut self.pane.whiteboard {
+            view.selected = placed.into_iter().collect();
+        }
+        cx.notify();
+    }
+
+    // --- The lists above the toolbar ----------------------------------------------
+
+    /// Opens `popover`, or closes it when it is open.
+    pub(super) fn toggle_board_popover(&mut self, popover: BoardPopover, cx: &mut Context<Self>) {
+        self.finish_board_text(cx);
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        view.image_address = None;
+        view.scene_name = None;
+        view.popover = (view.popover != Some(popover)).then_some(popover);
+        cx.notify();
+    }
+
+    /// Closes the board's menu and the lists above its toolbar. Returns
+    /// `false` when none was open.
+    pub(super) fn close_board_popovers(&mut self) -> bool {
+        let Some(view) = &mut self.pane.whiteboard else {
+            return false;
+        };
+        view.image_address = None;
+        let had_menu = view.menu.take().is_some();
+        let had_popover = view.popover.take().is_some();
+        had_menu || had_popover
+    }
+
+    /// "Image from an address…": the file list becomes the field of the
+    /// address.
+    fn ask_for_image_address(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.pane.whiteboard {
+            view.image_address = Some(TextField::new(""));
+        }
+        cx.notify();
+    }
+
+    // --- Drawing ----------------------------------------------------------------
+
+    /// The toolbar, at the bottom of the board, with the list opened above
+    /// it.
+    pub(super) fn render_whiteboard_toolbar(
+        &self,
+        free_left: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(view) = &self.pane.whiteboard else {
+            return div().into_any_element();
+        };
+        let toolbar_bounds = view.toolbar_bounds.clone();
+        let shapes_open = view.popover == Some(BoardPopover::Shapes);
+        let arrows_open = view.popover == Some(BoardPopover::Arrows);
+        let files_open = view.popover == Some(BoardPopover::Files);
+        let has_shape = matches!(view.tool, BoardTool::Shape(_));
+        let has_arrow = matches!(view.tool, BoardTool::Arrow { .. });
+        // The button of a list shows what was taken from it.
+        let shapes_icon = if has_shape {
+            view.tool.look().0
+        } else {
+            "icons/shapes.svg"
+        };
+        let arrows_icon = if has_arrow {
+            view.tool.look().0
+        } else {
+            "icons/arrow-elbow.svg"
+        };
+        let bar = div()
+            .id("whiteboard-toolbar")
+            .debug_selector(|| "whiteboard-toolbar".to_string())
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .bg(theme::palette(cx).surface)
+            .border_1()
+            .border_color(theme::palette(cx).stroke)
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                canvas(
+                    move |bounds, _, _| toolbar_bounds.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .child(self.render_tool("whiteboard-select", BoardTool::Select, cx))
+            .child(tool_separator(cx))
+            .child(self.render_tool("whiteboard-pen", BoardTool::Write(StrokeTool::Pen), cx))
+            .child(self.render_tool(
+                "whiteboard-highlighter",
+                BoardTool::Write(StrokeTool::Highlighter),
+                cx,
+            ))
+            .child(self.render_tool("whiteboard-eraser", BoardTool::Eraser, cx))
+            .child(tool_separator(cx))
+            .child(self.render_tool_list_button(
+                "whiteboard-shapes",
+                shapes_icon,
+                "Shapes",
+                BoardPopover::Shapes,
+                shapes_open || has_shape,
+                cx,
+            ))
+            .child(self.render_tool_list_button(
+                "whiteboard-arrows",
+                arrows_icon,
+                "Arrows and lines",
+                BoardPopover::Arrows,
+                arrows_open || has_arrow,
+                cx,
+            ))
+            .child(self.render_tool("whiteboard-text", BoardTool::Text, cx))
+            .child(self.render_tool("whiteboard-section", BoardTool::Section, cx))
+            .child(self.render_tool("whiteboard-table", BoardTool::Table, cx))
+            .child(tool_separator(cx))
+            .child(self.render_tool(
+                "whiteboard-new-page",
+                BoardTool::Document(DocumentKind::Page),
+                cx,
+            ))
+            .child(self.render_tool(
+                "whiteboard-new-database",
+                BoardTool::Document(DocumentKind::Database),
+                cx,
+            ))
+            .child(self.render_tool(
+                "whiteboard-new-whiteboard",
+                BoardTool::Document(DocumentKind::Whiteboard),
+                cx,
+            ))
+            .child(self.render_tool("whiteboard-link", BoardTool::Link, cx))
+            .child(tool_separator(cx))
+            .child(self.render_tool_list_button(
+                "whiteboard-files",
+                "icons/image.svg",
+                "Files and images",
+                BoardPopover::Files,
+                files_open || view.tool == BoardTool::File,
+                cx,
+            ));
+        let list = match view.popover {
+            Some(BoardPopover::Shapes) => Some(self.render_shape_list(cx)),
+            Some(BoardPopover::Arrows) => Some(self.render_arrow_list(cx)),
+            Some(BoardPopover::Files) => Some(self.render_file_list(view, cx)),
+            Some(BoardPopover::Scenes) | None => None,
+        };
+        div()
+            .absolute()
+            .bottom(px(20.))
+            .left(px(free_left))
+            .right_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .children(list)
+            .child(bar)
+            .into_any_element()
+    }
+
+    /// A tool of the toolbar: a click takes it in hand, a drag places it.
+    fn render_tool(&self, id: &'static str, tool: BoardTool, cx: &mut Context<Self>) -> AnyElement {
+        let is_in_hand = self
+            .pane
+            .whiteboard
+            .as_ref()
+            .is_some_and(|view| view.tool == tool);
+        let (icon, name) = tool.look();
+        tool_button(id, icon, is_in_hand, cx)
+            .tooltip(tooltip::plain(name))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&editor.focus_handle, cx);
+                    editor.press_board_tool(tool, event.position, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// A button of the toolbar that opens a list above it.
+    fn render_tool_list_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        name: &'static str,
+        popover: BoardPopover,
+        is_lit: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        tool_button(id, icon, is_lit, cx)
+            .w(px(theme::BOARD_TOOL_SIZE + 10.))
+            .gap(px(2.))
+            .child(
+                svg()
+                    .path("icons/chevron-up.svg")
+                    .size(px(10.))
+                    .text_color(theme::palette(cx).text_muted),
+            )
+            .tooltip(tooltip::plain(name))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_board_popover(popover, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The seven shapes, in one row.
+    fn render_shape_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = tool_list("whiteboard-shape-list", cx);
+        for (index, form) in ShapeForm::ALL.into_iter().enumerate() {
+            const IDS: [&str; 7] = [
+                "whiteboard-shape-0",
+                "whiteboard-shape-1",
+                "whiteboard-shape-2",
+                "whiteboard-shape-3",
+                "whiteboard-shape-4",
+                "whiteboard-shape-5",
+                "whiteboard-shape-6",
+            ];
+            list = list.child(self.render_tool(IDS[index], BoardTool::Shape(form), cx));
+        }
+        list.into_any_element()
+    }
+
+    /// The arrows and the line, in one row.
+    fn render_arrow_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        const IDS: [&str; 4] = [
+            "whiteboard-arrow-elbow",
+            "whiteboard-arrow-curved",
+            "whiteboard-arrow-straight",
+            "whiteboard-arrow-line",
+        ];
+        let mut list = tool_list("whiteboard-arrow-list", cx);
+        for (id, (tool, ..)) in IDS.into_iter().zip(ARROWS) {
+            list = list.child(self.render_tool(id, tool, cx));
+        }
+        list.into_any_element()
+    }
+
+    /// Where a file comes from, or the field of an image's address.
+    fn render_file_list(&self, view: &WhiteboardView, cx: &mut Context<Self>) -> AnyElement {
+        let list = tool_list("whiteboard-file-list", cx);
+        if let Some(address) = &view.image_address {
+            let field = div()
+                .debug_selector(|| "whiteboard-image-address".to_string())
+                .w(px(320.))
+                .h(px(theme::BOARD_TOOL_SIZE))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .text_size(px(14.));
+            return list
+                .child(address.render(field, "Paste the image's address, then Enter", cx))
+                .into_any_element();
+        }
+        let line = |id: &'static str, icon: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .h(px(theme::BOARD_TOOL_SIZE))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(8.))
+                .text_size(px(14.))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::palette(cx).hover))
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(16.))
+                        .text_color(theme::palette(cx).text),
+                )
+                .child(label)
+        };
+        let choose = line(
+            "whiteboard-choose-file",
+            "icons/paperclip.svg",
+            "Choose a file…",
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|editor, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                editor.press_board_tool(BoardTool::File, event.position, cx);
+            }),
+        );
+        let from_address = line(
+            "whiteboard-image-from-address",
+            "icons/globe.svg",
+            "Image from an address…",
+        )
+        .on_click(cx.listener(|editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.ask_for_image_address(cx);
+        }));
+        list.flex_col()
+            .items_stretch()
+            .child(choose)
+            .child(from_address)
+            .into_any_element()
+    }
+
+    /// What the tool in hand (or dragged from the toolbar) would place,
+    /// faded, where the pointer is.
+    pub(super) fn render_tool_ghost(
+        &self,
+        view: &WhiteboardView,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (tool, position) = match view.dragged_tool() {
+            Some(dragged) => dragged,
+            None if view.gesture.is_none() && view.tool.places_an_element() => {
+                (view.tool, view.pointer?)
+            }
+            None => return None,
+        };
+        if view.is_on_toolbar(position) {
+            return None;
+        }
+        let point = view.canvas_point(position)?;
+        let frame = tool.drawn_frame(point, point);
+        let corner = view.camera.to_view(frame.origin);
+        let zoom = view.camera.zoom;
+        let ghost = div()
+            .debug_selector(|| "whiteboard-tool-ghost".to_string())
+            .absolute()
+            .left(corner.x)
+            .top(corner.y)
+            .w(px(frame.size.width * zoom))
+            .h(px(frame.size.height * zoom))
+            .opacity(0.55);
+        if let Some(element) = tool.new_element(frame) {
+            let drawn = self.render_ghost_element(&element, view, cx);
+            return Some(ghost.child(drawn).into_any_element());
+        }
+        let (icon, name) = tool.look();
+        let text_size = theme::WHITEBOARD_CARD_TEXT_SIZE * zoom;
+        Some(
+            ghost
+                .flex()
+                .items_center()
+                .gap(px(8. * zoom))
+                .px(px(theme::WHITEBOARD_CARD_PADDING * zoom))
+                .rounded(px(theme::WHITEBOARD_CARD_RADIUS * zoom))
+                .bg(theme::palette(cx).surface)
+                .border_1()
+                .border_color(theme::palette(cx).accent)
+                .text_size(px(text_size))
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(text_size))
+                        .text_color(theme::palette(cx).text_muted),
+                )
+                .child(name)
+                .into_any_element(),
+        )
+    }
+}
+
+/// A square button of the toolbar.
+fn tool_button(
+    id: &'static str,
+    icon: &'static str,
+    is_lit: bool,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = theme::palette(cx);
+    let icon_color = if is_lit { palette.accent } else { palette.text };
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .size(px(theme::BOARD_TOOL_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::palette(cx).hover))
+        .when(is_lit, |button| button.bg(theme::palette(cx).hover))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(theme::BOARD_TOOL_ICON_SIZE))
+                .text_color(icon_color),
+        )
+}
+
+/// The thin line between two groups of tools.
+fn tool_separator(cx: &gpui::App) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(px(20.))
+        .mx(px(4.))
+        .bg(theme::palette(cx).stroke)
+}
+
+/// The panel of a list above the toolbar.
+fn tool_list(id: &'static str, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .occlude()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .p(px(4.))
+        .rounded(px(12.))
+        .bg(theme::palette(cx).surface)
+        .border_1()
+        .border_color(theme::palette(cx).stroke)
+        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_centres_the_usual_size_on_the_dots() {
+        let click = CanvasPoint::new(101., 103.);
+        let frame = BoardTool::Shape(ShapeForm::Rectangle).drawn_frame(click, click);
+        assert_eq!(frame.size, SHAPE_SIZE);
+        assert_eq!(frame.origin, CanvasPoint::new(36., 36.));
+    }
+
+    #[test]
+    fn a_drag_draws_the_size() {
+        let start = CanvasPoint::new(0., 0.);
+        let end = CanvasPoint::new(-181., 92.);
+        let frame = BoardTool::Section.drawn_frame(start, end);
+        assert_eq!(frame.origin, CanvasPoint::new(-180., 0.));
+        assert_eq!(frame.size, CanvasSize::new(180., 90.));
+    }
+
+    #[test]
+    fn a_card_keeps_its_size_unless_a_page_is_drawn_tall() {
+        let start = CanvasPoint::default();
+        let page = BoardTool::Document(DocumentKind::Page);
+        let flat = page.drawn_frame(start, CanvasPoint::new(360., 72.));
+        assert_eq!(flat.size, DOCUMENT_CARD_SIZE);
+        let tall = page.drawn_frame(start, CanvasPoint::new(360., 360.));
+        assert_eq!(tall.size, CanvasSize::new(360., 360.));
+        let link = BoardTool::Link.drawn_frame(start, CanvasPoint::new(360., 360.));
+        assert_eq!(link.size, DOCUMENT_CARD_SIZE);
+    }
+}

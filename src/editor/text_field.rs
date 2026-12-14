@@ -49,9 +49,33 @@ pub(super) struct TextField {
     anchor: usize,
     /// Text being composed by the IME (accents with dead keys…).
     marked_range: Option<Range<usize>>,
+    /// Whether it holds several lines (a text on a whiteboard): what is
+    /// typed or pasted keeps its line breaks.
+    keeps_lines: bool,
 }
 
 impl TextField {
+    /// The same field, holding several lines.
+    pub(super) fn of_several_lines(mut self) -> Self {
+        self.keeps_lines = true;
+        self
+    }
+
+    /// Puts the cursor at `offset`; `extends` keeps the other end of the
+    /// selection where it is (a drag, Shift+click).
+    pub(super) fn place_caret(&mut self, offset: usize, extends: bool) {
+        self.caret = offset.min(self.text.len());
+        if !extends {
+            self.anchor = self.caret;
+        }
+        self.marked_range = None;
+    }
+
+    /// The cursor, as a byte offset in the text.
+    pub(super) fn caret(&self) -> usize {
+        self.caret
+    }
+
     /// A field holding `text`, with the cursor at its end.
     pub(super) fn new(text: impl Into<String>) -> Self {
         let text = text.into();
@@ -61,6 +85,7 @@ impl TextField {
             caret: end,
             anchor: end,
             marked_range: None,
+            keeps_lines: false,
         }
     }
 
@@ -122,19 +147,22 @@ impl TextField {
     }
 
     /// Replaces `range` (the composed text or the selection when `None`)
-    /// with `new_text`, a single line. `marked` keeps it marked, for the
-    /// IME.
+    /// with `new_text`, on a single line unless the field keeps several.
+    /// `marked` keeps it marked, for the IME.
     pub(super) fn replace(&mut self, range: Option<Range<usize>>, new_text: &str, marked: bool) {
-        let single_line_text = new_text.replace(['\n', '\r'], " ");
+        let typed_text = if self.keeps_lines {
+            new_text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            new_text.replace(['\n', '\r'], " ")
+        };
         let range = range
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range());
         let range = range.start.min(self.text.len())..range.end.min(self.text.len());
-        self.text.replace_range(range.clone(), &single_line_text);
-        self.caret = range.start + single_line_text.len();
+        self.text.replace_range(range.clone(), &typed_text);
+        self.caret = range.start + typed_text.len();
         self.anchor = self.caret;
-        self.marked_range =
-            (marked && !single_line_text.is_empty()).then_some(range.start..self.caret);
+        self.marked_range = (marked && !typed_text.is_empty()).then_some(range.start..self.caret);
     }
 
     /// Applies an editing key.
@@ -289,6 +317,21 @@ mod tests {
         let mut field = TextField::all_selected("Number");
         field.replace(None, "Price\nin euros", false);
         assert_eq!(field.text(), "Price in euros");
+    }
+
+    #[test]
+    fn a_field_of_several_lines_keeps_the_pasted_lines() {
+        let mut field = TextField::new("").of_several_lines();
+        field.replace(None, "Kyoto\r\nOsaka\rNara", false);
+        assert_eq!(field.text(), "Kyoto\nOsaka\nNara");
+    }
+
+    #[test]
+    fn a_drag_keeps_the_start_of_the_selection() {
+        let mut field = TextField::new("Jane Austen");
+        field.place_caret(5, false);
+        field.place_caret(40, true);
+        assert_eq!(field.selected_range(), 5..11);
     }
 
     #[test]

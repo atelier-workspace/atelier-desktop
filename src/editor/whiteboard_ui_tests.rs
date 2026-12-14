@@ -1,0 +1,708 @@
+//! The whiteboards' behaviours driven as the user does, with the mouse and
+//! the keyboard: each test goes through several of the board's modules
+//! (tools, gestures, texts, menu, clipboard…), so they are here rather than
+//! in one of them.
+
+use atelier_core::{
+    CanvasPoint, CanvasSize, Caret, ConnectorEnd, DocumentDisplay, DocumentId, DocumentKind,
+    ElementId, ElementKind, GRID_STEP, OptionColor, ShapeForm, TABLE_CELL_SIZE, Whiteboard,
+    WhiteboardElement, Workspace,
+};
+use gpui::{
+    ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext, point, px,
+};
+
+use super::Editor;
+use super::test_support::{click, is_drawn, open_editor_on};
+use super::whiteboard_clipboard::tests::small_image;
+use super::whiteboard_tools::BoardTool;
+use super::whiteboard_view::tests::{
+    center_of_card, double_click, drag, open_board, open_cities, shift_click_card,
+};
+
+/// The board shown, as saved.
+fn saved(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Whiteboard {
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let view = editor.pane.whiteboard.as_ref().expect("a board is shown");
+        editor.workspace.whiteboard(view.id).unwrap().clone()
+    })
+}
+
+/// The last element placed on the board shown.
+fn last_element(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> WhiteboardElement {
+    saved(editor, cx)
+        .elements
+        .last()
+        .expect("an element")
+        .clone()
+}
+
+fn selection(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<ElementId> {
+    editor.read_with(cx, |editor, _| {
+        editor.pane.whiteboard.as_ref().unwrap().selected.clone()
+    })
+}
+
+fn tool_in_hand(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> BoardTool {
+    editor.read_with(cx, |editor, _| {
+        editor.pane.whiteboard.as_ref().unwrap().tool
+    })
+}
+
+/// Where a point of the canvas is in the window.
+fn on_screen(
+    editor: &Entity<Editor>,
+    place: CanvasPoint,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let view = editor.board_in_any_pane().unwrap();
+        view.canvas_bounds().unwrap().origin + view.camera.to_view(place)
+    })
+}
+
+/// A click at a point of the canvas.
+fn click_canvas(
+    editor: &Entity<Editor>,
+    place: CanvasPoint,
+    modifiers: Modifiers,
+    cx: &mut VisualTestContext,
+) {
+    let place = on_screen(editor, place, cx);
+    cx.simulate_mouse_move(place, None, modifiers);
+    cx.simulate_click(place, modifiers);
+    cx.run_until_parked();
+}
+
+fn drag_canvas(
+    editor: &Entity<Editor>,
+    from: CanvasPoint,
+    to: CanvasPoint,
+    modifiers: Modifiers,
+    cx: &mut VisualTestContext,
+) {
+    let from = on_screen(editor, from, cx);
+    let to = on_screen(editor, to, cx);
+    drag(from, to, modifiers, cx);
+    cx.run_until_parked();
+}
+
+/// A free place of "Cities", under its cards.
+const FREE: CanvasPoint = CanvasPoint { x: 180., y: 270. };
+
+/// Puts a square at [`FREE`] (its centre), selected.
+fn place_square(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> WhiteboardElement {
+    cx.simulate_keystrokes("r");
+    click_canvas(editor, FREE, Modifiers::none(), cx);
+    last_element(editor, cx)
+}
+
+// --- Tools -----------------------------------------------------------------------
+
+#[gpui::test]
+fn a_letter_takes_a_shape_and_a_click_places_it(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("r");
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Shape(ShapeForm::Rectangle)
+    );
+    let square = place_square(&editor, cx);
+    assert!(
+        matches!(&square.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::Rectangle)
+    );
+    let centre = square.frame.centre();
+    assert!((centre.x - FREE.x).abs() <= GRID_STEP && (centre.y - FREE.y).abs() <= GRID_STEP);
+    assert_eq!(square.frame.origin, square.frame.origin.on_grid());
+    assert_eq!(selection(&editor, cx), [square.id]);
+    assert_eq!(tool_in_hand(&editor, cx), BoardTool::Select, "placed once");
+
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), 3, "one undo step");
+}
+
+#[gpui::test]
+fn a_shape_is_dragged_from_the_toolbar_onto_the_board(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-shapes", cx);
+    cx.run_until_parked();
+    let diamond = cx
+        .debug_bounds("whiteboard-shape-2")
+        .expect("the list is open")
+        .center();
+    let to = on_screen(&editor, FREE, cx);
+    drag(diamond, to, Modifiers::none(), cx);
+    let placed = last_element(&editor, cx);
+    assert!(matches!(&placed.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::Diamond));
+    assert!(placed.frame.contains(FREE));
+    assert!(!is_drawn("whiteboard-shape-2", cx), "the list closes");
+}
+
+#[gpui::test]
+fn dragging_with_a_shape_in_hand_draws_its_size(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("o");
+    let to = CanvasPoint::new(FREE.x + 216., FREE.y + 90.);
+    drag_canvas(&editor, FREE, to, Modifiers::none(), cx);
+    let circle = last_element(&editor, cx);
+    assert_eq!(circle.frame.origin, FREE);
+    assert_eq!(circle.frame.size, CanvasSize::new(216., 90.));
+}
+
+#[gpui::test]
+fn the_toolbar_adds_a_page_on_the_board_and_opens_it_beside(cx: &mut TestAppContext) {
+    let (editor, cx, [board, ..]) = open_cities(cx);
+    click("whiteboard-new-page", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Kobe");
+    cx.run_until_parked();
+    assert!(is_drawn("side-panel", cx), "beside the board");
+    assert!(is_drawn("whiteboard-card-3", cx));
+    editor.read_with(cx, |editor, _| {
+        let children = &editor.workspace.info(board).unwrap().children;
+        assert_eq!(
+            editor.workspace.info(children[3]).unwrap().title,
+            "Kobe",
+            "the title is typed in the panel"
+        );
+        assert_eq!(editor.history.current_document(), board);
+    });
+    // A press on the board gives it the keys back.
+    click_canvas(&editor, CanvasPoint::new(20., 400.), Modifiers::none(), cx);
+    cx.simulate_keystrokes("r");
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Shape(ShapeForm::Rectangle)
+    );
+}
+
+#[gpui::test]
+fn the_toolbar_adds_a_database_and_a_board_named_on_the_board(cx: &mut TestAppContext) {
+    let (editor, cx, [_, board, _]) = open_board(cx);
+    click("whiteboard-new-database", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Books");
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(
+        &last_element(&editor, cx).kind,
+        ElementKind::Document(card) if card.display == DocumentDisplay::Content
+    ));
+    cx.simulate_keystrokes("secondary-z");
+    cx.simulate_keystrokes("secondary-shift-z");
+    click("whiteboard-new-whiteboard", cx);
+    click_canvas(&editor, CanvasPoint::new(-30., 150.), Modifiers::none(), cx);
+    cx.simulate_input("Ideas");
+    cx.simulate_keystrokes("enter");
+    editor.read_with(cx, |editor, _| {
+        let children: Vec<(DocumentKind, &str)> = editor
+            .workspace
+            .info(board)
+            .unwrap()
+            .children
+            .iter()
+            .map(|&child| {
+                let info = editor.workspace.info(child).unwrap();
+                (info.kind, info.title.as_str())
+            })
+            .collect();
+        assert_eq!(
+            children,
+            [
+                (DocumentKind::Page, "Kyoto"),
+                (DocumentKind::Database, "Books"),
+                (DocumentKind::Whiteboard, "Ideas"),
+            ]
+        );
+        assert_eq!(editor.history.current_document(), board, "still here");
+        assert_eq!(editor.workspace.validate(), Ok(()));
+    });
+}
+
+#[gpui::test]
+fn the_link_tool_places_an_existing_document(cx: &mut TestAppContext) {
+    let (editor, cx, [board, ..]) = open_cities(cx);
+    let notes = editor.read_with(cx, |editor, _| editor.workspace.root_documents()[0]);
+    click("whiteboard-link", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Notes");
+    cx.simulate_keystrokes("enter");
+    let link = last_element(&editor, cx);
+    assert!(matches!(&link.kind, ElementKind::Link(card) if card.document == notes));
+    // Removing a link keeps the document.
+    cx.simulate_keystrokes("backspace");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(
+            editor.workspace.whiteboard(board).unwrap().elements.len(),
+            3
+        );
+        assert!(!editor.workspace.is_in_trash(notes));
+    });
+}
+
+// --- Texts ------------------------------------------------------------------------
+
+#[gpui::test]
+fn the_text_tool_types_at_once_and_letters_take_no_tool(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("rope");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    let one_line = last_element(&editor, cx).frame.size.height;
+    cx.simulate_keystrokes("escape");
+    let text = last_element(&editor, cx);
+    assert_eq!(text.text(), Some("rope\ntwo"));
+    assert!(text.frame.size.height >= one_line);
+    assert_eq!(tool_in_hand(&editor, cx), BoardTool::Select);
+}
+
+#[gpui::test]
+fn a_text_left_empty_goes_away(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    click_canvas(&editor, CanvasPoint::new(0., 420.), Modifiers::none(), cx);
+    assert_eq!(saved(&editor, cx).elements.len(), 3);
+}
+
+#[gpui::test]
+fn a_shape_is_written_in_with_a_double_click_or_enter(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    place_square(&editor, cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Plan");
+    click_canvas(&editor, CanvasPoint::new(0., 420.), Modifiers::none(), cx);
+    assert_eq!(last_element(&editor, cx).text(), Some("Plan"));
+
+    let inside = on_screen(&editor, FREE, cx);
+    double_click(inside, cx);
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("Trip");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(last_element(&editor, cx).text(), Some("Trip"));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(last_element(&editor, cx).text(), Some("Plan"));
+}
+
+#[gpui::test]
+fn tab_goes_from_cell_to_cell_of_a_table(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-table", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("City");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("Days");
+    cx.simulate_keystrokes("escape");
+    let placed = last_element(&editor, cx);
+    let ElementKind::Table(table) = &placed.kind else {
+        panic!("a table");
+    };
+    assert_eq!(table.cell(0, 0), Some("City"));
+    assert_eq!(table.cell(0, 1), Some("Days"));
+
+    click("board-style-add-row", cx);
+    let taller = last_element(&editor, cx);
+    assert_eq!(
+        taller.frame.size.height - placed.frame.size.height,
+        TABLE_CELL_SIZE.height
+    );
+}
+
+// --- Moving -------------------------------------------------------------------------
+
+#[gpui::test]
+fn the_arrow_keys_move_the_selection_a_little(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    cx.simulate_keystrokes("right right down");
+    let moved = last_element(&editor, cx).frame.origin;
+    assert_eq!(
+        moved.x - square.frame.origin.x,
+        2. * crate::theme::BOARD_NUDGE
+    );
+    assert_eq!(moved.y - square.frame.origin.y, crate::theme::BOARD_NUDGE);
+    cx.simulate_keystrokes("shift-up");
+    assert_eq!(
+        last_element(&editor, cx).frame.origin.y,
+        moved.y - GRID_STEP
+    );
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(
+        last_element(&editor, cx).frame,
+        square.frame,
+        "presses in a row are undone together"
+    );
+}
+
+#[gpui::test]
+fn option_held_while_dragging_moves_a_copy(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    let to = CanvasPoint::new(FREE.x + 216., FREE.y);
+    drag_canvas(&editor, FREE, to, Modifiers::alt(), cx);
+    let board = saved(&editor, cx);
+    assert_eq!(board.elements.len(), 5);
+    assert_eq!(
+        board.element(square.id).unwrap().frame,
+        square.frame,
+        "the first one stays"
+    );
+    let copy = board.elements.last().unwrap();
+    assert_eq!(copy.frame.origin.x, square.frame.origin.x + 216.);
+    assert_eq!(selection(&editor, cx), [copy.id]);
+}
+
+#[gpui::test]
+fn a_handle_resizes_the_selected_element(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    cx.run_until_parked();
+    // The last handle is the bottom right corner.
+    let handles = [
+        "whiteboard-resize-0",
+        "whiteboard-resize-1",
+        "whiteboard-resize-2",
+        "whiteboard-resize-3",
+        "whiteboard-resize-4",
+        "whiteboard-resize-5",
+        "whiteboard-resize-6",
+        "whiteboard-resize-7",
+    ];
+    let corner = handles
+        .into_iter()
+        .map(|handle| cx.debug_bounds(handle).expect("drawn").center())
+        .max_by(|a, b| (a.x + a.y).partial_cmp(&(b.x + b.y)).unwrap())
+        .unwrap();
+    drag(
+        corner,
+        corner + point(px(36.), px(54.)),
+        Modifiers::none(),
+        cx,
+    );
+    let resized = last_element(&editor, cx).frame;
+    assert_eq!(resized.origin, square.frame.origin);
+    assert_eq!(resized.size.width, square.frame.size.width + 36.);
+    assert_eq!(resized.size.height, square.frame.size.height + 54.);
+}
+
+#[gpui::test]
+fn a_section_carries_what_is_inside(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    cx.simulate_keystrokes("s");
+    let from = CanvasPoint::new(54., 144.);
+    drag_canvas(
+        &editor,
+        from,
+        CanvasPoint::new(324., 396.),
+        Modifiers::none(),
+        cx,
+    );
+    cx.simulate_input("Ideas");
+    cx.simulate_keystrokes("enter");
+    let section = last_element(&editor, cx);
+    assert_eq!(section.text(), Some("Ideas"));
+    // Held by its title, above its frame.
+    let title = CanvasPoint::new(from.x + 20., section.frame.origin.y - 15.);
+    let to = CanvasPoint::new(title.x + 90., title.y + 36.);
+    drag_canvas(&editor, title, to, Modifiers::none(), cx);
+    let moved = saved(&editor, cx);
+    assert_eq!(
+        moved.element(square.id).unwrap().frame.origin,
+        CanvasPoint::new(square.frame.origin.x + 90., square.frame.origin.y + 36.)
+    );
+}
+
+// --- Copies, layers, scenes -----------------------------------------------------------
+
+#[gpui::test]
+fn duplicate_copy_paste_and_cut_work_on_the_selection(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    place_square(&editor, cx);
+    cx.simulate_keystrokes("secondary-d");
+    assert_eq!(saved(&editor, cx).elements.len(), 5);
+    cx.simulate_keystrokes("secondary-c secondary-v secondary-v");
+    let board = saved(&editor, cx);
+    assert_eq!(board.elements.len(), 7);
+    let frames: Vec<CanvasPoint> = board
+        .elements
+        .iter()
+        .map(|element| element.frame.origin)
+        .collect();
+    for (index, frame) in frames.iter().enumerate() {
+        assert!(!frames[index + 1..].contains(frame), "none hides another");
+    }
+    cx.simulate_keystrokes("secondary-x");
+    assert_eq!(saved(&editor, cx).elements.len(), 6);
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), 7);
+}
+
+#[gpui::test]
+fn a_pasted_text_becomes_a_free_text(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("Two\nlines".to_string()));
+    cx.simulate_keystrokes("secondary-v");
+    assert_eq!(last_element(&editor, cx).text(), Some("Two\nlines"));
+}
+
+#[gpui::test]
+fn a_file_placed_on_the_board_shows_an_image_or_a_name(cx: &mut TestAppContext) {
+    use super::image_blocks::ReadFile;
+    let (editor, cx, [board, ..]) = open_cities(cx);
+    editor.update(cx, |editor, cx| {
+        let files = vec![
+            Ok(ReadFile::Image(small_image())),
+            Ok(ReadFile::Other {
+                name: "plan.txt".to_string(),
+                bytes: b"hello".to_vec(),
+            }),
+        ];
+        editor.place_board_files(board, FREE, files, cx);
+    });
+    let board = saved(&editor, cx);
+    assert!(matches!(board.elements[3].kind, ElementKind::Image { .. }));
+    assert!(matches!(
+        &board.elements[4].kind,
+        ElementKind::File { name, size: 5, .. } if name == "plan.txt"
+    ));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), 3, "one undo step");
+}
+
+#[gpui::test]
+fn the_selection_goes_to_the_back_and_to_the_front(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    cx.simulate_keystrokes("secondary-shift-down");
+    let order = |board: &Whiteboard| -> Vec<ElementId> {
+        board
+            .drawing_order()
+            .iter()
+            .map(atelier_core::Drawn::id)
+            .collect()
+    };
+    assert_eq!(order(&saved(&editor, cx)).first(), Some(&square.id));
+    cx.simulate_keystrokes("secondary-shift-up");
+    assert_eq!(order(&saved(&editor, cx)).last(), Some(&square.id));
+}
+
+#[gpui::test]
+fn a_scene_is_created_named_and_found_again(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    shift_click_card(1, cx);
+    shift_click_card(2, cx);
+    let on_nara = center_of_card(2, cx);
+    cx.simulate_mouse_down(on_nara, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(on_nara, MouseButton::Right, Modifiers::none());
+    click("card-menu-create-scene", cx);
+    cx.simulate_input("Kansai");
+    cx.simulate_keystrokes("enter");
+    let board = saved(&editor, cx);
+    assert_eq!(board.scenes.len(), 1);
+    assert_eq!(board.scenes[0].name, "Kansai");
+    assert_eq!(board.scenes[0].elements.len(), 2);
+
+    click("whiteboard-scene-0", cx);
+    editor.update(cx, |editor, _| {
+        editor.pane.whiteboard.as_mut().unwrap().finish_glide();
+        let view = editor.pane.whiteboard.as_ref().unwrap();
+        let board = editor.workspace.whiteboard(view.id).unwrap();
+        let bounds = board.bounds_of_all(&board.scenes[0].elements).unwrap();
+        assert!(
+            view.seen_rect().contains_rect(bounds),
+            "the scene is framed"
+        );
+    });
+    click("scene-remove-0", cx);
+    let board = saved(&editor, cx);
+    assert!(board.scenes.is_empty());
+    assert_eq!(board.elements.len(), 3, "its elements stay");
+}
+
+#[gpui::test]
+fn a_colour_goes_to_the_whole_selection(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    place_square(&editor, cx);
+    cx.simulate_keystrokes("secondary-d");
+    cx.simulate_keystrokes("secondary-a");
+    click("board-color-5", cx);
+    let board = saved(&editor, cx);
+    let color = super::cell_editing::OPTION_COLORS[5];
+    assert_ne!(color, OptionColor::Default);
+    assert_eq!(board.elements[3].color(), Some(color));
+    assert_eq!(board.elements[4].color(), Some(color));
+}
+
+// --- Arrows ---------------------------------------------------------------------------
+
+#[gpui::test]
+fn an_arrow_between_two_pages_links_them_and_shows_itself(cx: &mut TestAppContext) {
+    let (editor, cx, [board, kyoto, osaka, _]) = open_cities(cx);
+    cx.simulate_keystrokes("a");
+    let from = center_of_card(0, cx);
+    let to = center_of_card(1, cx);
+    drag(from, to, Modifiers::none(), cx);
+    let arrow = last_element(&editor, cx);
+    let ends = arrow_ends(&arrow);
+    let shown = saved(&editor, cx);
+    let joined: Vec<Option<DocumentId>> = ends
+        .iter()
+        .map(|end| shown.element(end.element()?)?.document())
+        .collect();
+    assert_eq!(joined, [Some(kyoto), Some(osaka)]);
+
+    editor.update(cx, |editor, cx| editor.open_document(osaka, cx));
+    cx.run_until_parked();
+    assert!(is_drawn("linked-page-0", cx));
+    click("linked-page-0", cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.history.current_document(), board);
+    });
+    assert_eq!(selection(&editor, cx), [arrow.id], "the arrow is shown");
+}
+
+/// The two ends of an arrow.
+fn arrow_ends(arrow: &WhiteboardElement) -> [ConnectorEnd; 2] {
+    let connector = arrow.connector().expect("an arrow");
+    [connector.start, connector.end]
+}
+
+#[gpui::test]
+fn an_arrow_is_named_on_its_line(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("l");
+    let to = CanvasPoint::new(FREE.x + 216., FREE.y);
+    drag_canvas(&editor, FREE, to, Modifiers::none(), cx);
+    let middle = on_screen(&editor, CanvasPoint::new(FREE.x + 108., FREE.y), cx);
+    double_click(middle, cx);
+    cx.simulate_input("then");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(last_element(&editor, cx).text(), Some("then"));
+}
+
+// --- Writing by hand ------------------------------------------------------------------
+
+#[gpui::test]
+fn the_pen_writes_until_escape_and_the_eraser_removes(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("p");
+    let to = CanvasPoint::new(FREE.x + 100., FREE.y + 40.);
+    drag_canvas(&editor, FREE, to, Modifiers::none(), cx);
+    let below = CanvasPoint::new(FREE.x, FREE.y + 60.);
+    drag_canvas(
+        &editor,
+        below,
+        CanvasPoint::new(to.x, to.y + 60.),
+        Modifiers::none(),
+        cx,
+    );
+    let board = saved(&editor, cx);
+    assert_eq!(board.strokes.len(), 2, "the pen stays in hand");
+    let first = board.strokes.iter().next().unwrap();
+    assert!(first.points.len() >= 2);
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(tool_in_hand(&editor, cx), BoardTool::Select);
+
+    cx.simulate_keystrokes("e");
+    drag_canvas(
+        &editor,
+        CanvasPoint::new(FREE.x - 5., FREE.y + 10.),
+        CanvasPoint::new(FREE.x + 5., FREE.y - 10.),
+        Modifiers::none(),
+        cx,
+    );
+    assert_eq!(saved(&editor, cx).strokes.len(), 1);
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(saved(&editor, cx).strokes.len(), 2, "one undo step");
+}
+
+// --- Documents shown by their content --------------------------------------------------
+
+#[gpui::test]
+fn a_page_shown_by_its_content_opens_beside_the_board(cx: &mut TestAppContext) {
+    let (editor, cx, [notes, board, kyoto]) = open_board(cx);
+    let _ = notes;
+    shift_click_card(0, cx);
+    click("board-style-content", cx);
+    let shown = last_element(&editor, cx);
+    assert!(shown.frame.size.height > 200., "room for the page");
+    let inside = center_of_card(0, cx);
+    double_click(inside, cx);
+    assert!(is_drawn("side-panel", cx));
+    cx.simulate_input(" in spring");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.history.current_document(), board);
+        assert_eq!(
+            editor.workspace.page(kyoto).unwrap().title(),
+            "Kyoto in spring"
+        );
+    });
+    // In full page, the page takes the board's place, and back returns.
+    cx.simulate_keystrokes("secondary-o");
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.history.current_document(), kyoto);
+        assert!(!editor.shows_whiteboard());
+    });
+    cx.simulate_keystrokes("secondary-[");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.history.current_document(), board);
+        assert!(editor.shows_whiteboard());
+    });
+}
+
+#[gpui::test]
+fn a_row_of_a_database_on_the_board_opens_beside_it(cx: &mut TestAppContext) {
+    let mut workspace = Workspace::new();
+    let notes = workspace.create_page("Notes");
+    let board = workspace.create_whiteboard("Board");
+    let books = workspace
+        .create_on_whiteboard(
+            board,
+            DocumentKind::Database,
+            "Books",
+            CanvasPoint::default(),
+        )
+        .unwrap();
+    let dune = workspace.add_database_row(books, "Dune").unwrap();
+    let element = workspace.whiteboard(board).unwrap().elements[0].id;
+    workspace.show_on_whiteboard(board, element, DocumentDisplay::Content);
+    let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+    editor.update(cx, |editor, cx| editor.open_document(board, cx));
+    cx.run_until_parked();
+    let row = cx
+        .debug_bounds("board-database-row-0")
+        .expect("the database's rows show")
+        .center();
+    double_click(row, cx);
+    cx.run_until_parked();
+    assert!(is_drawn("side-panel", cx));
+    editor.read_with(cx, |editor, _| assert_eq!(editor.panel_page(), Some(dune)));
+}
+
+#[gpui::test]
+fn a_read_only_board_changes_with_no_key(cx: &mut TestAppContext) {
+    let mut workspace = Workspace::new();
+    let notes = workspace.create_page("Notes");
+    let board = workspace.create_whiteboard("Board");
+    workspace
+        .create_on_whiteboard(board, DocumentKind::Page, "Kyoto", CanvasPoint::default())
+        .unwrap();
+    let workspace = workspace.into_read_only().unwrap();
+    let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+    editor.update(cx, |editor, cx| editor.open_document(board, cx));
+    let before = saved(&editor, cx);
+    shift_click_card(0, cx);
+    cx.simulate_keystrokes(
+        "right shift-down secondary-d secondary-c secondary-v secondary-x backspace r",
+    );
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    assert_eq!(saved(&editor, cx), before);
+}

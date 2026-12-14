@@ -90,7 +90,7 @@ impl Editor {
     /// "Open": writes a decrypted copy of the file in the folder of opened
     /// files (read and written off the interface's thread), and opens it
     /// with the system's app.
-    fn open_block_file(&mut self, file: AssetId, name: String, cx: &mut Context<Self>) {
+    pub(super) fn open_block_file(&mut self, file: AssetId, name: String, cx: &mut Context<Self>) {
         let pending = self.workspace.pending_asset(file);
         let path = opened_files_folder()
             .join(file.0.to_string())

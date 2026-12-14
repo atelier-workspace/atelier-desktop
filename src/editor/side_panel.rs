@@ -122,6 +122,8 @@ impl Editor {
         if !self.is_panel_open() || self.panel_has_focus == panel {
             return;
         }
+        // A text typed on a board is saved when the panel takes the keys.
+        self.finish_board_text(cx);
         self.put_in_place(panel);
         self.panel_has_focus = panel;
         cx.notify();
@@ -246,7 +248,14 @@ impl Editor {
         if self.panel_page().is_none() || self.panel_motion.is_fading_out() {
             return;
         }
-        if self.panel_centred && !cx.reduce_motion() {
+        // Over a board, the page takes its place at once: there is no page
+        // to grow over.
+        let is_over_board = self
+            .parked_pane
+            .iter()
+            .chain([&self.pane])
+            .any(|pane| pane.whiteboard.is_some());
+        if self.panel_centred && !cx.reduce_motion() && !is_over_board {
             self.panel_motion.start_content_fade_out(Instant::now());
             cx.notify();
             return;
@@ -263,6 +272,8 @@ impl Editor {
         self.close_fields(cx);
         self.put_in_place(false);
         let place_left = self.scroll_place();
+        let is_over_board = self.shows_whiteboard();
+        self.leave_whiteboard();
         if let Some(parked) = &mut self.parked_pane {
             std::mem::swap(&mut self.pane, parked);
         }
@@ -275,7 +286,7 @@ impl Editor {
         } else {
             self.panel_motion.start_growth(Instant::now());
         }
-        if cx.reduce_motion() {
+        if cx.reduce_motion() || is_over_board {
             self.panel_motion.finish();
             self.drop_parked_pane();
         }

@@ -32,9 +32,10 @@ pub const WHITEBOARD_CENTRE_CROSS_SIZE: f32 = 9.;
 
 /// Closest and farthest zoom of a whiteboard.
 pub const WHITEBOARD_ZOOM_RANGE: (f32, f32) = (0.1, 4.);
-/// Size of a document's card on a whiteboard, in canvas units.
-pub const WHITEBOARD_CARD_WIDTH: f32 = 240.;
-pub const WHITEBOARD_CARD_HEIGHT: f32 = 56.;
+/// Size of a document's card on a whiteboard, in canvas units: the core's,
+/// so a card sits on the dots.
+pub const WHITEBOARD_CARD_WIDTH: f32 = atelier_core::DOCUMENT_CARD_SIZE.width;
+pub const WHITEBOARD_CARD_HEIGHT: f32 = atelier_core::DOCUMENT_CARD_SIZE.height;
 /// Corner radius, padding and text size of a card at 100 %.
 pub const WHITEBOARD_CARD_RADIUS: f32 = 10.;
 pub const WHITEBOARD_CARD_PADDING: f32 = 14.;
@@ -46,3 +47,72 @@ pub const WHITEBOARD_FIRST_VIEW_MARGIN: f32 = 120.;
 /// Where the board's title sits, from the top-left corner of the board.
 pub const WHITEBOARD_TITLE_TOP: f32 = TOP_BAR_HEIGHT + 8.;
 pub const WHITEBOARD_TITLE_LEFT: f32 = 18.;
+
+// --- Elements, in canvas units unless said otherwise ---
+
+/// Thickness of a shape's outline, of an arrow and of a table's lines.
+pub const BOARD_OUTLINE_WIDTH: f32 = 1.5;
+pub const BOARD_ARROW_WIDTH: f32 = 2.;
+/// Corner radius of a square shape, a section, a table and an image.
+pub const BOARD_SHAPE_RADIUS: f32 = 6.;
+pub const BOARD_SECTION_RADIUS: f32 = 10.;
+/// Height of a pill placed with a click: wide and low.
+pub const BOARD_PILL_HEIGHT: f32 = 54.;
+/// Text inside a shape, a table's cell, a section's title and an arrow's
+/// label.
+pub const BOARD_SHAPE_TEXT_SIZE: f32 = 16.;
+pub const BOARD_CELL_TEXT_SIZE: f32 = 14.;
+pub const BOARD_SECTION_TITLE_SIZE: f32 = 18.;
+pub const BOARD_LABEL_TEXT_SIZE: f32 = 14.;
+/// Line height of every text on a board, as a share of its size.
+pub const BOARD_LINE_HEIGHT: f32 = 1.35;
+/// Space between a cell's edge and its text.
+pub const BOARD_CELL_PADDING: f32 = 8.;
+/// The widest label of an arrow before it wraps.
+pub const BOARD_LABEL_MAX_WIDTH: f32 = 216.;
+/// The longest side of an image just placed.
+pub const BOARD_IMAGE_MAX_SIDE: f32 = 486.;
+/// The title and the text of a page shown by its content.
+pub const BOARD_PAGE_PADDING: f32 = 24.;
+pub const BOARD_PAGE_TITLE_SIZE: f32 = 26.;
+pub const BOARD_PAGE_TEXT_SIZE: f32 = 14.;
+/// The rows of a database shown by its content, and its other parts.
+pub const BOARD_DATABASE_ROW_HEIGHT: f32 = 32.;
+pub const BOARD_DATABASE_TITLE_HEIGHT: f32 = 44.;
+pub const BOARD_DATABASE_TABS_HEIGHT: f32 = 36.;
+pub const BOARD_DATABASE_PADDING: f32 = 14.;
+pub const BOARD_DATABASE_CARD_WIDTH: f32 = 180.;
+
+// --- Handles and tools, in pixels whatever the zoom ---
+
+/// Side of the square handles that resize an element, and diameter of the
+/// dots that start an arrow or move its ends.
+pub const BOARD_HANDLE_SIZE: f32 = 9.;
+pub const BOARD_KNOB_SIZE: f32 = 11.;
+/// How far outside the element the dots starting an arrow sit.
+pub const BOARD_ARROW_DOT_DISTANCE: f32 = 18.;
+/// Thickness of the outline of a selected element.
+pub const BOARD_SELECTION_WIDTH: f32 = 1.5;
+/// How near a line must be pressed to be taken.
+pub const BOARD_PRESS_MARGIN: f32 = 6.;
+/// Height of the buttons of the toolbar and of the style bar, and the size
+/// of their icons.
+pub const BOARD_TOOL_SIZE: f32 = 34.;
+pub const BOARD_STYLE_BUTTON_SIZE: f32 = 28.;
+pub const BOARD_TOOL_ICON_SIZE: f32 = 18.;
+/// Space between the selection and its style bar.
+pub const BOARD_STYLE_BAR_GAP: f32 = 34.;
+/// Diameter of a colour in the style bar.
+pub const BOARD_SWATCH_SIZE: f32 = 20.;
+/// Space kept around what F frames.
+pub const BOARD_FRAME_MARGIN: f32 = 90.;
+
+/// How far an arrow key moves the selection, in canvas units; with Shift, a
+/// whole step of the grid.
+pub const BOARD_NUDGE: f32 = 4.;
+
+/// Width of the pen's and the highlighter's lines, in canvas units.
+pub const BOARD_PEN_WIDTH: f32 = 3.;
+pub const BOARD_HIGHLIGHTER_WIDTH: f32 = 18.;
+/// How near the eraser erases, in pixels.
+pub const BOARD_ERASER_RADIUS: f32 = 8.;

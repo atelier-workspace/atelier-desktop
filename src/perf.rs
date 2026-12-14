@@ -1,8 +1,8 @@
 //! Performance measurements printed in the terminal, to compare with the
 //! budget of `architecture/desktop-interface.md` (docs repository).
 //!
-//! Off by default. `--timings` (or `--stress`, `--stress-databases`) turns
-//! them on, and each
+//! Off by default. `--timings` (or `--stress`, `--stress-databases`,
+//! `--stress-whiteboard`) turns them on, and each
 //! measurement is printed as one line:
 //!
 //! ```text
@@ -12,7 +12,7 @@
 //! Durations that end "on the next frame" are measured until GPUI starts
 //! the frame after the one that shows the change: what the user waits for.
 //!
-//! `--scroll-test` scrolls the open page by itself, one step per frame, and
+//! `--scroll-test` scrolls the open page (or whiteboard) by itself, one step per frame, and
 //! prints how regular the frames were ([`FrameIntervals`]). `--typing-test`
 //! types 250 keys by itself and prints how long each key took to handle and
 //! to show, and how long each save took ([`duration_summary`]).
@@ -35,7 +35,7 @@ pub fn start() {
         std::env::args().any(|arg| {
             matches!(
                 arg.as_str(),
-                "--timings" | "--stress" | "--stress-databases"
+                "--timings" | "--stress" | "--stress-databases" | "--stress-whiteboard"
             )
         })
     });

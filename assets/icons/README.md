@@ -13,3 +13,9 @@ keeps the rounded corners sharp.
 
 `star-filled.svg` is Lucide's `star` with its fill set to black too: the
 star of a favourite document.
+
+The whiteboard's tools mix Lucide's shapes with a few drawn for Atelier in
+the same style (24 px, strokes of 2): `shape-triangle-up`,
+`shape-triangle-down`, `shape-pill`, `arrow-elbow`, `arrow-curved`,
+`arrow-start`, `arrow-end`, `table-header`, `row-add`, `row-remove`,
+`column-add`, `column-remove` and `scenes`.

@@ -103,7 +103,7 @@ impl Editor {
     /// "Rows shown" in a view block.
     fn board_cards_per_load(&self, owner: ViewsOwner) -> usize {
         match owner {
-            ViewsOwner::Database(_) => BOARD_CARDS_PER_LOAD,
+            ViewsOwner::Database(_) | ViewsOwner::Element { .. } => BOARD_CARDS_PER_LOAD,
             ViewsOwner::Block { .. } => self.view_block_rows_per_load(owner),
         }
     }

@@ -564,10 +564,11 @@ impl Editor {
         )
     }
 
-    /// How many pages mention the open page: the backlinks item of the
-    /// list changes with it.
+    /// How many lines the backlinks and the linked pages of the open page
+    /// take: their item of the list changes with it.
     pub(super) fn backlink_count(&self) -> usize {
         self.workspace.backlinks(self.pane.shown_page).len()
+            + self.workspace.linked_pages(self.pane.shown_page).len()
     }
 }
 

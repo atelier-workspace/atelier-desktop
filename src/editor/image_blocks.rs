@@ -46,7 +46,7 @@ enum KeptMedia {
 /// Reads a file chosen or dropped by the user: an image (a HEIC photo is
 /// turned into a JPEG), or any other file with its name. A file larger than
 /// the workspace accepts is refused before being read.
-fn read_dropped_file(path: &Path) -> Result<ReadFile, String> {
+pub(super) fn read_dropped_file(path: &Path) -> Result<ReadFile, String> {
     let name = path.file_name().map_or_else(
         || "File".to_string(),
         |name| name.to_string_lossy().into_owned(),

@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atelier_core::{CanvasOffset, CanvasPoint};
+use atelier_core::{CanvasPoint, CanvasRect, CanvasSize};
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, MouseButton, Pixels, Point, Size, Window, canvas,
     div, fill, point, prelude::*, px, size,
@@ -136,15 +136,31 @@ impl Camera {
     }
 }
 
+#[cfg(test)]
+impl super::whiteboard_view::WhiteboardView {
+    /// Plays the glide going on to its end.
+    pub(super) fn finish_glide(&mut self) {
+        if let Some(glide) = self.zoom_menu.glide.take() {
+            self.camera = glide.camera_at(1.);
+        }
+    }
+}
+
 impl Editor {
-    /// The board centre of the board shown, `None` without a board.
+    /// The board centre of the board shown, `None` without a board. Kept
+    /// until the workspace changes: working it out goes over every stroke,
+    /// too much for each frame of a big board.
     pub(super) fn board_centre(&self) -> Option<CanvasPoint> {
         let view = self.pane.whiteboard.as_ref()?;
-        let board = self.workspace.whiteboard(view.id)?;
-        Some(board.centre(CanvasOffset::new(
-            theme::WHITEBOARD_CARD_WIDTH,
-            theme::WHITEBOARD_CARD_HEIGHT,
-        )))
+        let revision = self.workspace.revision();
+        if let Some((seen_revision, centre)) = view.centre.get()
+            && seen_revision == revision
+        {
+            return Some(centre);
+        }
+        let centre = self.workspace.whiteboard(view.id)?.centre();
+        view.centre.set(Some((revision, centre)));
+        Some(centre)
     }
 
     /// The middle of the part of the view right of a pinned sidebar, from
@@ -182,9 +198,34 @@ impl Editor {
 
     /// Glides the view to the board centre, at 100 %.
     pub(super) fn glide_to_board_centre(&mut self, cx: &mut Context<Self>) {
-        let Some(centre) = self.board_centre() else {
-            return;
-        };
+        if let Some(centre) = self.board_centre() {
+            self.glide_to(centre, |_| 1., cx);
+        }
+    }
+
+    /// Glides the view to `frame`, whole and centred, at 100 % at most.
+    pub(super) fn glide_to_frame(&mut self, frame: CanvasRect, cx: &mut Context<Self>) {
+        let (smallest, _) = theme::WHITEBOARD_ZOOM_RANGE;
+        let margin = 2. * theme::BOARD_FRAME_MARGIN;
+        self.glide_to(
+            frame.centre(),
+            |free| {
+                let across = (free.width - margin).max(1.) / frame.size.width.max(1.);
+                let down = (free.height - margin).max(1.) / frame.size.height.max(1.);
+                across.min(down).clamp(smallest, 1.)
+            },
+            cx,
+        );
+    }
+
+    /// Glides the view until `target` is in the middle of its free part, at
+    /// the zoom `zoom_for` gives for the size of that part, in pixels.
+    fn glide_to(
+        &mut self,
+        target: CanvasPoint,
+        zoom_for: impl FnOnce(CanvasSize) -> f32,
+        cx: &mut Context<Self>,
+    ) {
         let Some(view_size) = self
             .pane
             .whiteboard
@@ -195,12 +236,17 @@ impl Editor {
             return;
         };
         let focus = self.whiteboard_focus(view_size);
+        // The free part is as far right of the focus as left of it.
+        let free = CanvasSize::new(
+            2. * f32::from(view_size.width - focus.x),
+            f32::from(view_size.height),
+        );
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         view.zoom_menu.glide = Some(CameraGlide {
             from: view.camera,
-            to: Camera::centred_on(centre, 1., focus),
+            to: Camera::centred_on(target, zoom_for(free), focus),
             focus,
             started: None,
         });

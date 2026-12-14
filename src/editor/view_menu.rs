@@ -1377,7 +1377,7 @@ impl Editor {
                         .into_any_element(),
                 )
             }
-            ViewsOwner::Database(_) => None,
+            ViewsOwner::Database(_) | ViewsOwner::Element { .. } => None,
         };
         wrap(
             panel

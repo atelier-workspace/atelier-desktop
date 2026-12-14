@@ -58,6 +58,9 @@ pub(super) enum PalettePurpose {
     /// Moves the documents of the cards selected on the shown whiteboard
     /// into the chosen one (read from the board, not kept here).
     MoveSelectedCards,
+    /// Places a card showing the chosen document on the shown whiteboard,
+    /// where the "Link" tool was clicked.
+    PlaceBoardLink,
     /// Chooses where a new view block at `block_index` of the open page
     /// takes its data from: a new database, or an existing one.
     DataSource {
@@ -273,6 +276,13 @@ impl Editor {
                     .map(PaletteChoice::Page);
                 top_level.into_iter().chain(destinations).collect()
             }
+            PalettePurpose::PlaceBoardLink => {
+                let board = self.pane.whiteboard.as_ref().map(|view| view.id);
+                matching_pages()
+                    .filter(|&document| Some(document) != board)
+                    .map(PaletteChoice::Page)
+                    .collect()
+            }
             PalettePurpose::DataSource { .. } => {
                 let new_source = name_matches(NEW_DATA_SOURCE_NAME, query)
                     .then_some(PaletteChoice::NewDataSource);
@@ -450,6 +460,9 @@ impl Editor {
                     self.move_selected_cards_to(place, cx);
                 }
             }
+            (PalettePurpose::PlaceBoardLink, PaletteChoice::Page(document)) => {
+                self.place_board_link(document, cx);
+            }
             (PalettePurpose::DataSource { block_index }, PaletteChoice::NewDataSource) => {
                 self.create_inline_database(
                     block_index,
@@ -599,6 +612,11 @@ impl Editor {
                 };
                 (Some(title), "Search a page", theme::MOVE_PALETTE_WIDTH)
             }
+            PalettePurpose::PlaceBoardLink => (
+                Some("Link to a document".to_string()),
+                "Search a page, a database or a whiteboard",
+                theme::MOVE_PALETTE_WIDTH,
+            ),
         };
         let position = palette.position.unwrap_or_else(|| {
             let window_width = window.viewport_size().width;
@@ -628,7 +646,7 @@ impl Editor {
                     PalettePurpose::Search if palette.omnisearch.lists_commands => {
                         "No commands found"
                     }
-                    PalettePurpose::Search => "No results",
+                    PalettePurpose::Search | PalettePurpose::PlaceBoardLink => "No results",
                     PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards => {
                         "No pages found"
                     }
