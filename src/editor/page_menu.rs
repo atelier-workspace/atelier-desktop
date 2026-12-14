@@ -278,9 +278,9 @@ impl Editor {
             cx,
         );
         let from_notion = self.with_menu_hover(
-            menu::button(
+            menu::button_with_icon(
                 "page-menu-import-notion",
-                "icons/file-text.svg",
+                ImportSource::HtmlExport.logo_image(),
                 "Notion Import",
                 Shortcut::None,
                 cx,
@@ -295,9 +295,9 @@ impl Editor {
             cx,
         );
         let from_obsidian = self.with_menu_hover(
-            menu::button(
+            menu::button_with_icon(
                 "page-menu-import-obsidian",
-                "icons/file-text.svg",
+                ImportSource::MarkdownFolder.logo_image(),
                 "Obsidian Import",
                 Shortcut::None,
                 cx,
@@ -312,9 +312,9 @@ impl Editor {
             cx,
         );
         let from_appflowy = self.with_menu_hover(
-            menu::button(
+            menu::button_with_icon(
                 "page-menu-import-appflowy",
-                "icons/file-text.svg",
+                ImportSource::WorkspaceBackup.logo_image(),
                 "AppFlowy Import",
                 Shortcut::None,
                 cx,
@@ -329,9 +329,9 @@ impl Editor {
             cx,
         );
         let from_anytype = self.with_menu_hover(
-            menu::button(
+            menu::button_with_icon(
                 "page-menu-import-anytype",
-                "icons/file-text.svg",
+                ImportSource::ObjectBundle.logo_image(),
                 "Anytype Import",
                 Shortcut::None,
                 cx,
