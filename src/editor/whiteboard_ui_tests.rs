@@ -1121,3 +1121,69 @@ fn the_last_line_of_the_text_being_typed_can_be_clicked(cx: &mut TestAppContext)
         typed.text()
     );
 }
+
+// --- What surrounds the board ---------------------------------------------------------------
+
+#[gpui::test]
+fn a_page_placed_on_the_board_goes_between_the_sidebar_and_the_panel(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-new-page", cx);
+    // Near the right edge: the panel would cover it.
+    click_canvas(
+        &editor,
+        CanvasPoint::new(1100., 600.),
+        Modifiers::none(),
+        cx,
+    );
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("side-panel").expect("it opens");
+    let view_right = cx.debug_bounds("whiteboard-canvas").unwrap().right();
+    let (card, free_left) = editor.update(cx, |editor, _| {
+        editor.with_pane(false, |editor| {
+            let free_left = editor.sidebar_motion.board_free_left();
+            let view = editor.pane.whiteboard.as_mut().unwrap();
+            assert!(view.camera.zoom <= 1.);
+            view.finish_glide();
+            let board = editor.workspace.whiteboard(view.id).unwrap();
+            let centre = board.elements.last().unwrap().frame.centre();
+            (view.camera.to_view(centre), free_left)
+        })
+    });
+    // The panel slides in: its width is known, not yet its place.
+    let panel_left = view_right - px(crate::theme::PAGE_INSET) - panel.size.width;
+    let middle = (px(free_left) + panel_left) / 2.;
+    assert!(
+        (card.x - middle).abs() < px(1.5),
+        "{card:?}, not {middle:?}"
+    );
+}
+
+#[gpui::test]
+fn the_capsule_shows_the_path_and_stays_beside_the_sidebar(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let left = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            editor.sidebar_motion.finish();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("whiteboard-capsule").expect("drawn").left()
+    };
+    let margin = px(crate::theme::FLOATING_SIDEBAR_INSET);
+    let beside = px(crate::theme::BOARD_LEFT_BESIDE_SIDEBAR) + margin;
+    assert_eq!(left(cx), beside);
+    cx.simulate_keystrokes("secondary-s");
+    assert_eq!(left(cx), margin, "in the corner without the sidebar");
+    cx.simulate_keystrokes("secondary-s");
+    assert_eq!(left(cx), beside);
+    assert!(is_drawn("whiteboard-title", cx));
+    // A press on it isn't one on the board.
+    let square = place_square(&editor, cx);
+    let capsule = cx.debug_bounds("whiteboard-capsule").unwrap();
+    cx.simulate_click(
+        point(capsule.left() + px(4.), capsule.center().y),
+        Modifiers::none(),
+    );
+    assert_eq!(selection(&editor, cx), [square.id]);
+}

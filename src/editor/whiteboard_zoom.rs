@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atelier_core::{CanvasPoint, CanvasRect, CanvasSize};
+use atelier_core::{CanvasPoint, CanvasRect, CanvasSize, ElementId};
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, MouseButton, Pixels, Point, Size, Window, canvas,
     div, fill, point, prelude::*, px, size,
@@ -110,6 +110,16 @@ fn zoom_label(zoom: f32) -> String {
     format!("{}%", (zoom * 100.).round())
 }
 
+/// The zoom that shows `frame` whole in `free` pixels with some room around,
+/// at most `closest`.
+fn zoom_showing(frame: CanvasRect, free: CanvasSize, closest: f32) -> f32 {
+    let (smallest, _) = theme::WHITEBOARD_ZOOM_RANGE;
+    let margin = 2. * theme::BOARD_FRAME_MARGIN;
+    let across = (free.width - margin).max(1.) / frame.size.width.max(1.);
+    let down = (free.height - margin).max(1.) / frame.size.height.max(1.);
+    across.min(down).clamp(smallest, closest)
+}
+
 impl Camera {
     /// The canvas point at `screen_point`, measured from the view's corner.
     pub(super) fn canvas_point_at(self, screen_point: Point<Pixels>) -> CanvasPoint {
@@ -164,15 +174,18 @@ impl Editor {
         Some(centre)
     }
 
-    /// The middle of the part of the view right of a pinned sidebar, from
-    /// the view's corner: where zooming and going back to the centre keep
-    /// things.
-    fn whiteboard_focus(&self, view_size: Size<Pixels>) -> Point<Pixels> {
-        let free_left = (self.sidebar_motion.layout().page_left - theme::PAGE_INSET).max(0.);
-        point(
-            (px(free_left) + view_size.width) / 2.,
-            view_size.height / 2.,
-        )
+    /// The part of the view nothing covers, from the view's corner: between
+    /// a pinned sidebar (or the window's edge) and the side panel, if it is
+    /// open on the right. Where they are going to be, when they move.
+    fn whiteboard_free_area(&self, view_size: Size<Pixels>) -> Bounds<Pixels> {
+        let left = px(self.sidebar_motion.board_free_left());
+        let panel = if self.is_panel_open() && !self.panel_centred {
+            self.panel_width_now() + px(theme::PAGE_INSET)
+        } else {
+            px(0.)
+        };
+        let width = (view_size.width - left - panel).max(px(1.));
+        Bounds::new(point(left, px(0.)), size(width, view_size.height))
     }
 
     /// Sets the board's zoom, keeping the middle of the free part of the
@@ -187,7 +200,7 @@ impl Editor {
         else {
             return;
         };
-        let focus = self.whiteboard_focus(view_size);
+        let focus = self.whiteboard_free_area(view_size).center();
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -228,17 +241,27 @@ impl Editor {
             view.frame_to_show = Some(frame);
             return cx.notify();
         }
-        let (smallest, _) = theme::WHITEBOARD_ZOOM_RANGE;
-        let margin = 2. * theme::BOARD_FRAME_MARGIN;
-        self.glide_to(
-            frame.centre(),
-            |free| {
-                let across = (free.width - margin).max(1.) / frame.size.width.max(1.);
-                let down = (free.height - margin).max(1.) / frame.size.height.max(1.);
-                across.min(down).clamp(smallest, 1.)
-            },
-            cx,
-        );
+        self.glide_to(frame.centre(), |free| zoom_showing(frame, free, 1.), cx);
+    }
+
+    /// Glides the view to a page just placed on the board, opened in the
+    /// side panel: in the middle of what the panel leaves free. The zoom
+    /// stays as it is, unless the page is too big for that part.
+    pub(super) fn glide_to_placed_page(&mut self, element: ElementId, cx: &mut Context<Self>) {
+        // The panel has the keyboard, the board is in the other pane.
+        self.with_pane(false, |editor| {
+            let Some(view) = &editor.pane.whiteboard else {
+                return;
+            };
+            let zoom = view.camera.zoom;
+            let frame = editor
+                .workspace
+                .whiteboard(view.id)
+                .and_then(|board| board.bounds_of(element));
+            if let Some(frame) = frame {
+                editor.glide_to(frame.centre(), |free| zoom_showing(frame, free, zoom), cx);
+            }
+        });
     }
 
     /// Glides the view until `target` is in the middle of its free part, at
@@ -258,11 +281,11 @@ impl Editor {
         else {
             return;
         };
-        let focus = self.whiteboard_focus(view_size);
-        // The free part is as far right of the focus as left of it.
+        let free_area = self.whiteboard_free_area(view_size);
+        let focus = free_area.center();
         let free = CanvasSize::new(
-            2. * f32::from(view_size.width - focus.x),
-            f32::from(view_size.height),
+            f32::from(free_area.size.width),
+            f32::from(free_area.size.height),
         );
         let Some(view) = &mut self.pane.whiteboard else {
             return;
@@ -656,7 +679,9 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             let view = editor.pane.whiteboard.as_ref().unwrap();
             let size = view.canvas_bounds().unwrap().size;
-            let shown = view.camera.canvas_point_at(editor.whiteboard_focus(size));
+            let shown = view
+                .camera
+                .canvas_point_at(editor.whiteboard_free_area(size).center());
             // Between Kyoto and Osaka, not out towards Reykjavik.
             let centre = editor.board_centre().unwrap();
             assert!(centre.x < 1000., "{centre:?}");

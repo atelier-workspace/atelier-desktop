@@ -412,6 +412,7 @@ impl Editor {
         }
         if kind == DocumentKind::Page {
             self.open_document_beside(document, cx);
+            self.glide_to_placed_page(element, cx);
         } else {
             let title = BoardTextPlace::DocumentTitle(document);
             self.edit_board_text(element, title, true, true, cx);

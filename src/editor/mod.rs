@@ -180,6 +180,7 @@ mod whiteboard_strokes;
 mod whiteboard_style_bar;
 mod whiteboard_text;
 mod whiteboard_tools;
+mod whiteboard_top_bar;
 #[cfg(test)]
 mod whiteboard_ui_tests;
 mod whiteboard_view;
@@ -4759,6 +4760,10 @@ impl Render for Editor {
             || self.is_moving_a_page_with_the_palette()
             || self.sidebar_drag_is_over_sidebar();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
+        self.sidebar_motion.follow_board(
+            showing_whiteboard,
+            self.capsule_holds_window_buttons(window),
+        );
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
         let sidebar_is_fading = self.sidebar_hover_trail.advance(frame_time);
@@ -5153,8 +5158,8 @@ impl Render for Editor {
                 material::app_background(sidebar_layout.page_left, self.page_top())
             })
             .children(showing_whiteboard.then(|| {
-                // The board fills the window: a pinned sidebar is
-                // transparent, so the board shows through it.
+                // The board fills the window: a pinned sidebar floats over
+                // it.
                 div()
                     .absolute()
                     .top_0()
@@ -5171,7 +5176,7 @@ impl Render for Editor {
                             .flex_col()
                             // Under the tab bar, when it has its room.
                             .pt(px(self.tab_bar_room()))
-                            .child(self.render_top_bar(window, cx))
+                            .children(self.render_board_top_bar(window, cx))
                             .children(self.render_read_only_banner(cx))
                             .children(self.render_notice(cx))
                             .children(self.render_trash_bar(cx)),

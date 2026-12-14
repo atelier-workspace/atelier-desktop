@@ -406,7 +406,8 @@ impl Editor {
         };
         let above = f32::from(corner.y) - title - theme::BOARD_STYLE_BAR_GAP - height;
         // Under the board's title and the top bar.
-        let highest = theme::WHITEBOARD_TITLE_TOP + self.tab_bar_room() + 40.;
+        let highest =
+            theme::FLOATING_SIDEBAR_INSET + theme::BOARD_CAPSULE_HEIGHT + self.tab_bar_room() + 8.;
         let top = if above >= highest {
             above
         } else {

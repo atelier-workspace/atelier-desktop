@@ -1,8 +1,6 @@
 //! The sizes of whiteboards (ADR 0025): the dots that follow the zoom,
 //! the zoom slider, document cards and the board's title.
 
-use super::layout::TOP_BAR_HEIGHT;
-
 // A whiteboard lies on the app's own background: the same colour, grain
 // and dots ([`DOT_PITCH`], the palette's `dot`), the dots following the
 // board's zoom.
@@ -42,11 +40,14 @@ pub const WHITEBOARD_CARD_PADDING: f32 = 14.;
 pub const WHITEBOARD_CARD_TEXT_SIZE: f32 = 15.;
 /// Where the canvas's origin sits on screen when a board opens for the
 /// first time, from the canvas's top-left corner, in pixels: under the
-/// top bar and the board's title.
+/// capsule.
 pub const WHITEBOARD_FIRST_VIEW_MARGIN: f32 = 120.;
-/// Where the board's title sits, from the top-left corner of the board.
-pub const WHITEBOARD_TITLE_TOP: f32 = TOP_BAR_HEIGHT + 8.;
-pub const WHITEBOARD_TITLE_LEFT: f32 = 18.;
+/// Height of the capsule over a board: its path, its title and its star.
+pub const BOARD_CAPSULE_HEIGHT: f32 = 36.;
+/// Rounding of its corners, and of the sidebar over a board.
+pub const BOARD_CAPSULE_RADIUS: f32 = 12.;
+/// The longest title it shows whole.
+pub const BOARD_CAPSULE_TITLE_WIDTH: f32 = 320.;
 
 // --- Elements, in canvas units unless said otherwise ---
 

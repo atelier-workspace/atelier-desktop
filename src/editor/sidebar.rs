@@ -263,9 +263,15 @@ impl Editor {
             .collect();
         let layout = self.sidebar_motion.layout();
         let is_floating = layout.floating_amount > 0.01;
+        // Over a board, rounded like the capsule beside it.
+        let corner_radius = if self.shows_whiteboard() {
+            theme::BOARD_CAPSULE_RADIUS
+        } else {
+            theme::FLOATING_SIDEBAR_RADIUS
+        };
         let sidebar_scroll = self.sidebar_scroll.clone();
         let frost = self
-            .paper_layers(theme::FLOATING_SIDEBAR_RADIUS, is_floating, cx)
+            .paper_layers(corner_radius, is_floating, cx)
             .opacity(layout.floating_amount);
 
         div()
@@ -282,7 +288,7 @@ impl Editor {
             .p(px(layout.panel_padding))
             .flex()
             .flex_col()
-            .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
+            .rounded(px(corner_radius))
             .when(is_floating, |sidebar| {
                 let strength = layout.floating_amount;
                 // Floating, the sidebar hides the window under it from the
@@ -899,55 +905,8 @@ impl Editor {
         let open_page = self.history.current_document();
         let mut breadcrumb_pages = self.workspace.ancestors(open_page);
         breadcrumb_pages.push(open_page);
-
-        let mut breadcrumb: Vec<AnyElement> = Vec::new();
-        for (crumb_index, page_id) in breadcrumb_pages.into_iter().enumerate() {
-            if crumb_index > 0 {
-                breadcrumb.push(
-                    div()
-                        .flex_none()
-                        .text_color(theme::palette(cx).text_muted)
-                        .child("/")
-                        .into_any_element(),
-                );
-            }
-            let info = self.workspace.info(page_id);
-            let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-            breadcrumb.push(
-                div()
-                    .id(("breadcrumb", crumb_index))
-                    .h(px(26.))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::palette(cx).hover))
-                    // The bar behind moves the window.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(displayed_icon(info))
-                    .child(title)
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        window.focus(&editor.focus_handle, cx);
-                        let in_new_tab = window.modifiers().secondary(cx);
-                        editor.follow_link(page_id, in_new_tab, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-
-        // Opening another document shows the end of its path, where its own
-        // crumb is; afterwards the scroll stays where the user leaves it.
-        if self.breadcrumb_scrolled_for.get() != Some(open_page) {
-            self.breadcrumb_scrolled_for.set(Some(open_page));
-            // As far right as can be: the bar clamps it to the path's real
-            // end when it lays out, the very first frame included.
-            self.breadcrumb_scroll
-                .set_offset(point(-Pixels::MAX, px(0.)));
-        }
+        let breadcrumb = self.render_crumbs(breadcrumb_pages, cx);
+        self.show_the_end_of_the_path(open_page);
 
         // The whole bar moves the window, like a title bar; its crumbs and
         // arrows stop their own presses.
@@ -997,23 +956,7 @@ impl Editor {
                 },
             )
             .children(self.render_favourite_star(cx))
-            .child(
-                // A long path scrolls sideways (a vertical wheel scrolls it
-                // too) instead of pushing the window buttons out.
-                div()
-                    .id("breadcrumb")
-                    .debug_selector(|| "breadcrumb".to_string())
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.breadcrumb_scroll)
-                    .on_scroll(cx.listener(|editor, _, _, _| {
-                        editor.keep_gesture_from_the_swipe();
-                    }))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .children(breadcrumb),
-            )
+            .child(self.render_breadcrumb(breadcrumb, cx))
             .child(div().flex_1().h_full())
             .children(self.render_lock_button(cx))
             .children(
@@ -1025,8 +968,96 @@ impl Editor {
             )
     }
 
+    /// The path of the board `board`, up to its parent, for the capsule
+    /// over it; `None` at the top level.
+    pub(super) fn render_path_of(
+        &self,
+        board: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ancestors = self.workspace.ancestors(board);
+        if ancestors.is_empty() {
+            return None;
+        }
+        let mut crumbs = self.render_crumbs(ancestors, cx);
+        crumbs.push(crumb_separator(cx));
+        self.show_the_end_of_the_path(board);
+        Some(self.render_breadcrumb(crumbs, cx).into_any_element())
+    }
+
+    /// The crumbs of `pages`, a slash between them: a click opens one.
+    fn render_crumbs(&self, pages: Vec<DocumentId>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut breadcrumb: Vec<AnyElement> = Vec::new();
+        for (crumb_index, page_id) in pages.into_iter().enumerate() {
+            if crumb_index > 0 {
+                breadcrumb.push(crumb_separator(cx));
+            }
+            let info = self.workspace.info(page_id);
+            let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
+            breadcrumb.push(
+                div()
+                    .id(("breadcrumb", crumb_index))
+                    .h(px(26.))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::palette(cx).hover))
+                    // The bar behind moves the window.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(displayed_icon(info))
+                    .child(title)
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        let in_new_tab = window.modifiers().secondary(cx);
+                        editor.follow_link(page_id, in_new_tab, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        breadcrumb
+    }
+
+    /// Opening another document shows the end of its path, where its own
+    /// crumb is; afterwards the scroll stays where the user leaves it.
+    fn show_the_end_of_the_path(&self, open_page: DocumentId) {
+        if self.breadcrumb_scrolled_for.get() != Some(open_page) {
+            self.breadcrumb_scrolled_for.set(Some(open_page));
+            // As far right as can be: the bar clamps it to the path's real
+            // end when it lays out, the very first frame included.
+            self.breadcrumb_scroll
+                .set_offset(point(-Pixels::MAX, px(0.)));
+        }
+    }
+
+    /// A long path scrolls sideways (a vertical wheel scrolls it too)
+    /// instead of pushing what follows it out.
+    fn render_breadcrumb(
+        &self,
+        crumbs: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("breadcrumb")
+            .debug_selector(|| "breadcrumb".to_string())
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.breadcrumb_scroll)
+            .on_scroll(cx.listener(|editor, _, _, _| {
+                editor.keep_gesture_from_the_swipe();
+            }))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .children(crumbs)
+    }
+
     /// A back or forward arrow, greyed out when there is nowhere to go.
-    fn render_history_button(
+    pub(super) fn render_history_button(
         &self,
         element_id: &'static str,
         arrow: &'static str,
@@ -1060,6 +1091,15 @@ impl Editor {
             })
             .child(arrow)
     }
+}
+
+/// The slash between two crumbs of the path.
+fn crumb_separator(cx: &gpui::App) -> AnyElement {
+    div()
+        .flex_none()
+        .text_color(theme::palette(cx).text_muted)
+        .child("/")
+        .into_any_element()
 }
 
 #[cfg(test)]

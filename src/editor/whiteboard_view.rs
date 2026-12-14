@@ -47,7 +47,6 @@ use gpui::{
 
 use super::Editor;
 use super::document_drop::DocumentDrop;
-use super::icon_picker::displayed_icon;
 use super::material;
 use super::text_field::TextField;
 use super::whiteboard_documents::{ContentScroll, ContentTarget};
@@ -445,7 +444,7 @@ impl Editor {
         self.leave_whiteboard();
         // Opened for the first time, the canvas's origin is right of a
         // pinned sidebar, not under it.
-        let free_left = self.sidebar_motion.layout().page_left - theme::PAGE_INSET;
+        let free_left = self.sidebar_motion.board_free_left();
         let camera = self
             .whiteboard_cameras
             .get(&board)
@@ -614,7 +613,7 @@ impl Editor {
     // --- Drawing ----------------------------------------------------------------
 
     /// The board: its canvas with what it holds over the whole window, then
-    /// its title and its toolbar in the part from `free_left`, right of a
+    /// its toolbar in the part from `free_left`, right of a
     /// pinned sidebar.
     pub(super) fn render_whiteboard(&self, free_left: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.pane.whiteboard else {
@@ -691,7 +690,6 @@ impl Editor {
             .children(self.render_tool_ghost(view, cx))
             .children(self.render_card_drop_outline(view, cx))
             .children(render_marquee(view, cx))
-            .child(self.render_whiteboard_title(saved_board, view, free_left, cx))
             // Every tool changes the board.
             .when(!self.is_read_only(), |canvas| {
                 canvas
@@ -728,90 +726,6 @@ impl Editor {
                 .border_color(theme::palette(cx).accent)
                 .into_any_element(),
         )
-    }
-
-    /// The board's icon and title, top left, under the top bar: a click
-    /// on the icon opens the icon picker, a click on the title renames the
-    /// board.
-    fn render_whiteboard_title(
-        &self,
-        board: &Whiteboard,
-        view: &WhiteboardView,
-        free_left: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let board_id = view.id;
-        let icon = div()
-            .id("whiteboard-icon")
-            .debug_selector(|| "whiteboard-icon".to_string())
-            .size(px(30.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .text_size(px(20.))
-            .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::palette(cx).hover))
-            .child(displayed_icon(self.workspace.info(board_id)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                window.focus(&editor.focus_handle, cx);
-                editor.open_icon_picker(board_id, window.mouse_position(), cx);
-            }));
-        let title = match &view.title_field {
-            Some(field) => {
-                field.render(div().flex().items_center().min_w(px(120.)), "Untitled", cx)
-            }
-            None if board.title.is_empty() => div()
-                .text_color(theme::palette(cx).placeholder)
-                .child("Untitled")
-                .into_any_element(),
-            None => div()
-                .truncate()
-                .child(board.title.clone())
-                .into_any_element(),
-        };
-        let title = div()
-            .id("whiteboard-title")
-            .debug_selector(|| "whiteboard-title".to_string())
-            .min_w_0()
-            .px(px(6.))
-            .rounded(px(6.))
-            .cursor(CursorStyle::IBeam)
-            .hover(|style| style.bg(theme::palette(cx).hover))
-            .child(title)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                if editor.finish_renaming_whiteboard() {
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(|editor, _, window, cx| {
-                let is_renaming = editor
-                    .pane
-                    .whiteboard
-                    .as_ref()
-                    .is_some_and(|view| view.title_field.is_some());
-                if !is_renaming {
-                    window.focus(&editor.focus_handle, cx);
-                    editor.start_renaming_whiteboard(cx);
-                }
-            }));
-        div()
-            .absolute()
-            .top(px(theme::WHITEBOARD_TITLE_TOP + self.tab_bar_room()))
-            .left(px(free_left + theme::WHITEBOARD_TITLE_LEFT))
-            .max_w(px(480.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .text_size(px(22.))
-            .line_height(px(30.))
-            .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .child(icon)
-            .child(title)
-            .into_any_element()
     }
 }
 
@@ -1417,10 +1331,8 @@ pub(super) mod tests {
         let title = cx.debug_bounds("whiteboard-title").expect("drawn");
         assert_eq!(board.top(), px(0.), "no sheet around the board");
         assert_eq!(board.left(), px(0.), "under the sidebar too");
-        assert!(
-            title.top() >= px(theme::TOP_BAR_HEIGHT),
-            "the path stays visible"
-        );
+        let capsule = cx.debug_bounds("whiteboard-capsule").expect("drawn");
+        assert!(capsule.contains(&title.center()), "with the path");
     }
 
     #[gpui::test]

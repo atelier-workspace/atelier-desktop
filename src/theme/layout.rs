@@ -105,6 +105,14 @@ pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (20., 19.);
 /// The macOS window buttons, inside the floating sidebar: in its padding
 /// corner, centred in the controls row.
 pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
+/// The macOS window buttons, inside the capsule over a whiteboard, centred
+/// in its height.
+pub const WINDOW_BUTTONS_CAPSULE: (f32, f32) = (28., 27.);
+/// How wide the three macOS window buttons are, together.
+pub const WINDOW_BUTTONS_WIDTH: f32 = 60.;
+/// Where the free part of a whiteboard starts, right of a pinned sidebar,
+/// which floats over it.
+pub const BOARD_LEFT_BESIDE_SIDEBAR: f32 = FLOATING_SIDEBAR_INSET + FLOATING_SIDEBAR_WIDTH;
 /// The macOS window buttons of the small windows (unlocking a workspace…).
 pub const WINDOW_BUTTONS_SMALL_WINDOW: (f32, f32) = (14., 13.);
 /// The window of a new workspace's first launch (width, height).
