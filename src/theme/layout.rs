@@ -110,9 +110,8 @@ pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
 pub const WINDOW_BUTTONS_CAPSULE: (f32, f32) = (28., 27.);
 /// How wide the three macOS window buttons are, together.
 pub const WINDOW_BUTTONS_WIDTH: f32 = 60.;
-/// Where the free part of a whiteboard starts, right of a pinned sidebar,
-/// which floats over it.
-pub const BOARD_LEFT_BESIDE_SIDEBAR: f32 = FLOATING_SIDEBAR_INSET + FLOATING_SIDEBAR_WIDTH;
+/// Where the free part of a whiteboard starts, right of a pinned sidebar.
+pub const BOARD_LEFT_BESIDE_SIDEBAR: f32 = PINNED_PAGE_LEFT - PAGE_INSET;
 /// The macOS window buttons of the small windows (unlocking a workspace…).
 pub const WINDOW_BUTTONS_SMALL_WINDOW: (f32, f32) = (14., 13.);
 /// The window of a new workspace's first launch (width, height).

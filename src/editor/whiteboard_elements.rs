@@ -654,6 +654,41 @@ impl Editor {
             .into_any_element()
     }
 
+    /// The dots arrows can start from, around the element under the pointer.
+    pub(super) fn render_hovered_arrow_dots(
+        &self,
+        board: &Whiteboard,
+        view: &WhiteboardView,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut dots = Vec::new();
+        for (id, shown) in view.marks.arrow_sources() {
+            let Some(element) = board.element(id) else {
+                continue;
+            };
+            for (side, name) in ElementSide::ALL.into_iter().zip([
+                "whiteboard-hover-arrow-0",
+                "whiteboard-hover-arrow-1",
+                "whiteboard-hover-arrow-2",
+                "whiteboard-hover-arrow-3",
+            ]) {
+                let place = arrow_dot_place(element, side, view.camera);
+                // Those of the element just left only fade away.
+                if view.hovered_element == Some(id) {
+                    dots.push(arrow_dot(name, place, id, side, shown, cx));
+                } else {
+                    let name = "whiteboard-leaving-arrow";
+                    dots.push(
+                        round_knob(name, place, cx)
+                            .opacity(0.65 * shown)
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        dots
+    }
+
     /// The handles over the element selected alone; none while something
     /// else goes on.
     fn render_selection_handles(
@@ -708,38 +743,8 @@ impl Editor {
                 "whiteboard-arrow-from-2",
                 "whiteboard-arrow-from-3",
             ]) {
-                let anchor = element.anchor(side);
-                let centre = frame.centre();
-                // Straight out of the side.
-                let out = |from: f32, middle: f32| {
-                    let distance = from - middle;
-                    if distance.abs() < 0.01 {
-                        0.
-                    } else {
-                        distance.signum() * theme::BOARD_ARROW_DOT_DISTANCE
-                    }
-                };
-                let place = view.camera.to_view(anchor)
-                    + point(px(out(anchor.x, centre.x)), px(out(anchor.y, centre.y)));
-                handles.push(
-                    round_knob(id, place, cx)
-                        .opacity(0.65)
-                        .hover(|style| style.opacity(1.))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                editor.start_arrow(
-                                    editor.board_options.arrow_route,
-                                    true,
-                                    event.position,
-                                    Some((selected, side)),
-                                    cx,
-                                );
-                            }),
-                        )
-                        .into_any_element(),
-                );
+                let place = arrow_dot_place(element, side, view.camera);
+                handles.push(arrow_dot(id, place, selected, side, 1., cx));
             }
         }
         for (index, handle) in ResizeHandle::ALL.into_iter().enumerate() {
@@ -780,6 +785,56 @@ impl Editor {
         }
         handles
     }
+}
+
+/// Where the dot starting an arrow from `side` of `element` is, from the
+/// board's corner: a little out of the side.
+pub(super) fn arrow_dot_place(
+    element: &WhiteboardElement,
+    side: ElementSide,
+    camera: Camera,
+) -> Point<Pixels> {
+    let anchor = element.anchor(side);
+    let centre = element.frame.centre();
+    // Straight out of the side.
+    let out = |from: f32, middle: f32| {
+        let distance = from - middle;
+        if distance.abs() < 0.01 {
+            0.
+        } else {
+            distance.signum() * theme::BOARD_ARROW_DOT_DISTANCE
+        }
+    };
+    camera.to_view(anchor) + point(px(out(anchor.x, centre.x)), px(out(anchor.y, centre.y)))
+}
+
+/// A dot starting an arrow from `side` of `element`; `shown` goes from 0 to
+/// 1 as it appears.
+fn arrow_dot(
+    id: &'static str,
+    place: Point<Pixels>,
+    element: ElementId,
+    side: ElementSide,
+    shown: f32,
+    cx: &mut Context<Editor>,
+) -> AnyElement {
+    round_knob(id, place, cx)
+        .opacity(0.65 * shown)
+        .hover(|style| style.opacity(1.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                editor.start_arrow(
+                    editor.board_options.arrow_route,
+                    true,
+                    event.position,
+                    Some((element, side)),
+                    cx,
+                );
+            }),
+        )
+        .into_any_element()
 }
 
 /// A round handle centred on `place`.

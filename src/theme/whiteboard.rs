@@ -92,6 +92,8 @@ pub const BOARD_HANDLE_SIZE: f32 = 9.;
 pub const BOARD_KNOB_SIZE: f32 = 11.;
 /// How far outside the element the dots starting an arrow sit.
 pub const BOARD_ARROW_DOT_DISTANCE: f32 = 18.;
+/// An element smaller than this on screen shows no dots under the pointer.
+pub const BOARD_ARROW_DOTS_MIN_SIDE: f32 = 36.;
 /// Thickness of the outline of a selected element.
 pub const BOARD_SELECTION_WIDTH: f32 = 1.5;
 /// How near a line must be pressed to be taken.

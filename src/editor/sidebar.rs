@@ -245,7 +245,8 @@ impl Editor {
     /// search, the "Favourites" list, the "Documents" pages, and the workspace
     /// footer. Pinned, every part starts on a line of the dot grid: the
     /// rows are one or two grid steps tall (see `theme::DOT_PITCH`).
-    /// Pinned, it sits on the app's background; floating, it is a frosted
+    /// Pinned, it sits on the app's background, or on a ground of that
+    /// colour over a whiteboard (see `render_sidebar_ground`); floating, it is a frosted
     /// panel over the page (see `sidebar_motion`).
     pub(super) fn render_sidebar(
         &self,
@@ -353,6 +354,39 @@ impl Editor {
                     )),
             )
             .child(self.render_sidebar_footer(cx))
+    }
+
+    /// Over a whiteboard, what is behind a pinned sidebar: the app's
+    /// background, which appears only while something of the board is under
+    /// it (see `whiteboard_marks`). `width` is the sidebar's, with its
+    /// margins.
+    pub(super) fn render_sidebar_ground(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self
+            .board_in_any_pane()
+            .filter(|_| width > theme::PAGE_INSET + 0.5)?;
+        let shown = view.marks.sidebar_ground_amount();
+        let palette = theme::palette(cx);
+        Some(
+            div()
+                .debug_selector(|| "sidebar-ground".to_string())
+                .absolute()
+                .top_0()
+                .left_0()
+                .bottom_0()
+                .w(px(width))
+                .bg(palette.app_background.opacity(shown))
+                .border_r_1()
+                .border_color(palette.stroke.opacity(shown))
+                // What is hidden there can't be pressed. The moves go on to
+                // the window, as from the floating sidebar.
+                .occlude()
+                .on_mouse_move(cx.listener(Self::on_mouse_move))
+                .into_any_element(),
+        )
     }
 
     /// The top row: room for the window buttons (the system's on macOS,

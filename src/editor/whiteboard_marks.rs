@@ -14,8 +14,8 @@ use std::time::Instant;
 
 use atelier_core::{CanvasPoint, CanvasRect, ElementId, ElementSide, SceneId, Whiteboard};
 use gpui::{
-    AnyElement, App, Bounds, Context, Pixels, Point, Window, canvas, fill, outline, point,
-    prelude::*, px, size,
+    AnyElement, App, Bounds, Context, CursorStyle, Pixels, Point, Window, canvas, fill, outline,
+    point, prelude::*, px, size,
 };
 
 use super::Editor;
@@ -43,11 +43,41 @@ pub(super) struct BoardMarks {
     /// The area around the pointer where dots show.
     zone: Growths<()>,
     outlines: Growths<Outlined>,
+    /// The element under the pointer, which shows where arrows can start.
+    arrow_source: Growths<ElementId>,
+    /// The ground under a pinned sidebar.
+    sidebar_ground: Growths<()>,
+    /// Whether something was under the sidebar, and for which frame of
+    /// which board it was worked out.
+    under_sidebar: Option<(SidebarCover, bool)>,
     /// The scene whose line is hovered.
     hovered_scene: Option<SceneId>,
 }
 
+/// What tells whether something is under the sidebar: the board's version,
+/// its preview's, the view, and the sidebar's width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SidebarCover {
+    versions: (u64, u64),
+    seen: CanvasRect,
+    width: f32,
+}
+
 impl BoardMarks {
+    /// How much the ground under a pinned sidebar shows, from 0 to 1.
+    pub(super) fn sidebar_ground_amount(&self) -> f32 {
+        self.sidebar_ground.amount((), Instant::now()).clamp(0., 1.)
+    }
+
+    /// The elements whose dots show under the pointer, or fade away, with
+    /// how much of them shows.
+    pub(super) fn arrow_sources(&self) -> Vec<(ElementId, f32)> {
+        self.arrow_source
+            .amounts(Instant::now())
+            .map(|(element, amount)| (element, amount.clamp(0., 1.)))
+            .collect()
+    }
+
     /// How many dots are growing or there.
     #[cfg(test)]
     pub(super) fn dot_count(&self) -> usize {
@@ -62,6 +92,18 @@ impl BoardMarks {
 }
 
 impl Editor {
+    /// The closed hand, wherever the pointer goes during a drag.
+    pub(super) fn render_board_drag_cursor(&self) -> Option<impl IntoElement> {
+        self.drags_on_board().then(|| {
+            canvas(
+                |_, _, _| {},
+                |_, _, window, _| window.set_window_cursor_style(CursorStyle::ClosedHand),
+            )
+            .absolute()
+            .size_full()
+        })
+    }
+
     /// The pointer entered or left the line of `scene`.
     pub(super) fn hover_scene(&mut self, scene: SceneId, is_hovered: bool, cx: &mut Context<Self>) {
         let Some(view) = &mut self.pane.whiteboard else {
@@ -79,6 +121,12 @@ impl Editor {
     /// while they grow or shrink.
     pub(super) fn advance_board_marks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snaps = self.board_options.arrows_snap;
+        let read_only = self.is_read_only();
+        // With its margin, none when it is hidden.
+        let sidebar_width = match self.sidebar_motion.board_free_left() {
+            0. => 0.,
+            free_left => free_left + theme::PAGE_INSET,
+        };
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -124,7 +172,28 @@ impl Editor {
         .collect();
         outlined.extend(view.marks.hovered_scene.map(Outlined::Scene));
 
+        // The element selected alone shows them already.
+        let arrow_source = view.hovered_element.filter(|hovered| {
+            !read_only
+                && view.gesture.is_none()
+                && view.text_editing.is_none()
+                && view.tool == BoardTool::Select
+                && view.selected != [*hovered]
+        });
+        let cover = SidebarCover {
+            versions: view.drawn_versions(saved_board, self.workspace.revision()),
+            seen: view.seen_rect(),
+            width: sidebar_width,
+        };
+        let is_covered = match view.marks.under_sidebar {
+            Some((worked_out, is_covered)) if worked_out == cover => is_covered,
+            _ => holds_something_under(drawn_board, view, sidebar_width),
+        };
+
         let marks = &mut view.marks;
+        marks.under_sidebar = Some((cover, is_covered));
+        marks.sidebar_ground.follow(is_covered.then_some(()), now);
+        marks.arrow_source.follow(arrow_source, now);
         marks
             .dots
             .follow(near.iter().map(|anchor| (anchor.element, anchor.side)), now);
@@ -138,15 +207,46 @@ impl Editor {
             marks.aimed_dot.settle();
             marks.zone.settle();
             marks.outlines.settle();
+            marks.sidebar_ground.settle();
+            marks.arrow_source.settle();
         }
         if marks.dots.is_moving(now)
             || marks.aimed_dot.is_moving(now)
             || marks.zone.is_moving(now)
             || marks.outlines.is_moving(now)
+            || marks.sidebar_ground.is_moving(now)
+            || marks.arrow_source.is_moving(now)
         {
             window.request_animation_frame();
         }
     }
+}
+
+/// Whether something of `board` is in the `width` pixels at the left of the
+/// window. The arrows come last: their path takes longer to work out.
+fn holds_something_under(board: &Whiteboard, view: &WhiteboardView, width: f32) -> bool {
+    if width <= 0. {
+        return false;
+    }
+    let mut under = view.seen_rect();
+    under.size.width = width / view.camera.zoom;
+    let arrows = || {
+        board
+            .elements
+            .iter()
+            .filter(|element| element.connector().is_some())
+    };
+    board
+        .elements
+        .iter()
+        .filter(|element| element.connector().is_none())
+        .any(|element| element.frame.touches(under))
+        || view.drawn.borrow().has_strokes_in(under)
+        || arrows().any(|arrow| {
+            board
+                .bounds_of(arrow.id)
+                .is_some_and(|bounds| bounds.touches(under))
+        })
 }
 
 /// What to paint, in pixels from the canvas's corner.

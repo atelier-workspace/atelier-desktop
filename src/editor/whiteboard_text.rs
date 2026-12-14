@@ -9,9 +9,8 @@
 //!   its text ([`BoardTextEditing`]). The typed text lives in a field, like
 //!   a database cell: it is written on the board, as one undo step, when the
 //!   field is left (Escape, a press elsewhere).
-//! - Enter goes to the next line in a shape and in a free text. It ends a
-//!   section's title, a label and a document's title; in a table, it goes
-//!   to the cell below, and Tab to the next one.
+//! - Enter ends the typing, and Shift+Enter goes to the next line. In a
+//!   table, Enter goes to the cell below, and Tab to the next one.
 //! - A free text grows downwards with what is typed, and goes away when it
 //!   is left empty.
 
@@ -659,8 +658,7 @@ impl Editor {
         }
     }
 
-    /// Enter in a text of the board: a new line, or the end of a text that
-    /// has only one. In a table, the cell below. Returns `false` when no
+    /// Enter in a text of the board: the end of the typing. In a table, the cell below. Returns `false` when no
     /// text is typed.
     pub(super) fn board_text_enter(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((board, element, place)) = self.pane.whiteboard.as_ref().and_then(|view| {
@@ -688,24 +686,11 @@ impl Editor {
                     self.edit_board_text(element, below, false, false, cx);
                 }
             }
-            BoardTextPlace::Element if self.element_has_several_lines(board, element) => {
-                return self.board_text_line_break(cx);
-            }
             _ => {
                 self.finish_board_text(cx);
             }
         }
         true
-    }
-
-    /// Whether Enter goes to a new line in `element`'s text.
-    fn element_has_several_lines(&self, board: DocumentId, element: ElementId) -> bool {
-        self.workspace
-            .whiteboard(board)
-            .and_then(|board| board.element(element))
-            .is_some_and(|element| {
-                matches!(element.kind, ElementKind::Shape(_) | ElementKind::Text(_))
-            })
     }
 
     /// Shift+Enter in a text of the board: a line break, whatever the text.

@@ -34,6 +34,7 @@ use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, 
 use super::Editor;
 use super::sidebar_drag::SidebarPlace;
 use super::whiteboard_documents::ContentPart;
+use super::whiteboard_elements::arrow_dot_place;
 use super::whiteboard_strokes::DrawnLine;
 use super::whiteboard_text::{BoardTextPlace, text_height};
 use super::whiteboard_tools::BoardTool;
@@ -614,6 +615,9 @@ impl Editor {
             if view.tool.places_an_element() || matches!(view.tool, BoardTool::Arrow { .. }) {
                 cx.notify();
             }
+            if self.follow_hovered_element() {
+                cx.notify();
+            }
             return false;
         }
         if event.pressed_button != Some(MouseButton::Left) {
@@ -626,6 +630,74 @@ impl Editor {
         self.update_board_gesture(event, cx);
         cx.notify();
         true
+    }
+
+    /// Finds the element under the pointer whose dots show: arrows start
+    /// from any but the sections and the arrows. It stays found while the
+    /// pointer goes to one of its dots, outside of it. Returns whether it
+    /// changed.
+    fn follow_hovered_element(&mut self) -> bool {
+        let Some(view) = &self.pane.whiteboard else {
+            return false;
+        };
+        let camera = view.camera;
+        let found = self
+            .workspace
+            .whiteboard(view.id)
+            .zip(view.pointer)
+            .and_then(|(board, pointer)| {
+                let point = view.canvas_point(pointer)?;
+                let on_view = camera.to_view(point);
+                let previous = view
+                    .hovered_element
+                    .and_then(|previous| board.element(previous));
+                let on_a_dot = |element: &WhiteboardElement| {
+                    ElementSide::ALL.into_iter().any(|side| {
+                        let dot = arrow_dot_place(element, side, camera);
+                        screen_distance(dot, on_view) <= theme::BOARD_KNOB_SIZE
+                    })
+                };
+                if let Some(previous) = previous.filter(|previous| on_a_dot(previous)) {
+                    return Some(previous.id);
+                }
+                // Too small on screen, the dots would hide it.
+                let takes_dots = |element: &&WhiteboardElement| {
+                    let size = element.frame.size;
+                    !element.is_section()
+                        && element.connector().is_none()
+                        && size.width.min(size.height) * camera.zoom
+                            >= theme::BOARD_ARROW_DOTS_MIN_SIDE
+                };
+                let margin = theme::BOARD_ARROW_DOT_DISTANCE / camera.zoom;
+                board
+                    .elements
+                    .iter()
+                    .rev()
+                    .filter(takes_dots)
+                    .find(|element| element.frame.contains(point))
+                    // Between an element and its dots.
+                    .or(previous.filter(|previous| previous.frame.grown_by(margin).contains(point)))
+                    .map(|element| element.id)
+            });
+        let Some(view) = &mut self.pane.whiteboard else {
+            return false;
+        };
+        let has_changed = view.hovered_element != found;
+        view.hovered_element = found;
+        has_changed
+    }
+
+    /// Whether something of the board is being dragged: the hand is closed
+    /// over the whole window.
+    pub(super) fn drags_on_board(&self) -> bool {
+        match self
+            .board_in_any_pane()
+            .and_then(|view| view.gesture.as_ref())
+        {
+            Some(BoardGesture::Move(moving)) => moving.offset.is_some(),
+            Some(BoardGesture::DragTool { is_dragged, .. }) => *is_dragged,
+            _ => false,
+        }
     }
 
     /// Carries the gesture on to where the mouse is now.

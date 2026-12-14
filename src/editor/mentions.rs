@@ -22,7 +22,7 @@
 //!   open page.
 
 use atelier_core::{
-    CalendarDate, Caret, DocumentId, EditKind, Reminder, SceneId, TextDate, TimeOfDay,
+    CalendarDate, Caret, DocumentId, DocumentKind, EditKind, Reminder, SceneId, TextDate, TimeOfDay,
 };
 use gpui::{AnyElement, Context, CursorStyle, div, prelude::*, px};
 
@@ -132,6 +132,15 @@ fn section_of(item: MentionMenuItem) -> &'static str {
         MentionMenuItem::Page(_) => "Mention a page",
         MentionMenuItem::Date(_) => "Date",
         MentionMenuItem::Reminder { .. } | MentionMenuItem::CustomReminder(_) => "Reminder",
+    }
+}
+
+/// The heading of the documents found by the name of their kind (`@db`).
+fn kind_heading(kind: DocumentKind) -> &'static str {
+    match kind {
+        DocumentKind::Page => "Pages",
+        DocumentKind::Database => "Databases",
+        DocumentKind::Whiteboard => "Whiteboards",
     }
 }
 
@@ -443,6 +452,11 @@ impl Editor {
     /// `deferred(anchored(…))` so it is painted above the following blocks.
     pub(super) fn render_mention_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.mention_menu_items();
+        // `@db` lists the databases, and says so.
+        let filtered_kind = self
+            .mention_menu_query()
+            .and_then(DocumentKind::named_by)
+            .map(|(kind, _)| kind);
         let highlighted_item = self
             .mention_menu
             .as_ref()
@@ -489,7 +503,10 @@ impl Editor {
                         (DisplayedIcon::Symbol(REMINDER_ICON), "Custom…".to_string())
                     }
                 };
-                let section_heading = section_of(item);
+                let section_heading = match (item, filtered_kind) {
+                    (MentionMenuItem::Page(_), Some(kind)) => kind_heading(kind),
+                    _ => section_of(item),
+                };
                 div()
                     .when(starts_a_section, |item_element| {
                         item_element.child(

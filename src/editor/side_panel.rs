@@ -330,6 +330,11 @@ impl Editor {
             return;
         };
         if self.workspace.page(page).is_some() || self.workspace.open_page(page).is_some() {
+            // In the Bin (its card was deleted, its board, its database…):
+            // the panel leaves as when it is closed.
+            if self.workspace.is_in_trash(page) && self.panel_page() == Some(page) {
+                self.close_panel(cx);
+            }
             return;
         }
         // Gone at once, without sliding out: its page can't be drawn.

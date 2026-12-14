@@ -250,7 +250,7 @@ fn the_text_tool_types_at_once_and_letters_take_no_tool(cx: &mut TestAppContext)
     cx.simulate_keystrokes("t");
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_input("rope");
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("two");
     let one_line = last_element(&editor, cx).frame.size.height;
     cx.simulate_keystrokes("escape");
@@ -807,9 +807,9 @@ fn the_box_of_a_text_follows_what_is_typed(cx: &mut TestAppContext) {
     let one_line = drawn_frame_of(&editor, text, cx);
     assert!(one_line.size.height < 60., "{one_line:?}");
     assert_eq!(one_line.size.width, 180.);
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("two");
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("shift-enter");
     let three_lines = drawn_frame_of(&editor, text, cx);
     assert_eq!(three_lines.size.height, 3. * one_line.size.height);
     assert_eq!(three_lines.origin, one_line.origin);
@@ -1106,7 +1106,7 @@ fn the_last_line_of_the_text_being_typed_can_be_clicked(cx: &mut TestAppContext)
     cx.simulate_keystrokes("t");
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_input("one");
-    cx.simulate_keystrokes("enter enter enter");
+    cx.simulate_keystrokes("shift-enter shift-enter shift-enter");
     cx.simulate_input("four");
     let text = last_element(&editor, cx).id;
     let frame = drawn_frame_of(&editor, text, cx);
@@ -1297,4 +1297,127 @@ fn a_page_shown_whole_is_made_to_fit_beside_the_panel(cx: &mut TestAppContext) {
         let zoom = editor.board_in_any_pane().unwrap().camera.zoom;
         assert!(zoom * 2000. < f32::from(window.size.height), "{zoom}");
     });
+}
+
+#[gpui::test]
+fn enter_ends_a_text_and_shift_enter_goes_to_the_next_line(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("rope");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("enter");
+    // The typing is over: a letter takes a tool.
+    cx.simulate_keystrokes("r");
+    assert_eq!(last_element(&editor, cx).text(), Some("rope\ntwo"));
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Shape(ShapeForm::Rectangle)
+    );
+}
+
+#[gpui::test]
+fn deleting_the_card_of_the_page_beside_closes_the_panel(cx: &mut TestAppContext) {
+    let (editor, cx, [_, kyoto, osaka, _]) = open_cities(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    editor.update(cx, |editor, cx| {
+        editor.open_page_of_board(kyoto, None, cx);
+    });
+    cx.run_until_parked();
+    let delete = |card: usize, cx: &mut VisualTestContext| {
+        shift_click_card(card, cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+    };
+    // Another page's card: the panel stays.
+    delete(1, cx);
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.workspace.is_in_trash(osaka));
+        assert_eq!(editor.panel_page(), Some(kyoto));
+    });
+    delete(0, cx);
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.workspace.is_in_trash(kyoto));
+        assert!(!editor.is_panel_open());
+    });
+    assert!(!is_drawn("side-panel", cx));
+    cx.simulate_keystrokes("secondary-z");
+    editor.read_with(cx, |editor, _| {
+        assert!(!editor.workspace.is_in_trash(kyoto));
+    });
+}
+
+#[gpui::test]
+fn an_arrow_starts_from_the_dots_of_an_element_under_the_pointer(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let kyoto = saved(&editor, cx).elements[0].id;
+    assert!(!is_drawn("whiteboard-hover-arrow-0", cx));
+    let centre = center_of_card(0, cx);
+    cx.simulate_mouse_move(centre, None, Modifiers::none());
+    cx.run_until_parked();
+    let dot = cx
+        .debug_bounds("whiteboard-hover-arrow-2")
+        .expect("around the card")
+        .center();
+    // On its way to the dot, out of the card.
+    cx.simulate_mouse_move(dot, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(is_drawn("whiteboard-hover-arrow-2", cx), "still there");
+    cx.simulate_mouse_down(dot, MouseButton::Left, Modifiers::none());
+    let end = on_screen(&editor, FREE, cx);
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    let arrow = last_element(&editor, cx);
+    assert_eq!(arrow.connector().unwrap().start.element(), Some(kyoto));
+
+    cx.simulate_keystrokes("escape");
+    let away = on_screen(&editor, CanvasPoint::new(20., 500.), cx);
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!is_drawn("whiteboard-hover-arrow-2", cx), "gone");
+}
+
+#[gpui::test]
+fn the_hand_is_closed_only_while_something_is_dragged(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let drags = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| editor.drags_on_board())
+    };
+    let start = center_of_card(0, cx);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    assert!(!drags(cx), "only pressed");
+    let end = start + point(px(60.), px(80.));
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    assert!(drags(cx));
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    assert!(!drags(cx));
+}
+
+#[gpui::test]
+fn the_sidebar_has_a_ground_only_over_something_of_the_board(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let shown = |move_to: f32, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            let view = editor.pane.whiteboard.as_mut().unwrap();
+            view.camera.origin.x = move_to;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let view = editor.pane.whiteboard.as_ref().unwrap();
+            view.marks.sidebar_ground_amount()
+        })
+    };
+    // The first card starts at 0: right of the sidebar, then under it.
+    assert_eq!(shown(-400., cx), 0.);
+    assert_eq!(shown(-100., cx), 1.);
+    assert_eq!(shown(-400., cx), 0.);
+    // A press there isn't one on the card underneath.
+    shown(-100., cx);
+    cx.simulate_click(point(px(150.), px(700.)), Modifiers::none());
+    assert!(selection(&editor, cx).is_empty());
 }

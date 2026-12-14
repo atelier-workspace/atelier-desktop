@@ -209,6 +209,9 @@ pub(super) struct WhiteboardView {
     pub(super) scenes_are_hovered: bool,
     /// What shows over the elements for a moment.
     pub(super) marks: BoardMarks,
+    /// The element under the pointer, or next to it on its way to one of
+    /// its dots, when arrows can start from it.
+    pub(super) hovered_element: Option<ElementId>,
     /// What to glide to once the board has been drawn: a link leads to a
     /// place of a board that was just opened.
     pub(super) frame_to_show: Option<CanvasRect>,
@@ -264,6 +267,15 @@ impl WhiteboardView {
     /// frame.
     pub(super) fn canvas_bounds(&self) -> Option<Bounds<Pixels>> {
         self.canvas_bounds.get()
+    }
+
+    /// The versions of what is drawn: the saved board's, and the one of the
+    /// change going on.
+    pub(super) fn drawn_versions(&self, saved_board: &Whiteboard, revision: u64) -> (u64, u64) {
+        (
+            self.board_version(saved_board, revision),
+            self.preview_version,
+        )
     }
 
     /// The part of the canvas on screen, with some room around. Everything
@@ -338,6 +350,7 @@ impl WhiteboardView {
             zoom_menu: ZoomMenu::default(),
             scenes_are_hovered: false,
             marks: BoardMarks::default(),
+            hovered_element: None,
             frame_to_show: None,
         }
     }
@@ -623,10 +636,10 @@ impl Editor {
             return div().into_any_element();
         };
         let board: &Whiteboard = view.preview.as_deref().unwrap_or(saved_board);
-        let board_version = view.board_version(saved_board, self.workspace.revision());
-        view.drawn
-            .borrow_mut()
-            .refresh(board, (board_version, view.preview_version));
+        view.drawn.borrow_mut().refresh(
+            board,
+            view.drawn_versions(saved_board, self.workspace.revision()),
+        );
         let camera = view.camera;
         let canvas_bounds = view.canvas_bounds.clone();
         let writes = matches!(view.tool, BoardTool::Write(_) | BoardTool::Eraser);
@@ -686,6 +699,7 @@ impl Editor {
             )
             .children(self.render_board_parts(board, view, cx))
             .children((!writes).then(|| self.render_selection(board, view, cx)))
+            .children(self.render_hovered_arrow_dots(board, view, cx))
             .children(render_board_marks(board, view, cx))
             .children(self.render_tool_ghost(view, cx))
             .children(self.render_card_drop_outline(view, cx))
