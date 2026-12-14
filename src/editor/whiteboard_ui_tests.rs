@@ -971,6 +971,52 @@ fn an_arrow_released_near_a_dot_holds_on_it_unless_auto_snap_is_off(cx: &mut Tes
 }
 
 #[gpui::test]
+fn an_arrow_clicks_under_the_finger_once_for_each_dot_it_snaps_to(cx: &mut TestAppContext) {
+    let haptics = crate::haptics::HapticRecorder::install(cx);
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    cx.simulate_keystrokes("escape a");
+    let right = square.anchor(atelier_core::ElementSide::Right);
+    let bottom = square.anchor(atelier_core::ElementSide::Bottom);
+    let far = on_screen(
+        &editor,
+        CanvasPoint::new(right.x + 260., right.y + 110.),
+        cx,
+    );
+    let clicks_after = |place: CanvasPoint, cx: &mut VisualTestContext| {
+        let place = on_screen(&editor, place, cx);
+        cx.simulate_mouse_move(place, Some(MouseButton::Left), Modifiers::none());
+        haptics.played().len()
+    };
+    cx.simulate_mouse_down(far, MouseButton::Left, Modifiers::none());
+    haptics.clear();
+    assert_eq!(
+        clicks_after(CanvasPoint::new(right.x + 200., right.y), cx),
+        0
+    );
+    assert_eq!(
+        clicks_after(CanvasPoint::new(right.x + 30., right.y), cx),
+        1
+    );
+    // Still the same dot.
+    assert_eq!(
+        clicks_after(CanvasPoint::new(right.x + 20., right.y), cx),
+        1
+    );
+    assert_eq!(
+        clicks_after(CanvasPoint::new(bottom.x, bottom.y + 20.), cx),
+        2
+    );
+    // Letting go of it is silent.
+    let away = CanvasPoint::new(right.x + 260., right.y + 110.);
+    assert_eq!(clicks_after(away, cx), 2);
+    assert_eq!(
+        haptics.played(),
+        [crate::haptics::HapticFeedback::Alignment; 2]
+    );
+}
+
+#[gpui::test]
 fn resizing_a_section_outlines_what_it_holds(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     let square = place_square(&editor, cx);

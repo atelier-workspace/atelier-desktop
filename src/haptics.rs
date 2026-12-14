@@ -5,7 +5,8 @@
 //!
 //! - [`HapticFeedback::Alignment`]: while dragging (blocks, pages of the
 //!   sidebar, a board's cards, a table's rows), each time the blue drop line
-//!   or the lit-up drop target moves to a new place;
+//!   or the lit-up drop target moves to a new place, and each time the end
+//!   of a whiteboard's arrow snaps to another dot;
 //! - [`HapticFeedback::Navigation`]: when a trackpad swipe is armed, so
 //!   that lifting the fingers goes back or forward (see
 //!   `editor::navigation_gestures`).

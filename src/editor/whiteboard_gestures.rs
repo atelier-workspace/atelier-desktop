@@ -39,6 +39,7 @@ use super::whiteboard_strokes::DrawnLine;
 use super::whiteboard_text::{BoardTextPlace, text_height};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
+use crate::haptics;
 use crate::theme;
 
 /// How far the mouse moves, in pixels, before a press becomes a drag.
@@ -768,6 +769,7 @@ impl Editor {
                 let Some(board) = self.workspace.whiteboard(view.id) else {
                     return;
                 };
+                let previous_dot = arrow.snapped_dot();
                 // Cmd held lets go of the dots too.
                 let reach = (arrows_snap && snaps).then(|| snap_reach(zoom));
                 let (mut end, aimed_dot) =
@@ -790,6 +792,7 @@ impl Editor {
                 } else {
                     arrow.connector.end = end;
                 }
+                haptics::tick_on_new_drop_target(&previous_dot, &arrow.snapped_dot(), cx);
             }
             Some(BoardGesture::Write(line)) => line.go_to(point, zoom),
             Some(BoardGesture::Erase(_)) => return self.erase_at(event.position, cx),
@@ -1287,6 +1290,23 @@ impl ArrowInHand {
             self.connector.end.element()
         } else {
             self.connector.start.element()
+        }
+    }
+
+    /// The dot the moving end is on: the one it would take when released,
+    /// or the side that holds it already.
+    fn snapped_dot(&self) -> Option<(ElementId, ElementSide)> {
+        if let Some(dot) = self.aimed_dot {
+            return Some((dot.element, dot.side));
+        }
+        let end = if self.moves_start {
+            self.connector.start
+        } else {
+            self.connector.end
+        };
+        match end {
+            ConnectorEnd::Attached { element, side } => Some((element, side?)),
+            ConnectorEnd::Free(_) => None,
         }
     }
 
