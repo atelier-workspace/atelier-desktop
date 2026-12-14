@@ -116,11 +116,11 @@ impl Editor {
     /// Saves the next changes of this device's preferences to
     /// `preferences_file`. The app applied the saved ones at launch (see
     /// `theme::install`); the side panel takes its width from it here,
-    /// and the whiteboards whether arrows snap.
+    /// and the whiteboards their options.
     pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
         let preferences = preferences_file.load();
         self.use_saved_panel_width(&preferences);
-        self.use_saved_arrow_snap(&preferences);
+        self.use_saved_board_options(&preferences);
         self.preferences_file = Some(preferences_file);
     }
 
@@ -779,7 +779,7 @@ fn setting_row(
 
 /// A row of small buttons, one per choice, the `current` one shaded; a
 /// click calls `choose`.
-fn render_choices<Choice: Copy + PartialEq + 'static>(
+pub(super) fn render_choices<Choice: Copy + PartialEq + 'static>(
     id: &'static str,
     choices: &[Choice],
     current: Choice,
@@ -791,6 +791,7 @@ fn render_choices<Choice: Copy + PartialEq + 'static>(
     let buttons = choices.iter().enumerate().map(|(index, &choice)| {
         div()
             .id((id, index))
+            .debug_selector(move || format!("{id}-{index}"))
             .px(px(8.))
             .py(px(2.))
             .rounded(px(4.))

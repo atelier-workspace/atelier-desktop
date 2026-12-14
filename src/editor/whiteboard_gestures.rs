@@ -521,7 +521,10 @@ impl Editor {
                 side: Some(side),
             },
             None => {
-                let reach = self.arrows_snap.then(|| snap_reach(view.camera.zoom));
+                let reach = self
+                    .board_options
+                    .arrows_snap
+                    .then(|| snap_reach(view.camera.zoom));
                 let (end, aimed_dot) =
                     connector_end_at(board, point, view.press_margin(), reach, None);
                 aimed_dot.map_or(end, held_at)
@@ -629,7 +632,7 @@ impl Editor {
     fn update_board_gesture(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let snaps = !event.modifiers.platform;
         let read_only = self.is_read_only();
-        let arrows_snap = self.arrows_snap;
+        let arrows_snap = self.board_options.arrows_snap;
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -1145,9 +1148,8 @@ impl Editor {
 
     // --- Opening ----------------------------------------------------------------
 
-    /// A double-click on `element` (or Enter while it is selected): a card
-    /// opens its document, a page shown by its content opens beside the
-    /// board, a text is typed in, a file opens in its app.
+    /// A double-click on `element` (or Enter while it is selected): a page
+    /// opens where the options say, another document in full page, a text is typed in, a file opens in its app.
     pub(super) fn open_board_element(
         &mut self,
         element: ElementId,
@@ -1168,7 +1170,7 @@ impl Editor {
         };
         match &found.kind {
             ElementKind::Document(card) | ElementKind::Link(card) => {
-                self.open_shown_document(card.document, card.display, part, cx);
+                self.open_shown_document(element, card.document, card.display, part, cx);
             }
             ElementKind::Table(table) => {
                 let frame = found.frame;

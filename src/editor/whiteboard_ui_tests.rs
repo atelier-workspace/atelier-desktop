@@ -744,7 +744,7 @@ fn a_text_being_typed_is_kept_when_the_side_panel_takes_the_keys(cx: &mut TestAp
     place_square(&editor, cx);
     cx.simulate_keystrokes("enter");
     cx.simulate_input("Plan");
-    editor.update(cx, |editor, cx| editor.open_document_beside(kyoto, cx));
+    editor.update(cx, |editor, cx| editor.open_page_of_board(kyoto, None, cx));
     cx.run_until_parked();
     editor.update(cx, |editor, cx| {
         editor.close_panel(cx);
@@ -763,7 +763,7 @@ fn typing_in_a_page_beside_the_board_works_nothing_out_again_on_it(cx: &mut Test
         })
     };
     let before = version(&editor, cx);
-    editor.update(cx, |editor, cx| editor.open_document_beside(kyoto, cx));
+    editor.update(cx, |editor, cx| editor.open_page_of_board(kyoto, None, cx));
     cx.run_until_parked();
     cx.simulate_input("Temples");
     assert_eq!(version(&editor, cx), before, "the board is the same");
@@ -1127,6 +1127,12 @@ fn the_last_line_of_the_text_being_typed_can_be_clicked(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_page_placed_on_the_board_goes_between_the_sidebar_and_the_panel(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
+    // The sidebar in its place: the panel takes half of what it leaves.
+    editor.update(cx, |editor, cx| {
+        editor.sidebar_motion.finish();
+        cx.notify();
+    });
+    cx.run_until_parked();
     click("whiteboard-new-page", cx);
     // Near the right edge: the panel would cover it.
     click_canvas(
@@ -1136,25 +1142,101 @@ fn a_page_placed_on_the_board_goes_between_the_sidebar_and_the_panel(cx: &mut Te
         cx,
     );
     cx.run_until_parked();
-    let panel = cx.debug_bounds("side-panel").expect("it opens");
+    assert_centred_beside(&editor, 3, cx);
+}
+
+/// The view glides until the element at `index` is in the middle of what
+/// the sidebar and the side panel leave free.
+fn assert_centred_beside(editor: &Entity<Editor>, index: usize, cx: &mut VisualTestContext) {
+    // Everything in its place: the panel's width follows the room the
+    // sidebar leaves, one frame later.
+    for _ in 0..2 {
+        editor.update(cx, |editor, cx| {
+            editor.sidebar_motion.finish();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let panel_width = cx.debug_bounds("side-panel").expect("open").size.width;
     let view_right = cx.debug_bounds("whiteboard-canvas").unwrap().right();
     let (card, free_left) = editor.update(cx, |editor, _| {
         editor.with_pane(false, |editor| {
             let free_left = editor.sidebar_motion.board_free_left();
             let view = editor.pane.whiteboard.as_mut().unwrap();
-            assert!(view.camera.zoom <= 1.);
             view.finish_glide();
             let board = editor.workspace.whiteboard(view.id).unwrap();
-            let centre = board.elements.last().unwrap().frame.centre();
+            let centre = board.elements[index].frame.centre();
             (view.camera.to_view(centre), free_left)
         })
     });
     // The panel slides in: its width is known, not yet its place.
-    let panel_left = view_right - px(crate::theme::PAGE_INSET) - panel.size.width;
+    let panel_left = view_right - px(crate::theme::FLOATING_SIDEBAR_INSET) - panel_width;
     let middle = (px(free_left) + panel_left) / 2.;
     assert!(
         (card.x - middle).abs() < px(1.5),
         "{card:?}, not {middle:?}"
+    );
+}
+
+#[gpui::test]
+fn a_double_click_opens_a_page_in_a_floating_panel_and_centres_its_card(cx: &mut TestAppContext) {
+    let (editor, cx, [board, kyoto, ..]) = open_cities(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    double_click(center_of_card(0, cx), cx);
+    cx.run_until_parked();
+    let window = cx.debug_bounds("whiteboard-canvas").unwrap();
+    let panel = cx.debug_bounds("side-panel").expect("beside the board");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.panel_page(), Some(kyoto));
+        assert_eq!(editor.history.current_document(), board);
+    });
+    let margin = px(crate::theme::FLOATING_SIDEBAR_INSET);
+    assert_eq!(panel.top(), margin);
+    assert_eq!(window.right() - panel.right(), margin);
+    assert_eq!(window.bottom() - panel.bottom(), margin);
+    assert_centred_beside(&editor, 0, cx);
+}
+
+#[gpui::test]
+fn the_options_say_where_the_pages_of_a_board_open(cx: &mut TestAppContext) {
+    let (editor, cx, [board, kyoto, ..]) = open_cities(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    click("whiteboard-options", cx);
+    click("board-option-pages-1", cx);
+    cx.simulate_keystrokes("escape");
+    assert!(!is_drawn("whiteboard-option-list", cx), "Escape closes it");
+    double_click(center_of_card(0, cx), cx);
+    assert!(is_drawn("centred-panel-veil", cx), "over the centre");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.history.current_document(), board);
+        assert!(!editor.is_panel_open());
+    });
+    click("whiteboard-options", cx);
+    click("board-option-pages-2", cx);
+    cx.simulate_keystrokes("escape");
+    double_click(center_of_card(0, cx), cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.history.current_document(), kyoto);
+        assert!(!editor.shows_whiteboard());
+    });
+}
+
+#[gpui::test]
+fn the_options_say_how_new_arrows_go_and_whether_they_snap(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-options", cx);
+    click("board-option-arrows-2", cx);
+    click("board-option-snap-1", cx);
+    assert!(!editor.read_with(cx, |editor, _| editor.board_options.arrows_snap));
+    cx.simulate_keystrokes("escape a");
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Arrow {
+            route: atelier_core::ConnectorRoute::Straight,
+            has_head: true,
+        }
     );
 }
 
@@ -1186,4 +1268,33 @@ fn the_capsule_shows_the_path_and_stays_beside_the_sidebar(cx: &mut TestAppConte
         Modifiers::none(),
     );
     assert_eq!(selection(&editor, cx), [square.id]);
+}
+
+#[gpui::test]
+fn a_page_shown_whole_is_made_to_fit_beside_the_panel(cx: &mut TestAppContext) {
+    let (editor, cx, [_, kyoto, ..]) = open_cities(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    editor.update(cx, |editor, cx| {
+        let board = editor.pane.whiteboard.as_ref().unwrap().id;
+        editor.workspace.edit_whiteboard(board, |board| {
+            let first = board.elements[0].id;
+            let tall = CanvasSize::new(720., 2000.);
+            board.set_frame(
+                first,
+                atelier_core::CanvasRect::new(CanvasPoint::default(), tall),
+            );
+        });
+        // While the sidebar leaves: the card goes where it will be centred.
+        editor.sidebar_motion.toggle_pinned();
+        let card = editor.element_showing(board, kyoto);
+        editor.open_page_of_board(kyoto, card, cx);
+        editor.sidebar_motion.finish();
+    });
+    cx.run_until_parked();
+    let window = cx.debug_bounds("whiteboard-canvas").unwrap();
+    assert_centred_beside(&editor, 0, cx);
+    editor.read_with(cx, |editor, _| {
+        let zoom = editor.board_in_any_pane().unwrap().camera.zoom;
+        assert!(zoom * 2000. < f32::from(window.size.height), "{zoom}");
+    });
 }

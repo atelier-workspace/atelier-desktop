@@ -1,5 +1,5 @@
 //! The capsule over a whiteboard (ADR 0070): the path, the board's icon and
-//! title, and its star, in one opaque bar that floats over the canvas like
+//! title, its star and the options, in one opaque bar that floats over the canvas like
 //! the toolbar does. Whatever passes under it, it stays readable.
 //!
 //! - Without a pinned sidebar, it also has the arrows back and forward and
@@ -78,7 +78,8 @@ impl Editor {
             })
             .children(path)
             .children(self.render_whiteboard_title(cx))
-            .children(self.render_favourite_star(cx));
+            .children(self.render_favourite_star(cx))
+            .child(self.render_board_options_button(cx));
 
         Some(
             div()

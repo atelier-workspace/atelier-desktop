@@ -23,7 +23,6 @@ use super::growth::Growths;
 use super::whiteboard_gestures::{BoardGesture, snap_reach};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
-use crate::preferences::DevicePreferences;
 use crate::theme;
 
 /// Something outlined for a moment.
@@ -79,7 +78,7 @@ impl Editor {
     /// Works out which marks show in this frame, and asks for the next one
     /// while they grow or shrink.
     pub(super) fn advance_board_marks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let snaps = self.arrows_snap;
+        let snaps = self.board_options.arrows_snap;
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -146,30 +145,6 @@ impl Editor {
             || marks.outlines.is_moving(now)
         {
             window.request_animation_frame();
-        }
-    }
-
-    // --- The "Auto snap" choice -------------------------------------------------
-
-    /// Takes the choice this device's preferences keep.
-    pub(super) fn use_saved_arrow_snap(&mut self, preferences: &DevicePreferences) {
-        self.arrows_snap = preferences.arrows_snap;
-    }
-
-    /// "Auto snap": whether an arrow released near a dot holds on it.
-    /// Remembered on this device.
-    pub(super) fn toggle_arrow_snap(&mut self, cx: &mut Context<Self>) {
-        self.arrows_snap = !self.arrows_snap;
-        cx.notify();
-        let Some(preferences_file) = &self.preferences_file else {
-            return;
-        };
-        let preferences = DevicePreferences {
-            arrows_snap: self.arrows_snap,
-            ..preferences_file.load()
-        };
-        if let Err(error) = preferences_file.save(preferences) {
-            log::warn!("the choice of \"Auto snap\" wasn't saved: {error}");
         }
     }
 }

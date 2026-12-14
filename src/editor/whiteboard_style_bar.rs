@@ -511,7 +511,7 @@ impl Editor {
 
     /// "Auto snap", for the ends of every arrow.
     fn render_snap_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let is_on = self.arrows_snap;
+        let is_on = self.board_options.arrows_snap;
         style_button("board-style-auto-snap", is_on, cx)
             .tooltip(tooltip::plain(if is_on {
                 "Auto snap: on"

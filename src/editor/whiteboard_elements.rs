@@ -13,9 +13,9 @@
 //!   at each end, to take it elsewhere.
 
 use atelier_core::{
-    BlockFont, BoardTable, CanvasPoint, CanvasRect, Connector, ConnectorRoute, DocumentDisplay,
-    ElementId, ElementKind, ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape,
-    Whiteboard, WhiteboardElement, arrowhead, path_middle,
+    BlockFont, BoardTable, CanvasPoint, CanvasRect, Connector, DocumentDisplay, ElementId,
+    ElementKind, ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, Whiteboard,
+    WhiteboardElement, arrowhead, path_middle,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -730,7 +730,7 @@ impl Editor {
                             cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 editor.start_arrow(
-                                    ConnectorRoute::Curved,
+                                    editor.board_options.arrow_route,
                                     true,
                                     event.position,
                                     Some((selected, side)),

@@ -180,7 +180,10 @@ impl Editor {
     fn whiteboard_free_area(&self, view_size: Size<Pixels>) -> Bounds<Pixels> {
         let left = px(self.sidebar_motion.board_free_left());
         let panel = if self.is_panel_open() && !self.panel_centred {
-            self.panel_width_now() + px(theme::PAGE_INSET)
+            // The sidebar may still be moving: the panel's width comes from
+            // the room there will be.
+            let margin = px(theme::FLOATING_SIDEBAR_INSET);
+            self.panel_width_in(view_size.width - left - margin) + margin
         } else {
             px(0.)
         };
@@ -244,10 +247,10 @@ impl Editor {
         self.glide_to(frame.centre(), |free| zoom_showing(frame, free, 1.), cx);
     }
 
-    /// Glides the view to a page just placed on the board, opened in the
-    /// side panel: in the middle of what the panel leaves free. The zoom
+    /// Glides the view to the element of a page just opened in the side
+    /// panel: in the middle of what the panel leaves free. The zoom
     /// stays as it is, unless the page is too big for that part.
-    pub(super) fn glide_to_placed_page(&mut self, element: ElementId, cx: &mut Context<Self>) {
+    pub(super) fn glide_to_opened_page(&mut self, element: ElementId, cx: &mut Context<Self>) {
         // The panel has the keyboard, the board is in the other pane.
         self.with_pane(false, |editor| {
             let Some(view) = &editor.pane.whiteboard else {

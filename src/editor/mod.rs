@@ -175,6 +175,7 @@ mod whiteboard_elements;
 mod whiteboard_gestures;
 mod whiteboard_marks;
 mod whiteboard_menu;
+mod whiteboard_options;
 mod whiteboard_scenes;
 mod whiteboard_strokes;
 mod whiteboard_style_bar;
@@ -538,8 +539,8 @@ pub struct Editor {
     /// The colours of the whiteboards' pens, kept from one board to the
     /// next.
     board_pens: whiteboard_strokes::BoardPens,
-    /// "Auto snap": whether an arrow released near a dot holds on it.
-    arrows_snap: bool,
+    /// What every whiteboard does unless told otherwise.
+    board_options: crate::preferences::BoardOptions,
     /// Pages whose sub-pages are shown in the sidebar.
     expanded_in_sidebar: HashSet<DocumentId>,
     /// Tells whether the editor has keyboard focus.
@@ -910,7 +911,7 @@ impl Editor {
             swipe_arrow_exit: None,
             whiteboard_cameras: HashMap::new(),
             board_pens: whiteboard_strokes::BoardPens::default(),
-            arrows_snap: true,
+            board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
             pane: pane::Pane::new(start_page, caret),
@@ -5192,16 +5193,21 @@ impl Render for Editor {
                     }))
             }))
             // The side panel opens over a board where it would over a page.
+            // It floats there, so nothing clips its shadow; a centred one
+            // is centred in all the room beside the sidebar.
             .children(showing_whiteboard.then(|| {
                 let page_area_bounds = self.page_area_bounds.clone();
+                let margin = if self.panel_centred && self.parked_pane.is_some() {
+                    0.
+                } else {
+                    theme::FLOATING_SIDEBAR_INSET
+                };
                 div()
                     .absolute()
-                    .left(px(sidebar_layout.page_left))
-                    .top(px(self.page_top()))
-                    .right(px(theme::PAGE_INSET))
-                    .bottom(px(theme::PAGE_INSET))
-                    .rounded(px(theme::PAGE_CORNER_RADIUS))
-                    .overflow_hidden()
+                    .left(px(board_left))
+                    .top(px(self.tab_bar_room() + margin))
+                    .right(px(margin))
+                    .bottom(px(margin))
                     .child(
                         canvas(
                             move |bounds, _, _| page_area_bounds.set(bounds),

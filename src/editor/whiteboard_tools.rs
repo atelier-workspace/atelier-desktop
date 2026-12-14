@@ -243,6 +243,8 @@ pub(super) enum BoardPopover {
     Files,
     /// The board's scenes (see `whiteboard_scenes`).
     Scenes,
+    /// The options of the whiteboards (see `whiteboard_options`).
+    Options,
 }
 
 impl WhiteboardView {
@@ -369,7 +371,7 @@ impl Editor {
     }
 
     /// Creates a document of `kind` on the board, in `frame`. A page opens
-    /// beside the board, ready for its title; a database shows its content
+    /// where the options say, ready for its title; a database shows its content
     /// and, like a whiteboard, gets its title on the board.
     fn create_on_board(
         &mut self,
@@ -411,8 +413,7 @@ impl Editor {
                 .edit_whiteboard(board, |board| board.set_frame(element, frame));
         }
         if kind == DocumentKind::Page {
-            self.open_document_beside(document, cx);
-            self.glide_to_placed_page(element, cx);
+            self.open_page_of_board(document, Some(element), cx);
         } else {
             let title = BoardTextPlace::DocumentTitle(document);
             self.edit_board_text(element, title, true, true, cx);
@@ -597,7 +598,7 @@ impl Editor {
             Some(BoardPopover::Shapes) => Some(self.render_shape_list(cx)),
             Some(BoardPopover::Arrows) => Some(self.render_arrow_list(cx)),
             Some(BoardPopover::Files) => Some(self.render_file_list(view, cx)),
-            Some(BoardPopover::Scenes) | None => None,
+            Some(BoardPopover::Scenes | BoardPopover::Options) | None => None,
         };
         div()
             .absolute()
@@ -701,10 +702,10 @@ impl Editor {
         tool_button(
             "whiteboard-auto-snap",
             "icons/magnet.svg",
-            self.arrows_snap,
+            self.board_options.arrows_snap,
             cx,
         )
-        .tooltip(tooltip::plain(if self.arrows_snap {
+        .tooltip(tooltip::plain(if self.board_options.arrows_snap {
             "Auto snap: on"
         } else {
             "Auto snap: off"

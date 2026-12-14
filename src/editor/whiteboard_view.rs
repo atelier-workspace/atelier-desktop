@@ -385,10 +385,6 @@ impl Editor {
             route: ConnectorRoute::Straight,
             has_head,
         };
-        let arrow = BoardTool::Arrow {
-            route: ConnectorRoute::Curved,
-            has_head: true,
-        };
         root.on_action(cx.listener(|editor, _: &super::TakePointer, _, cx| {
             editor.take_board_tool(BoardTool::Select, cx);
         }))
@@ -401,7 +397,11 @@ impl Editor {
         .on_action(cx.listener(|editor, _: &super::TakeEllipse, _, cx| {
             editor.take_board_tool(BoardTool::Shape(ShapeForm::Ellipse), cx);
         }))
-        .on_action(cx.listener(move |editor, _: &super::TakeArrow, _, cx| {
+        .on_action(cx.listener(|editor, _: &super::TakeArrow, _, cx| {
+            let arrow = BoardTool::Arrow {
+                route: editor.board_options.arrow_route,
+                has_head: true,
+            };
             editor.take_board_tool(arrow, cx);
         }))
         .on_action(cx.listener(move |editor, _: &super::TakeLine, _, cx| {
@@ -1252,6 +1252,9 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_double_click_opens_the_card_and_back_returns_to_the_board(cx: &mut TestAppContext) {
         let (editor, cx, [_, board, kyoto]) = open_board(cx);
+        editor.update(cx, |editor, _| {
+            editor.board_options.pages_open = atelier_core::PageOpening::FullPage;
+        });
         let center = card_center(cx);
         // Moved around first: coming back finds the board framed the same.
         cx.simulate_event(ScrollEvent {

@@ -19,8 +19,8 @@
 
 use atelier_core::{
     Block, BlockKind, CalendarDate, CanvasRect, DocumentDisplay, DocumentId, DocumentKind,
-    ElementId, INLINE_OBJECT_CHARACTER, OptionColor, Property, PropertyType, PropertyValue,
-    SceneId, TextStyle, View, ViewId, ViewLayout, ViewsOwner, WhiteboardElement,
+    ElementId, INLINE_OBJECT_CHARACTER, OptionColor, PageOpening, Property, PropertyType,
+    PropertyValue, SceneId, TextStyle, View, ViewId, ViewLayout, ViewsOwner, WhiteboardElement,
 };
 use gpui::{
     AnyElement, Bounds, Context, FontStyle, FontWeight, HighlightStyle, ObjectFit, Pixels, Point,
@@ -353,15 +353,37 @@ impl Editor {
         }
     }
 
-    /// Opens `document` in the side panel, over the board.
-    pub(super) fn open_document_beside(&mut self, document: DocumentId, cx: &mut Context<Self>) {
-        self.open_row_in_panel(document, false, cx);
+    /// Opens `page` where the options of the whiteboards say: beside the
+    /// board, over its centre, or in its place. Beside the board, the view
+    /// glides until `element`, which shows the page, is in the middle of
+    /// what stays visible.
+    pub(super) fn open_page_of_board(
+        &mut self,
+        page: DocumentId,
+        element: Option<ElementId>,
+        cx: &mut Context<Self>,
+    ) {
+        match self.board_options.pages_open {
+            PageOpening::FullPage => self.open_document(page, cx),
+            PageOpening::Centre => self.open_row_in_panel(page, true, cx),
+            PageOpening::SidePanel => {
+                self.open_row_in_panel(page, false, cx);
+                // Not when the page couldn't be read.
+                if let Some(element) = element
+                    && self.panel_page() == Some(page)
+                {
+                    self.glide_to_opened_page(element, cx);
+                }
+            }
+        }
     }
 
-    /// A double-click on a document's element: a card opens it in full; its
-    /// content opens it beside the board (or the row clicked in it).
+    /// A double-click on `element`, which shows `document`: a page opens
+    /// where the options say, as does the row clicked in a database's
+    /// content. A database or a board opens in full page.
     pub(super) fn open_shown_document(
         &mut self,
+        element: ElementId,
         document: DocumentId,
         display: DocumentDisplay,
         part: Option<ContentPart>,
@@ -370,11 +392,12 @@ impl Editor {
         let kind = self.workspace.info(document).map(|info| info.kind);
         match (display, kind, part) {
             (_, None, _) | (_, _, Some(ContentPart::Tab(_))) => {}
+            // The view stays on the database: its row has no element.
             (DocumentDisplay::Content, _, Some(ContentPart::Row(row))) => {
-                self.open_document_beside(row, cx);
+                self.open_page_of_board(row, None, cx);
             }
-            (DocumentDisplay::Content, Some(DocumentKind::Page), None) => {
-                self.open_document_beside(document, cx);
+            (_, Some(DocumentKind::Page), _) => {
+                self.open_page_of_board(document, Some(element), cx);
             }
             _ => self.open_document(document, cx),
         }
