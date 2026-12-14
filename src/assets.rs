@@ -11,6 +11,14 @@ use crate::page_icons::PAGE_SYMBOLS;
 /// Every icon, with the path the interface asks for.
 const ICONS: &[(&str, &[u8])] = &[
     (
+        "icons/lightbulb.svg",
+        include_bytes!("../assets/icons/lightbulb.svg"),
+    ),
+    (
+        "icons/triangle-alert.svg",
+        include_bytes!("../assets/icons/triangle-alert.svg"),
+    ),
+    (
         "icons/align-left.svg",
         include_bytes!("../assets/icons/align-left.svg"),
     ),

@@ -106,6 +106,7 @@ mod equation_editor;
 mod equation_render;
 mod export_screen;
 mod favourites;
+mod feedback;
 mod file_blocks;
 mod gallery;
 mod hover_trail;
@@ -293,6 +294,8 @@ actions!(
         ToggleSettings,
         ToggleSidebar,
         ShowKeyboardShortcuts,
+        ReportBug,
+        SuggestIdea,
         OpenInFullPage,
     ]
 );
@@ -636,6 +639,8 @@ pub struct Editor {
     notification_card: Option<notification_card::NotificationCard>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
     trash_panel_open: bool,
+    /// Whether the sidebar's feedback menu is open (see `feedback`).
+    feedback_menu_open: bool,
     /// A deletion for good waiting for the user's yes, if any.
     confirmation: Option<Confirmation>,
     /// The import running, if any (see `import_screen`).
@@ -921,6 +926,7 @@ impl Editor {
             copied_property: None,
             notification_card: None,
             trash_panel_open: false,
+            feedback_menu_open: false,
             confirmation: None,
             import: None,
             backups: None,
@@ -1814,6 +1820,7 @@ impl Editor {
             || self.close_shortcuts_list(cx)
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
+            || self.close_feedback_menu(cx)
             || self.clear_row_selection(cx)
         {
             return;
@@ -4667,6 +4674,7 @@ impl Render for Editor {
         let frame_time = Instant::now();
         let sidebar_is_in_use = self.settings_panel.is_some()
             || self.trash_panel_open
+            || self.feedback_menu_open
             || self.page_menu.is_some()
             || self.is_moving_a_page_with_the_palette()
             || self.sidebar_drag_is_over_sidebar();
@@ -4908,6 +4916,12 @@ impl Render for Editor {
             ))
             .on_action(cx.listener(|editor, _: &ShowKeyboardShortcuts, _, cx| {
                 editor.open_shortcuts_list(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ReportBug, _, cx| {
+                editor.open_feedback(feedback::FeedbackKind::Bug, cx);
+            }))
+            .on_action(cx.listener(|editor, _: &SuggestIdea, _, cx| {
+                editor.open_feedback(feedback::FeedbackKind::Idea, cx);
             }))
             .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
                 editor.toggle_settings(cx);
