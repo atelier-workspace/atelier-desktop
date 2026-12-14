@@ -81,15 +81,17 @@ ashpd = { version = "0.13.13", default-features = false, features = ["async-io",
 # small haptic part is compiled in addition. Its colour part reads the
 # system's accent colour (`src/system_accent.rs`, ADR 0046, approved on
 # 2026-12-05). Zlib OR Apache-2.0 OR MIT.
+# The onboarding also raises its window and prints the recovery words
+# (`src/onboarding/`): more features of the same crates, no new one.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSEvent", "NSHapticFeedback", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSEvent", "NSHapticFeedback", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSText", "NSTextView", "NSFont", "NSPrintInfo", "NSPrintOperation", "objc2-core-foundation"] }
 # Schedules the reminders with macOS, which rings them even once Atelier is
 # closed (`src/reminders.rs`, ADR 0054, approved on 2026-12-08). GPUI already
 # builds the three of them: same versions. objc2-user-notifications and
 # objc2-foundation: Zlib OR Apache-2.0 OR MIT (foundation: MIT); block2: MIT.
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSCalendar", "NSError", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSCalendar", "NSError", "NSString", "NSGeometry", "objc2-core-foundation"] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 # `renamex_np`, which swaps the installed app and its update in one step
 # (`src/updates/install.rs`, approved on 2026-12-03). Already built for

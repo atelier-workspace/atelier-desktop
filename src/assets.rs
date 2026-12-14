@@ -1,6 +1,6 @@
 //! The files GPUI loads by path, read into the program when it is compiled:
-//! the interface's icons (`assets/icons/`), the logos of the import sources
-//! (`assets/import-logos/`) and the symbols a page can use
+//! the app's icon (`assets/app-icon/`), the interface's icons (`assets/icons/`),
+//! the logos of the import sources (`assets/import-logos/`) and the symbols a page can use
 //! as its icon (`assets/page-icons/`, see `page_icons`).
 
 use std::borrow::Cow;
@@ -11,6 +11,10 @@ use crate::page_icons::PAGE_SYMBOLS;
 
 /// Every icon, with the path the interface asks for.
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "app-icon/atelier.svg",
+        include_bytes!("../assets/app-icon/atelier.svg"),
+    ),
     (
         "icons/lightbulb.svg",
         include_bytes!("../assets/icons/lightbulb.svg"),
@@ -310,6 +314,22 @@ const ICONS: &[(&str, &[u8])] = &[
 /// The logos of the apps notes are imported from, drawn in their colours
 /// (see `assets/import-logos/`).
 const IMPORT_LOGOS: &[(&str, &[u8])] = &[
+    (
+        "import-logos/large/html-export.png",
+        include_bytes!("../assets/import-logos/large/html-export.png"),
+    ),
+    (
+        "import-logos/large/markdown-folder.png",
+        include_bytes!("../assets/import-logos/large/markdown-folder.png"),
+    ),
+    (
+        "import-logos/large/workspace-backup.png",
+        include_bytes!("../assets/import-logos/large/workspace-backup.png"),
+    ),
+    (
+        "import-logos/large/object-bundle.png",
+        include_bytes!("../assets/import-logos/large/object-bundle.png"),
+    ),
     (
         "import-logos/html-export.png",
         include_bytes!("../assets/import-logos/html-export.png"),

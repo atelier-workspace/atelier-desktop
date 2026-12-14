@@ -11,6 +11,7 @@
 //! - [`build_kind`]: official, release candidate or development build;
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
+//! - [`onboarding`]: the first launch of a new workspace;
 //! - [`last_version`]: which version last ran here, to tell about an update;
 //! - [`updates`]: the updater: new versions checked, downloaded, installed;
 //! - [`update_atelier_button`]: "Update Atelier", through the updater;
@@ -38,6 +39,7 @@ mod last_version;
 mod navigation;
 mod network;
 mod newer_workspace_screen;
+mod onboarding;
 mod page_icons;
 mod perf;
 mod preferences;
@@ -132,12 +134,8 @@ fn main() {
                 Startup::Ready(workspace, start_page) => {
                     open_editor_window(*workspace, start_page, cx);
                 }
-                Startup::ShowPhrase(workspace, start_page, phrase) => {
-                    open_small_window(size(px(600.), px(560.)), cx, |_, cx| {
-                        cx.new(|_| {
-                            key_screens::RecoveryPhraseScreen::new(*workspace, start_page, &phrase)
-                        })
-                    });
+                Startup::Onboarding(new_workspace, vault) => {
+                    open_onboarding_window(new_workspace, vault, cx);
                 }
                 Startup::AskPhrase(locked, vault) => {
                     open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
@@ -186,8 +184,12 @@ fn main() {
 
 /// Opens the main window, showing `start_page` of `workspace`, with the
 /// card of an update if Atelier was updated since it last ran here.
-fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App) {
-    open_editor_window_after_update(workspace, start_page, updated_from(), cx);
+fn open_editor_window(
+    workspace: Workspace,
+    start_page: DocumentId,
+    cx: &mut App,
+) -> gpui::WindowHandle<Editor> {
+    open_editor_window_after_update(workspace, start_page, updated_from(), cx)
 }
 
 /// Opens the main window; `previous_version`, if any, is the version
@@ -197,7 +199,7 @@ fn open_editor_window_after_update(
     start_page: DocumentId,
     previous_version: Option<String>,
     cx: &mut App,
-) {
+) -> gpui::WindowHandle<Editor> {
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let window = cx
         .open_window(
@@ -270,6 +272,7 @@ fn open_editor_window_after_update(
             .update(cx, |editor, _, cx| editor.open_reminder(&response.tag, cx))
             .ok();
     });
+    window
 }
 
 /// The version that ran on this device before this one, if Atelier was
@@ -279,8 +282,32 @@ fn updated_from() -> Option<String> {
     file.record_launch(crate::build_kind::APP_VERSION)
 }
 
-/// Opens a small window (the recovery phrase screens, messages) with the
-/// app's transparent title bar, and brings the app forward.
+/// Opens the onboarding of a new workspace (see `onboarding`), in a window
+/// that stays above the others.
+fn open_onboarding_window(
+    new_workspace: Box<atelier_core::NewWorkspace>,
+    vault: Box<dyn atelier_core::KeyVault>,
+    cx: &mut App,
+) {
+    let (width, height) = theme::ONBOARDING_WINDOW_SIZE;
+    open_small_window(size(px(width), px(height)), cx, |window, cx| {
+        cx.new(|cx| {
+            // The "System" tint follows an accent changed meanwhile.
+            system_accent::follow(window, cx);
+            let mut onboarding = onboarding::Onboarding::new(new_workspace, vault, cx);
+            // Without a home folder, the look isn't remembered.
+            if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
+                onboarding.use_preferences_file(preferences_file);
+            }
+            onboarding
+        })
+    });
+    onboarding::float_until_used();
+}
+
+/// Opens a small window (the onboarding, the key screens, messages): centred,
+/// of a fixed size, with the app's transparent title bar, and brings the app
+/// forward.
 fn open_small_window<V: Render + 'static>(
     window_size: gpui::Size<gpui::Pixels>,
     cx: &mut App,
@@ -293,6 +320,8 @@ fn open_small_window<V: Render + 'static>(
                 // The app moves its windows itself (`window_frame::drag_area`).
                 app_owns_titlebar_drag: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Their content is laid out for this size.
+                is_resizable: false,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Atelier".into()),
                     appears_transparent: true,

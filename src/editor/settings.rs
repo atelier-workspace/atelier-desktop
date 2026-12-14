@@ -407,6 +407,7 @@ impl Editor {
                             editor.close_settings(cx);
                         }))
                         .child(header)
+                        .child(self.render_settings_header_card(cx))
                         .child(search_field)
                         .child(rows),
                 )

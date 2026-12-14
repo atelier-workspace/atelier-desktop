@@ -32,7 +32,7 @@ const FRAME: Duration = Duration::from_millis(16);
 /// What is being imported, which says what the user picks and how the core
 /// reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ImportSource {
+pub(crate) enum ImportSource {
     /// The `.zip` files of an HTML export.
     HtmlExport,
     /// A folder of Markdown notes linked to each other, or a `.zip` of one.
@@ -45,7 +45,7 @@ pub(super) enum ImportSource {
 
 impl ImportSource {
     /// Every source, in the order of the import window's tabs.
-    pub(super) const ALL: [ImportSource; 4] = [
+    pub(crate) const ALL: [ImportSource; 4] = [
         Self::HtmlExport,
         Self::MarkdownFolder,
         Self::WorkspaceBackup,
@@ -53,8 +53,56 @@ impl ImportSource {
     ];
 
     /// Whether a folder can be picked, besides archives.
-    fn takes_a_folder(self) -> bool {
+    pub(crate) fn takes_a_folder(self) -> bool {
         self != Self::HtmlExport
+    }
+
+    /// What the system's file dialog asks for.
+    pub(crate) fn path_prompt(self) -> PathPromptOptions {
+        PathPromptOptions {
+            files: true,
+            // A folder of notes or an unpacked backup is picked as it is;
+            // an export is one or several archives.
+            directories: self.takes_a_folder(),
+            multiple: self == Self::HtmlExport,
+            prompt: Some("Import".into()),
+        }
+    }
+}
+
+/// An import chosen but not started yet.
+pub(crate) struct PendingImport {
+    pub(crate) source: ImportSource,
+    /// The `.zip` files or the folder chosen.
+    pub(crate) paths: Vec<PathBuf>,
+}
+
+impl PendingImport {
+    /// Opens what was chosen, ready to be imported to `destination`. Fails,
+    /// saying why, when it isn't an export of the source.
+    pub(crate) fn job(&self, destination: ImportDestination) -> Result<ImportJob, String> {
+        let mut export = match self.source {
+            ImportSource::HtmlExport => ExportFiles::new(),
+            // Archives among the files are attachments.
+            ImportSource::MarkdownFolder
+            | ImportSource::WorkspaceBackup
+            | ImportSource::ObjectBundle => ExportFiles::keeping_inner_archives(),
+        };
+        for path in &self.paths {
+            let added = if self.source.takes_a_folder() && path.is_dir() {
+                export.add_folder(path)
+            } else {
+                export.add_zip_file(path)
+            };
+            added.map_err(|error| error.to_string())?;
+        }
+        let job = match self.source {
+            ImportSource::HtmlExport => ImportJob::new(export, destination),
+            ImportSource::MarkdownFolder => ImportJob::markdown_folder(export, destination),
+            ImportSource::WorkspaceBackup => ImportJob::workspace_backup(export, destination),
+            ImportSource::ObjectBundle => ImportJob::object_bundle(export, destination),
+        };
+        job.map_err(|error| error.to_string())
     }
 }
 
@@ -80,14 +128,7 @@ impl Editor {
             self.show_notice("An import is already running");
             return;
         }
-        let chosen_paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            // A folder of notes or an unpacked backup is picked as it is;
-            // an export is one or several archives.
-            directories: source.takes_a_folder(),
-            multiple: source == ImportSource::HtmlExport,
-            prompt: Some("Import".into()),
-        });
+        let chosen_paths = cx.prompt_for_paths(source.path_prompt());
         cx.spawn(async move |editor, cx| {
             let Ok(Ok(Some(paths))) = chosen_paths.await else {
                 return;
@@ -101,6 +142,11 @@ impl Editor {
         .detach();
     }
 
+    /// The import chosen during the onboarding, to the top level.
+    pub(crate) fn import_on_opening(&mut self, chosen: PendingImport, cx: &mut Context<Self>) {
+        self.start_import(chosen.source, chosen.paths, ImportDestination::TopLevel, cx);
+    }
+
     /// Opens what was chosen and starts importing it.
     pub(super) fn start_import(
         &mut self,
@@ -109,33 +155,9 @@ impl Editor {
         destination: ImportDestination,
         cx: &mut Context<Self>,
     ) {
-        let mut export = match source {
-            ImportSource::HtmlExport => ExportFiles::new(),
-            // Archives among the files are attachments.
-            ImportSource::MarkdownFolder
-            | ImportSource::WorkspaceBackup
-            | ImportSource::ObjectBundle => ExportFiles::keeping_inner_archives(),
-        };
-        for path in &paths {
-            let added = if source.takes_a_folder() && path.is_dir() {
-                export.add_folder(path)
-            } else {
-                export.add_zip_file(path)
-            };
-            if let Err(error) = added {
-                self.show_notice(error.to_string());
-                return;
-            }
-        }
-        let job = match source {
-            ImportSource::HtmlExport => ImportJob::new(export, destination),
-            ImportSource::MarkdownFolder => ImportJob::markdown_folder(export, destination),
-            ImportSource::WorkspaceBackup => ImportJob::workspace_backup(export, destination),
-            ImportSource::ObjectBundle => ImportJob::object_bundle(export, destination),
-        };
-        let job = match job {
+        let job = match (PendingImport { source, paths }).job(destination) {
             Ok(job) => job,
-            Err(error) => return self.show_notice(error.to_string()),
+            Err(error) => return self.show_notice(error),
         };
         self.import_report = None;
         let ticks = cx.spawn(async move |editor, cx| {
@@ -637,6 +659,26 @@ mod tests {
             // "Packing", the folder "Trips" and the report, under the page
             // chosen.
             assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 3);
+            assert_eq!(editor.workspace.validate(), Ok(()));
+        });
+    }
+
+    #[gpui::test]
+    fn the_import_chosen_at_first_launch_runs_at_the_top_level(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let welcome = workspace.create_page("Welcome");
+        let top_level = workspace.root_documents().len();
+        let (editor, cx) = open_editor_on(cx, workspace, welcome, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            let chosen = PendingImport {
+                source: ImportSource::HtmlExport,
+                paths: vec![fixture("sample-page.zip")],
+            };
+            editor.import_on_opening(chosen, cx);
+            work_to_the_end(editor, cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.workspace.root_documents().len() > top_level);
             assert_eq!(editor.workspace.validate(), Ok(()));
         });
     }

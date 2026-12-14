@@ -60,7 +60,7 @@ pub(super) struct CaretLook {
 
 /// How visible the cursor is `since_activity` after it last moved: solid
 /// at first, then a cycle of on, fade out, off, fade in.
-pub(super) fn blink_opacity(since_activity: Duration) -> f32 {
+pub(crate) fn blink_opacity(since_activity: Duration) -> f32 {
     let solid = Duration::from_millis(theme::CARET_SOLID_AFTER_ACTIVITY_MS);
     let Some(in_blink) = since_activity.checked_sub(solid) else {
         return 1.;
@@ -84,7 +84,7 @@ pub(super) fn blink_opacity(since_activity: Duration) -> f32 {
 /// How long until the cursor's look changes again, `since_activity` after
 /// it last moved: zero while it fades (a frame is needed now), otherwise
 /// the time until the next fade starts.
-pub(super) fn until_next_fade(since_activity: Duration) -> Duration {
+pub(crate) fn until_next_fade(since_activity: Duration) -> Duration {
     let solid = Duration::from_millis(theme::CARET_SOLID_AFTER_ACTIVITY_MS);
     let Some(in_blink) = since_activity.checked_sub(solid) else {
         return solid - since_activity + Duration::from_millis(theme::CARET_BLINK_ON_MS);

@@ -29,6 +29,10 @@ const RELEASE_NOTES_ADDRESS: &str =
 pub const LATEST_RELEASE_ADDRESS: &str =
     "https://github.com/atelier-workspace/atelier-desktop/releases/latest";
 
+/// The website's page of release notes, every version on it.
+pub const RELEASE_NOTES_PAGE_ADDRESS: &str =
+    "https://atelier-workspace.github.io/atelier-website/release-notes.html";
+
 /// The address of the release notes of `version` ("What's new").
 pub fn release_notes_address(version: &str) -> String {
     format!("{RELEASE_NOTES_ADDRESS}{version}")

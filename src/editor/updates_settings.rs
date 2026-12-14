@@ -1,5 +1,6 @@
-//! The "Updates" section of Settings (ADR 0038): what the updater is
-//! doing, "Update automatically", "Check now", "Restart to update", and the download page when this copy can't update itself.
+//! The "Updates" section of Settings (ADR 0038): "Update automatically".
+//! What the updater is doing, and its buttons, are at the top of the panel
+//! (`settings_header`), which words the status with [`update_status_lines`].
 //!
 //! The section only reads the [`Updater`]'s state and asks it to act: it
 //! never touches the network.
@@ -7,97 +8,45 @@
 use gpui::{Context, CursorStyle, Entity, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use super::Editor;
-use super::settings::settings_button;
-use crate::last_version::LATEST_RELEASE_ADDRESS;
 use crate::theme;
 use crate::updates::{Updater, UpdaterState};
 
 impl Editor {
     /// The "Updates" section; nothing when the app has no updater (the
-    /// UI tests).
+    /// UI tests) or updates are off.
     pub(super) fn render_updates_rows(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let updater: Entity<Updater> = Updater::global(cx)?;
-        let (state, automatic, is_on) = {
+        let (automatic, is_on) = {
             let updater = updater.read(cx);
-            (
-                updater.state().clone(),
-                updater.automatic(),
-                updater.is_on(),
-            )
+            (updater.automatic(), updater.is_on())
         };
-        let status = update_status_lines(&state, crate::build_kind::APP_VERSION, automatic);
-        let mut section = div()
-            .id("settings-updates")
-            .debug_selector(|| "settings-updates".to_string())
-            .mt(px(12.))
-            .pt(px(12.))
-            .border_t_1()
-            .border_color(theme::palette(cx).stroke)
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(div().child("Updates"))
-            .children(status.into_iter().map(|line| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme::palette(cx).text_muted)
-                    .child(line)
-            }));
         if !is_on {
-            return Some(section);
+            return None;
         }
-
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
-        match &state {
-            UpdaterState::Ready(update) => {
-                let notes = update.notes.clone();
-                actions = actions
-                    .child(
-                        settings_button("settings-restart-to-update", "Restart to update", cx)
-                            .on_click(cx.listener({
-                                let updater = updater.clone();
-                                move |_, _, _, cx| {
-                                    updater.update(cx, |updater, cx| updater.restart_to_update(cx));
-                                }
-                            })),
-                    )
-                    .child(
-                        settings_button("settings-update-notes", "What's new", cx)
-                            .on_click(move |_, _, cx| cx.open_url(&notes)),
-                    );
-            }
-            UpdaterState::CannotInstallHere { .. } => {
-                actions = actions.child(
-                    settings_button("settings-update-download", "Download…", cx)
-                        .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE_ADDRESS)),
-                );
-            }
-            UpdaterState::Checking | UpdaterState::Downloading { .. } => {}
-            _ => {
-                actions = actions.child(
-                    settings_button("settings-update-check", "Check now", cx).on_click(
-                        cx.listener({
-                            let updater = updater.clone();
-                            move |_, _, _, cx| {
-                                updater.update(cx, |updater, cx| updater.check(true, cx));
-                            }
-                        }),
-                    ),
-                );
-            }
-        }
-        section = section.child(actions).child(choice_row(
-            "Update automatically",
-            "Check, download, and install when you quit",
-            [("On", true), ("Off", false)],
-            automatic,
-            "settings-update-automatic",
-            move |automatic, cx: &mut gpui::App| {
-                updater.update(cx, |updater, cx| updater.set_automatic(automatic, cx));
-            },
-            cx,
-        ));
-        Some(section)
+        Some(
+            div()
+                .id("settings-updates")
+                .debug_selector(|| "settings-updates".to_string())
+                .mt(px(12.))
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(theme::palette(cx).stroke)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().child("Updates"))
+                .child(choice_row(
+                    "Update automatically",
+                    "Check, download, and install when you quit",
+                    [("On", true), ("Off", false)],
+                    automatic,
+                    "settings-update-automatic",
+                    move |automatic, cx: &mut gpui::App| {
+                        updater.update(cx, |updater, cx| updater.set_automatic(automatic, cx));
+                    },
+                    cx,
+                )),
+        )
     }
 }
 
@@ -150,7 +99,11 @@ fn choice_row<Value: Copy + PartialEq + 'static>(
 
 /// The lines saying what the updater does or knows, for the version
 /// `running`.
-fn update_status_lines(state: &UpdaterState, running: &str, automatic: bool) -> Vec<String> {
+pub(super) fn update_status_lines(
+    state: &UpdaterState,
+    running: &str,
+    automatic: bool,
+) -> Vec<String> {
     let mut lines = match state {
         UpdaterState::Off(reason) => vec![reason.clone()],
         UpdaterState::Idle if automatic => {
@@ -285,7 +238,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_settings_show_the_updates_section(cx: &mut gpui::TestAppContext) {
+    fn the_settings_show_the_updater_at_the_top(cx: &mut gpui::TestAppContext) {
         use crate::editor::test_support::open_editor;
         use crate::updates::UpdaterSetup;
         use atelier_core::{BlockKind, Caret};
@@ -308,7 +261,15 @@ mod tests {
         let (_, cx) = open_editor(cx, &[(BlockKind::Title, "T", 0)], Caret::new(0, 0));
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("settings-updates").is_some());
+        let card = cx.debug_bounds("settings-header-card").expect("drawn");
+        let search = cx.debug_bounds("settings-search").expect("drawn");
+        assert!(
+            card.bottom() <= search.top(),
+            "the card is above the search"
+        );
+        assert!(cx.debug_bounds("settings-whats-new").is_some());
+        // With updates off, there is nothing to choose.
+        assert!(cx.debug_bounds("settings-updates").is_none());
     }
 
     #[test]
