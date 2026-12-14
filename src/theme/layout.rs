@@ -107,6 +107,10 @@ pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (20., 19.);
 pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
 /// The macOS window buttons of the small windows (unlocking a workspace…).
 pub const WINDOW_BUTTONS_SMALL_WINDOW: (f32, f32) = (14., 13.);
+/// The window of a new workspace's first launch (width, height).
+pub const ONBOARDING_WINDOW_SIZE: (f32, f32) = (960., 600.);
+/// The app's icon on the welcome screen.
+pub const ONBOARDING_ICON_SIZE: f32 = 96.;
 /// Distance between the dots of the app's background: the grid every panel
 /// of the window lines up on.
 pub const DOT_PITCH: f32 = 18.;

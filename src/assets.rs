@@ -1,6 +1,6 @@
 //! The files GPUI loads by path, read into the program when it is compiled:
-//! the interface's icons (`assets/icons/`), the logos of the import sources
-//! (`assets/import-logos/`) and the symbols a page can use
+//! the app's icon (`assets/app-icon/`), the interface's icons (`assets/icons/`),
+//! the logos of the import sources (`assets/import-logos/`) and the symbols a page can use
 //! as its icon (`assets/page-icons/`, see `page_icons`).
 
 use std::borrow::Cow;
@@ -11,6 +11,10 @@ use crate::page_icons::PAGE_SYMBOLS;
 
 /// Every icon, with the path the interface asks for.
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "app-icon/atelier.svg",
+        include_bytes!("../assets/app-icon/atelier.svg"),
+    ),
     (
         "icons/lightbulb.svg",
         include_bytes!("../assets/icons/lightbulb.svg"),

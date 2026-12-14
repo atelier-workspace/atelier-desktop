@@ -11,6 +11,7 @@
 //! - [`build_kind`]: official, release candidate or development build;
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
+//! - [`onboarding`]: the first launch of a new workspace;
 //! - [`last_version`]: which version last ran here, to tell about an update;
 //! - [`updates`]: the updater: new versions checked, downloaded, installed;
 //! - [`update_atelier_button`]: "Update Atelier", through the updater;
@@ -38,6 +39,7 @@ mod last_version;
 mod navigation;
 mod network;
 mod newer_workspace_screen;
+mod onboarding;
 mod page_icons;
 mod perf;
 mod preferences;
@@ -58,8 +60,8 @@ use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
 use gpui::{
     App, Bounds, Context, Focusable, FontWeight, Menu, MenuItem, QuitMode, Render, SharedString,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point, prelude::*, px,
-    size,
+    TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, actions, div, point,
+    prelude::*, px, size,
 };
 use startup::Startup;
 
@@ -133,11 +135,7 @@ fn main() {
                     open_editor_window(*workspace, start_page, cx);
                 }
                 Startup::ShowPhrase(workspace, start_page, phrase) => {
-                    open_small_window(size(px(600.), px(560.)), cx, |_, cx| {
-                        cx.new(|_| {
-                            key_screens::RecoveryPhraseScreen::new(*workspace, start_page, &phrase)
-                        })
-                    });
+                    open_onboarding_window(*workspace, start_page, &phrase, cx);
                 }
                 Startup::AskPhrase(locked, vault) => {
                     open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
@@ -286,6 +284,36 @@ fn open_small_window<V: Render + 'static>(
     cx: &mut App,
     build_view: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V>,
 ) -> gpui::WindowHandle<V> {
+    open_window_of_kind(WindowKind::Normal, window_size, cx, build_view)
+}
+
+/// Opens the onboarding of a new workspace (see `onboarding`), in a window
+/// that stays above the others.
+fn open_onboarding_window(
+    workspace: Workspace,
+    start_page: DocumentId,
+    phrase: &atelier_core::RecoveryPhrase,
+    cx: &mut App,
+) {
+    let (width, height) = theme::ONBOARDING_WINDOW_SIZE;
+    open_window_of_kind(
+        WindowKind::Floating,
+        size(px(width), px(height)),
+        cx,
+        |_, cx| cx.new(|cx| onboarding::Onboarding::new(workspace, start_page, phrase, cx)),
+    );
+    onboarding::stay_visible_when_inactive();
+}
+
+/// Opens a centred window of a fixed size with the app's transparent title
+/// bar, and brings the app forward. `kind` says how it stacks with the other
+/// windows.
+fn open_window_of_kind<V: Render + 'static>(
+    kind: WindowKind,
+    window_size: gpui::Size<gpui::Pixels>,
+    cx: &mut App,
+    build_view: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V>,
+) -> gpui::WindowHandle<V> {
     let bounds = Bounds::centered(None, window_size, cx);
     let window = cx
         .open_window(
@@ -293,6 +321,7 @@ fn open_small_window<V: Render + 'static>(
                 // The app moves its windows itself (`window_frame::drag_area`).
                 app_owns_titlebar_drag: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                kind,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Atelier".into()),
                     appears_transparent: true,

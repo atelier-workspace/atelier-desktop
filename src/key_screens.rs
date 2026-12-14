@@ -2,14 +2,15 @@
 //! repository):
 //!
 //! - [`RecoveryPhraseScreen`]: shown once, when a workspace is created (or
-//!   encrypted for the first time): the 24 words to keep somewhere safe;
+//!   encrypted for the first time): the 24 words to keep somewhere safe. It
+//!   is the last screen of the onboarding window (see `onboarding`);
 //! - [`UnlockScreen`]: when the phrase is needed (the key isn't on this
 //!   computer, or the keys file is missing): the user types or pastes it;
 //! - [`MissingDatabaseScreen`]: when the pages (`workspace.db`) are missing:
 //!   put them back, or start over with the same phrase.
 //!
-//! Each screen is its own small window; once done, it opens the editor
-//! window and closes itself. Simple and functional for now: their final
+//! Each other screen is its own small window. Once done, a screen opens the
+//! editor window and closes its own. Simple and functional for now: their final
 //! design comes from the Figma prototype.
 
 use std::path::PathBuf;
@@ -73,7 +74,7 @@ impl RecoveryPhraseScreen {
 }
 
 impl Render for RecoveryPhraseScreen {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let word_grid =
             div()
                 .flex()
@@ -98,6 +99,7 @@ impl Render for RecoveryPhraseScreen {
                 }));
         let checkbox = div()
             .id("confirm")
+            .debug_selector(|| "confirm".to_string())
             .flex()
             .items_center()
             .gap(px(8.))
@@ -120,7 +122,12 @@ impl Render for RecoveryPhraseScreen {
                 cx.notify();
             }));
 
-        let screen = screen_frame(window, cx)
+        // The onboarding window draws the frame around this.
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .w(px(540.))
             .child(title("Your recovery phrase"))
             .child(explanation("These 24 words open your workspace on another computer, or if this Mac's keychain is lost. \
                  Store them in a password manager (Apple Passwords, Bitwarden, 1Password…) or on paper. \
@@ -142,8 +149,7 @@ impl Render for RecoveryPhraseScreen {
                         |screen, _, window, cx| screen.continue_to_workspace(window, cx),
                     )),
                 ),
-            );
-        window_frame::frame(screen, window, cx)
+            )
     }
 }
 

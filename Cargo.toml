@@ -82,7 +82,7 @@ ashpd = { version = "0.13.13", default-features = false, features = ["async-io",
 # system's accent colour (`src/system_accent.rs`, ADR 0046, approved on
 # 2026-12-05). Zlib OR Apache-2.0 OR MIT.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSEvent", "NSHapticFeedback", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSEvent", "NSHapticFeedback", "NSApplication", "NSResponder", "NSWindow", "objc2-core-foundation"] }
 # Schedules the reminders with macOS, which rings them even once Atelier is
 # closed (`src/reminders.rs`, ADR 0054, approved on 2026-12-08). GPUI already
 # builds the three of them: same versions. objc2-user-notifications and
