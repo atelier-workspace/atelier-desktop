@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use atelier_core::{DocumentId, EditKind, ExportFiles, ImportDestination, ImportJob};
+use atelier_core::{Actor, DocumentId, EditKind, ExportFiles, ImportDestination, ImportJob};
 use gpui::{AnyElement, Context, CursorStyle, PathPromptOptions, Task, div, prelude::*, px};
 
 use super::trash::Confirmation;
@@ -170,7 +170,10 @@ impl Editor {
         let Some(run) = self.import.take() else {
             return true;
         };
-        self.start_undo_step(EditKind::Other);
+        // The import's own step: its changes are the import's, not the user's.
+        let caret = self.page_caret();
+        self.workspace
+            .start_undo_step_as(Actor::Import, caret, EditKind::Other);
         let report = run.job.finish(&mut self.workspace);
         self.import_report = Some(report);
         true
