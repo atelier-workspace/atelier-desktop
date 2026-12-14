@@ -12,10 +12,10 @@
 //! ```
 
 use atelier_core::{
-    Block, BlockKind, BoardTable, BoardText, BoardTextSize, CanvasPoint, CanvasRect, CanvasSize,
-    Connector, ConnectorEnd, ConnectorRoute, DocumentDisplay, DocumentId, DocumentKind, ElementId,
-    ElementKind, OptionColor, Shape, ShapeForm, Stroke, StrokePoint, StrokeTool, Whiteboard,
-    WhiteboardElement, Workspace,
+    Block, BlockFont, BlockKind, BoardTable, BoardText, BoardTextSize, CanvasPoint, CanvasRect,
+    CanvasSize, Connector, ConnectorEnd, ConnectorRoute, DocumentDisplay, DocumentId, DocumentKind,
+    ElementId, ElementKind, OptionColor, Shape, ShapeForm, Stroke, StrokePoint, StrokeTool,
+    Whiteboard, WhiteboardElement, Workspace,
 };
 
 use crate::sample::StressRandom;
@@ -131,6 +131,7 @@ fn shape(form: ShapeForm, text: &str, color: OptionColor, filled: bool) -> Eleme
         color,
         filled,
         text: text.to_string(),
+        font: BlockFont::Sans,
     })
 }
 
@@ -167,6 +168,7 @@ fn add_one_of_everything(board: &mut Whiteboard) {
             text: "A free text,\non two lines".to_string(),
             size: BoardTextSize::Large,
             color: OptionColor::Orange,
+            font: BlockFont::Serif,
         }),
         CanvasRect::new(CanvasPoint::new(1350., 432.), CanvasSize::new(360., 90.)),
     ));

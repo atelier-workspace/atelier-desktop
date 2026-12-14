@@ -110,6 +110,7 @@ mod favourites;
 mod feedback;
 mod file_blocks;
 mod gallery;
+mod growth;
 mod hover_trail;
 mod icon_picker;
 mod image_blocks;
@@ -172,6 +173,7 @@ mod whiteboard_clipboard;
 mod whiteboard_documents;
 mod whiteboard_elements;
 mod whiteboard_gestures;
+mod whiteboard_marks;
 mod whiteboard_menu;
 mod whiteboard_scenes;
 mod whiteboard_strokes;
@@ -391,6 +393,8 @@ enum SlashMenuItem {
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
     NewWhiteboard,
+    /// Choose a scene of a whiteboard, and write a link to it here.
+    Scene,
     /// Open the import window, to bring another app's notes under this page.
     Import,
 }
@@ -408,6 +412,7 @@ impl SlashMenuItem {
         items.insert(4, SlashMenuItem::NewImage);
         items.insert(5, SlashMenuItem::NewFile);
         items.insert(6, SlashMenuItem::NewWhiteboard);
+        items.insert(7, SlashMenuItem::Scene);
         items.push(SlashMenuItem::Import);
         items
     }
@@ -421,6 +426,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "Image",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
+            SlashMenuItem::Scene => "Scene of a whiteboard",
             SlashMenuItem::Import => "Import",
         }
     }
@@ -434,6 +440,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "image picture photo",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
+            SlashMenuItem::Scene => "scene whiteboard board view link",
             SlashMenuItem::Import => "import zip notion obsidian vault",
         }
     }
@@ -448,6 +455,7 @@ impl SlashMenuItem {
             | SlashMenuItem::NewImage
             | SlashMenuItem::NewFile
             | SlashMenuItem::NewWhiteboard
+            | SlashMenuItem::Scene
             | SlashMenuItem::Import => "",
         }
     }
@@ -529,6 +537,8 @@ pub struct Editor {
     /// The colours of the whiteboards' pens, kept from one board to the
     /// next.
     board_pens: whiteboard_strokes::BoardPens,
+    /// "Auto snap": whether an arrow released near a dot holds on it.
+    arrows_snap: bool,
     /// Pages whose sub-pages are shown in the sidebar.
     expanded_in_sidebar: HashSet<DocumentId>,
     /// Tells whether the editor has keyboard focus.
@@ -899,6 +909,7 @@ impl Editor {
             swipe_arrow_exit: None,
             whiteboard_cameras: HashMap::new(),
             board_pens: whiteboard_strokes::BoardPens::default(),
+            arrows_snap: true,
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
             pane: pane::Pane::new(start_page, caret),
@@ -2580,6 +2591,11 @@ impl Editor {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
+            SlashMenuItem::Scene => {
+                let caret = Caret::new(block_index, slash_menu.slash_offset);
+                let purpose = page_palette::PalettePurpose::Scene { caret };
+                return self.open_page_palette(purpose, None, cx);
+            }
             SlashMenuItem::Import => {
                 let destination = ImportDestination::Under(self.pane.shown_page);
                 return self.open_import_dialog(destination, cx);
@@ -2655,6 +2671,10 @@ impl Editor {
                 InlineObject::Mention(page) => {
                     let in_new_tab = std::mem::take(&mut self.press_wants_new_tab);
                     self.follow_link(page, in_new_tab, cx);
+                }
+                InlineObject::Scene { whiteboard, scene } => {
+                    let in_new_tab = std::mem::take(&mut self.press_wants_new_tab);
+                    self.follow_scene_link(whiteboard, scene, in_new_tab, cx);
                 }
                 InlineObject::Equation => {
                     self.open_equation_editor_on(block_index, object_start, cx)
@@ -3637,12 +3657,17 @@ impl Editor {
                 let title = self.mention_title(page);
                 Some((start, label.end - title.len(), path))
             })
+            .chain(block_text.scenes().map(|(label, whiteboard, scene)| {
+                let title = self.scene_title(whiteboard, scene);
+                (label.start, label.end - title.len(), "icons/scenes.svg")
+            }))
             .collect();
         let icon_color = theme::palette(cx).icon;
         // Where the pointer shows a hand: mentions and links.
         let clickable_ranges: Vec<Range<usize>> = block_text
             .mentions()
             .map(|(label, _)| label)
+            .chain(block_text.scenes().map(|(label, ..)| label))
             .chain(
                 marks
                     .iter()
@@ -4700,7 +4725,9 @@ impl Render for Editor {
         let showing_whiteboard = self.shows_whiteboard();
         if showing_whiteboard {
             self.prepare_whiteboard_for_frame(cx);
-            self.advance_whiteboard_glide(window);
+            self.fit_typed_board_text(cx);
+            self.advance_whiteboard_glide(window, cx);
+            self.advance_board_marks(window, cx);
             self.forget_last_frame_bounds();
             self.reset_block_layouts();
         } else if self.on_new_tab {

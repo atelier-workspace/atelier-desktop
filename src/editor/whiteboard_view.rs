@@ -52,6 +52,7 @@ use super::material;
 use super::text_field::TextField;
 use super::whiteboard_documents::{ContentScroll, ContentTarget};
 use super::whiteboard_gestures::BoardGesture;
+use super::whiteboard_marks::{BoardMarks, render_board_marks};
 use super::whiteboard_menu::SelectionMenu;
 use super::whiteboard_strokes::DrawnBoard;
 use super::whiteboard_text::BoardTextEditing;
@@ -205,6 +206,13 @@ pub(super) struct WhiteboardView {
     pub(super) content_targets: Rc<RefCell<Vec<ContentTarget>>>,
     /// The zoom menu in the bottom-right corner.
     pub(super) zoom_menu: ZoomMenu,
+    /// Whether the pointer is on the scenes' button or its list.
+    pub(super) scenes_are_hovered: bool,
+    /// What shows over the elements for a moment.
+    pub(super) marks: BoardMarks,
+    /// What to glide to once the board has been drawn: a link leads to a
+    /// place of a board that was just opened.
+    pub(super) frame_to_show: Option<CanvasRect>,
 }
 
 impl WhiteboardView {
@@ -281,6 +289,12 @@ impl WhiteboardView {
         }
     }
 
+    /// The board as drawn while it isn't the saved one: changed by the
+    /// gesture going on, or by the text being typed.
+    pub(super) fn preview(&self) -> Option<&Whiteboard> {
+        self.preview.as_deref()
+    }
+
     /// Draws `preview` from now on, or the workspace's board again.
     pub(super) fn set_preview(&mut self, preview: Option<Rc<Whiteboard>>) {
         if preview.is_some() || self.preview.is_some() {
@@ -323,6 +337,9 @@ impl WhiteboardView {
             content_scrolls: Rc::default(),
             content_targets: Rc::default(),
             zoom_menu: ZoomMenu::default(),
+            scenes_are_hovered: false,
+            marks: BoardMarks::default(),
+            frame_to_show: None,
         }
     }
 }
@@ -370,7 +387,7 @@ impl Editor {
             has_head,
         };
         let arrow = BoardTool::Arrow {
-            route: ConnectorRoute::Elbow,
+            route: ConnectorRoute::Curved,
             has_head: true,
         };
         root.on_action(cx.listener(|editor, _: &super::TakePointer, _, cx| {
@@ -670,6 +687,7 @@ impl Editor {
             )
             .children(self.render_board_parts(board, view, cx))
             .children((!writes).then(|| self.render_selection(board, view, cx)))
+            .children(render_board_marks(board, view, cx))
             .children(self.render_tool_ghost(view, cx))
             .children(self.render_card_drop_outline(view, cx))
             .children(render_marquee(view, cx))

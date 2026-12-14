@@ -13,9 +13,9 @@
 //!   at each end, to take it elsewhere.
 
 use atelier_core::{
-    BoardTable, CanvasPoint, CanvasRect, Connector, ConnectorRoute, DocumentDisplay, ElementId,
-    ElementKind, ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, Whiteboard,
-    WhiteboardElement, arrowhead, path_middle,
+    BlockFont, BoardTable, CanvasPoint, CanvasRect, Connector, ConnectorRoute, DocumentDisplay,
+    ElementId, ElementKind, ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape,
+    Whiteboard, WhiteboardElement, arrowhead, path_middle,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -261,6 +261,7 @@ impl Editor {
                     color: text_color(text.color, cx),
                     weight: FontWeight::NORMAL,
                     is_centred: false,
+                    font: text.font,
                 };
                 let typed = view.typed_text(id, BoardTextPlace::Element);
                 let is_empty = typed.as_ref().is_some_and(|(typed, _)| typed.is_empty());
@@ -377,6 +378,7 @@ impl Editor {
             color: theme::palette(cx).text,
             weight: FontWeight::NORMAL,
             is_centred: true,
+            font: shape.font,
         };
         div()
             .size_full()
@@ -415,6 +417,7 @@ impl Editor {
             color: theme::palette(cx).text,
             weight: FontWeight::SEMIBOLD,
             is_centred: false,
+            font: BlockFont::Sans,
         };
         div()
             .size_full()
@@ -473,6 +476,7 @@ impl Editor {
                             FontWeight::NORMAL
                         },
                         is_centred: false,
+                        font: BlockFont::Sans,
                     };
                     div()
                         .relative()
@@ -566,6 +570,7 @@ impl Editor {
                     color: theme::palette(cx).text,
                     weight: FontWeight::NORMAL,
                     is_centred: true,
+                    font: BlockFont::Sans,
                 };
                 place
                     .child(
@@ -725,7 +730,7 @@ impl Editor {
                             cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                                 editor.start_arrow(
-                                    ConnectorRoute::Elbow,
+                                    ConnectorRoute::Curved,
                                     true,
                                     event.position,
                                     Some((selected, side)),

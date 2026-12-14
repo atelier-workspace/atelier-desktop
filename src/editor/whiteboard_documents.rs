@@ -20,7 +20,7 @@
 use atelier_core::{
     Block, BlockKind, CalendarDate, CanvasRect, DocumentDisplay, DocumentId, DocumentKind,
     ElementId, INLINE_OBJECT_CHARACTER, OptionColor, Property, PropertyType, PropertyValue,
-    TextStyle, View, ViewId, ViewLayout, ViewsOwner, WhiteboardElement,
+    SceneId, TextStyle, View, ViewId, ViewLayout, ViewsOwner, WhiteboardElement,
 };
 use gpui::{
     AnyElement, Bounds, Context, FontStyle, FontWeight, HighlightStyle, ObjectFit, Pixels, Point,
@@ -155,6 +155,7 @@ impl WhiteboardView {
 fn readable_text(
     block: &Block,
     title_of: impl Fn(DocumentId) -> String,
+    scene_title: impl Fn(DocumentId, SceneId) -> String,
     code_background: gpui::Hsla,
     link_color: gpui::Hsla,
 ) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
@@ -173,6 +174,7 @@ fn readable_text(
             .find_map(|mark| match &mark.style {
                 _ if mark.range.start != start => None,
                 TextStyle::Mention { page } => Some(title_of(*page)),
+                TextStyle::Scene { whiteboard, scene } => Some(scene_title(*whiteboard, *scene)),
                 TextStyle::Equation { latex } => Some(latex.clone()),
                 TextStyle::Date { date } => {
                     PropertyValue::from(*date).date_label(CalendarDate::today())
@@ -206,7 +208,7 @@ fn readable_text(
                     TextStyle::Italic | TextStyle::Equation { .. } => {
                         look.font_style = Some(FontStyle::Italic);
                     }
-                    TextStyle::Underline | TextStyle::Mention { .. } => {
+                    TextStyle::Underline | TextStyle::Mention { .. } | TextStyle::Scene { .. } => {
                         look.underline = Some(UnderlineStyle {
                             thickness: px(1.),
                             ..Default::default()
@@ -624,7 +626,13 @@ impl Editor {
             displayed_title(info.map_or("", |info| info.title.as_str())).to_string()
         };
         let text = || {
-            let (text, highlights) = readable_text(block, title_of, hover, palette.accent);
+            let (text, highlights) = readable_text(
+                block,
+                title_of,
+                |board, scene| self.scene_title(board, scene),
+                hover,
+                palette.accent,
+            );
             div()
                 .flex_1()
                 .min_w_0()
@@ -1290,7 +1298,13 @@ mod tests {
             TextMark::new(object.end + 1..object.end + 4, TextStyle::Bold),
         ];
         let colour = gpui::black();
-        let (text, highlights) = readable_text(&block, |_| "Kyoto".to_string(), colour, colour);
+        let (text, highlights) = readable_text(
+            &block,
+            |_| "Kyoto".to_string(),
+            |_, _| "Trip - Start".to_string(),
+            colour,
+            colour,
+        );
         assert_eq!(text, "See Kyoto now");
         let bold: Vec<&str> = highlights
             .iter()

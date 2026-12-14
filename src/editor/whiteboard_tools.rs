@@ -12,9 +12,9 @@
 //! - Everything is placed on the dots of the board.
 
 use atelier_core::{
-    BoardTable, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize,
-    Connector, ConnectorEnd, ConnectorRoute, DOCUMENT_CARD_SIZE, DocumentDisplay, DocumentId,
-    DocumentKind, ElementId, ElementKind, FILE_CARD_SIZE, NEW_TABLE_SIZE, OptionColor,
+    BlockFont, BoardTable, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect,
+    CanvasSize, Connector, ConnectorEnd, ConnectorRoute, DOCUMENT_CARD_SIZE, DocumentDisplay,
+    DocumentId, DocumentKind, ElementId, ElementKind, FILE_CARD_SIZE, NEW_TABLE_SIZE, OptionColor,
     PropertyType, SECTION_SIZE, SHAPE_SIZE, Shape, ShapeForm, StrokeTool, TEXT_SIZE,
     WhiteboardElement,
 };
@@ -71,19 +71,19 @@ pub(super) enum BoardTool {
 const ARROWS: [(BoardTool, &str, &str); 4] = [
     (
         BoardTool::Arrow {
-            route: ConnectorRoute::Elbow,
-            has_head: true,
-        },
-        "icons/arrow-elbow.svg",
-        "Elbow arrow",
-    ),
-    (
-        BoardTool::Arrow {
             route: ConnectorRoute::Curved,
             has_head: true,
         },
         "icons/arrow-curved.svg",
         "Curved arrow",
+    ),
+    (
+        BoardTool::Arrow {
+            route: ConnectorRoute::Elbow,
+            has_head: true,
+        },
+        "icons/arrow-elbow.svg",
+        "Elbow arrow",
     ),
     (
         BoardTool::Arrow {
@@ -155,9 +155,21 @@ impl BoardTool {
 
     /// Where its element goes after a press at `start` released at `end`:
     /// between the two, or centred on the press at its usual size when they
-    /// are about the same place. On the dots either way.
-    pub(super) fn drawn_frame(self, start: CanvasPoint, end: CanvasPoint) -> CanvasRect {
-        let drawn = CanvasRect::between(start.on_grid(), end.on_grid());
+    /// are about the same place. On the dots either way. With
+    /// `keeps_proportions` (Shift), the drawn frame has those of the usual
+    /// size: a square stays square.
+    pub(super) fn drawn_frame(
+        self,
+        start: CanvasPoint,
+        end: CanvasPoint,
+        keeps_proportions: bool,
+    ) -> CanvasRect {
+        let (start_dot, end_dot) = (start.on_grid(), end.on_grid());
+        let drawn = if keeps_proportions {
+            CanvasRect::drawn_like(start_dot, end_dot, self.usual_size())
+        } else {
+            CanvasRect::between(start_dot, end_dot)
+        };
         let is_big_enough =
             drawn.size.width >= SMALLEST_DRAWN_SIZE && drawn.size.height >= SMALLEST_DRAWN_SIZE;
         if is_big_enough && self.can_be_drawn(drawn.size) {
@@ -177,6 +189,7 @@ impl BoardTool {
                 text: String::new(),
                 size: BoardTextSize::Medium,
                 color: OptionColor::Default,
+                font: BlockFont::Sans,
             }),
             Self::Section => ElementKind::Section {
                 title: "Section".to_string(),
@@ -216,7 +229,7 @@ impl BoardTool {
             Self::Document(DocumentKind::Whiteboard) => {
                 ("icons/presentation.svg", "New whiteboard")
             }
-            Self::Link => ("icons/link.svg", "Link to a document"),
+            Self::Link => ("icons/at-sign.svg", "Link to a document"),
             Self::File => ("icons/paperclip.svg", "File"),
         }
     }
@@ -303,7 +316,7 @@ impl Editor {
         else {
             return;
         };
-        self.place_board_tool(tool, tool.drawn_frame(point, point), cx);
+        self.place_board_tool(tool, tool.drawn_frame(point, point, false), cx);
     }
 
     /// Places what `tool` makes in `frame`, in one undo step, and takes the
@@ -498,7 +511,7 @@ impl Editor {
         let arrows_icon = if has_arrow {
             view.tool.look().0
         } else {
-            "icons/arrow-elbow.svg"
+            "icons/arrow-curved.svg"
         };
         let bar = div()
             .id("whiteboard-toolbar")
@@ -668,8 +681,8 @@ impl Editor {
     /// The arrows and the line, in one row.
     fn render_arrow_list(&self, cx: &mut Context<Self>) -> AnyElement {
         const IDS: [&str; 4] = [
-            "whiteboard-arrow-elbow",
             "whiteboard-arrow-curved",
+            "whiteboard-arrow-elbow",
             "whiteboard-arrow-straight",
             "whiteboard-arrow-line",
         ];
@@ -677,7 +690,27 @@ impl Editor {
         for (id, (tool, ..)) in IDS.into_iter().zip(ARROWS) {
             list = list.child(self.render_tool(id, tool, cx));
         }
-        list.into_any_element()
+        list.child(tool_separator(cx))
+            .child(self.render_arrow_snap_button(cx))
+            .into_any_element()
+    }
+
+    /// "Auto snap", lit while it is on.
+    pub(super) fn render_arrow_snap_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        tool_button(
+            "whiteboard-auto-snap",
+            "icons/magnet.svg",
+            self.arrows_snap,
+            cx,
+        )
+        .tooltip(tooltip::plain(if self.arrows_snap {
+            "Auto snap: on"
+        } else {
+            "Auto snap: off"
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|editor, _, _, cx| editor.toggle_arrow_snap(cx)))
+        .into_any_element()
     }
 
     /// Where a file comes from, or the field of an image's address.
@@ -693,7 +726,7 @@ impl Editor {
                 .items_center()
                 .text_size(px(14.));
             return list
-                .child(address.render(field, "Paste the image's address, then Enter", cx))
+                .child(address.render_in_line(field, "Paste the image's address, then Enter", cx))
                 .into_any_element();
         }
         let line = |id: &'static str, icon: &'static str, label: &'static str| {
@@ -763,7 +796,7 @@ impl Editor {
             return None;
         }
         let point = view.canvas_point(position)?;
-        let frame = tool.drawn_frame(point, point);
+        let frame = tool.drawn_frame(point, point, false);
         let corner = view.camera.to_view(frame.origin);
         let zoom = view.camera.zoom;
         let ghost = div()
@@ -867,7 +900,7 @@ mod tests {
     #[test]
     fn a_click_centres_the_usual_size_on_the_dots() {
         let click = CanvasPoint::new(101., 103.);
-        let frame = BoardTool::Shape(ShapeForm::Rectangle).drawn_frame(click, click);
+        let frame = BoardTool::Shape(ShapeForm::Rectangle).drawn_frame(click, click, false);
         assert_eq!(frame.size, SHAPE_SIZE);
         assert_eq!(frame.origin, CanvasPoint::new(36., 36.));
     }
@@ -876,7 +909,7 @@ mod tests {
     fn a_drag_draws_the_size() {
         let start = CanvasPoint::new(0., 0.);
         let end = CanvasPoint::new(-181., 92.);
-        let frame = BoardTool::Section.drawn_frame(start, end);
+        let frame = BoardTool::Section.drawn_frame(start, end, false);
         assert_eq!(frame.origin, CanvasPoint::new(-180., 0.));
         assert_eq!(frame.size, CanvasSize::new(180., 90.));
     }
@@ -885,11 +918,11 @@ mod tests {
     fn a_card_keeps_its_size_unless_a_page_is_drawn_tall() {
         let start = CanvasPoint::default();
         let page = BoardTool::Document(DocumentKind::Page);
-        let flat = page.drawn_frame(start, CanvasPoint::new(360., 72.));
+        let flat = page.drawn_frame(start, CanvasPoint::new(360., 72.), false);
         assert_eq!(flat.size, DOCUMENT_CARD_SIZE);
-        let tall = page.drawn_frame(start, CanvasPoint::new(360., 360.));
+        let tall = page.drawn_frame(start, CanvasPoint::new(360., 360.), false);
         assert_eq!(tall.size, CanvasSize::new(360., 360.));
-        let link = BoardTool::Link.drawn_frame(start, CanvasPoint::new(360., 360.));
+        let link = BoardTool::Link.drawn_frame(start, CanvasPoint::new(360., 360.), false);
         assert_eq!(link.size, DOCUMENT_CARD_SIZE);
     }
 }

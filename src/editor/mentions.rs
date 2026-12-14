@@ -21,7 +21,9 @@
 //! - Under the last block, "Backlinks" lists the pages that mention the
 //!   open page.
 
-use atelier_core::{CalendarDate, Caret, DocumentId, EditKind, Reminder, TextDate, TimeOfDay};
+use atelier_core::{
+    CalendarDate, Caret, DocumentId, EditKind, Reminder, SceneId, TextDate, TimeOfDay,
+};
 use gpui::{AnyElement, Context, CursorStyle, div, prelude::*, px};
 
 use super::icon_picker::DisplayedIcon;
@@ -171,6 +173,29 @@ impl Editor {
     /// How a mention of `page` is drawn: `@` and its title.
     pub(super) fn mention_label(&self, page: DocumentId) -> String {
         format!("@{}", self.mention_title(page))
+    }
+
+    /// How a scene of `whiteboard` is drawn in a page: the board's title
+    /// and the scene's name, each the current one. A scene removed from
+    /// its board leaves the board's title; a board in the Bin is said to
+    /// be deleted, as a page is.
+    pub(super) fn scene_title(&self, whiteboard: DocumentId, scene: SceneId) -> String {
+        let title = match self.workspace.info(whiteboard) {
+            Some(info) if !self.workspace.is_in_trash(whiteboard) => {
+                displayed_title(&info.title).to_string()
+            }
+            _ => return "Deleted whiteboard".to_string(),
+        };
+        let name = self.workspace.info(whiteboard).and_then(|info| {
+            info.scenes
+                .iter()
+                .find(|named| named.id == scene)
+                .map(|named| named.name.clone())
+        });
+        match name {
+            Some(name) => format!("{title} - {name}"),
+            None => title,
+        }
     }
 
     // --- The `@` menu ---------------------------------------------------------

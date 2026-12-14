@@ -204,8 +204,30 @@ impl Editor {
         }
     }
 
-    /// Glides the view to `frame`, whole and centred, at 100 % at most.
+    /// Glides to the frame asked for before the board was drawn, as soon as
+    /// the size of the view is known.
+    fn show_awaited_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        if view.canvas_bounds().is_some() {
+            if let Some(frame) = view.frame_to_show.take() {
+                self.glide_to_frame(frame, cx);
+            }
+        } else if view.frame_to_show.is_some() {
+            window.request_animation_frame();
+        }
+    }
+
+    /// Glides the view to `frame`, whole and centred, at 100 % at most. A
+    /// board just opened waits for its first frame.
     pub(super) fn glide_to_frame(&mut self, frame: CanvasRect, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.pane.whiteboard
+            && view.canvas_bounds().is_none()
+        {
+            view.frame_to_show = Some(frame);
+            return cx.notify();
+        }
         let (smallest, _) = theme::WHITEBOARD_ZOOM_RANGE;
         let margin = 2. * theme::BOARD_FRAME_MARGIN;
         self.glide_to(
@@ -256,7 +278,8 @@ impl Editor {
 
     /// Moves a glide on by one frame, and asks for the next one until it
     /// arrives.
-    pub(super) fn advance_whiteboard_glide(&mut self, window: &mut Window) {
+    pub(super) fn advance_whiteboard_glide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_awaited_frame(window, cx);
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };

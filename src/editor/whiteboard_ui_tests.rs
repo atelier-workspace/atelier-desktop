@@ -775,3 +775,349 @@ fn typing_in_a_page_beside_the_board_works_nothing_out_again_on_it(cx: &mut Test
     });
     assert_ne!(version(&editor, cx), before, "a card moved");
 }
+
+// --- Frames that follow their text, proportions, hitboxes ---------------------------------
+
+/// The frame an element is drawn with, changes not saved yet included.
+fn drawn_frame_of(
+    editor: &Entity<Editor>,
+    element: ElementId,
+    cx: &mut VisualTestContext,
+) -> atelier_core::CanvasRect {
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let view = editor.pane.whiteboard.as_ref().unwrap();
+        let board = view
+            .preview()
+            .or_else(|| editor.workspace.whiteboard(view.id))
+            .unwrap();
+        board.element(element).unwrap().frame
+    })
+}
+
+#[gpui::test]
+fn the_box_of_a_text_follows_what_is_typed(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    // Drawn as a tall box: it shrinks to the text.
+    let to = CanvasPoint::new(FREE.x + 180., FREE.y + 180.);
+    drag_canvas(&editor, FREE, to, Modifiers::none(), cx);
+    let text = last_element(&editor, cx).id;
+    cx.simulate_input("one");
+    let one_line = drawn_frame_of(&editor, text, cx);
+    assert!(one_line.size.height < 60., "{one_line:?}");
+    assert_eq!(one_line.size.width, 180.);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    cx.simulate_keystrokes("enter");
+    let three_lines = drawn_frame_of(&editor, text, cx);
+    assert_eq!(three_lines.size.height, 3. * one_line.size.height);
+    assert_eq!(three_lines.origin, one_line.origin);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(last_element(&editor, cx).frame, three_lines, "and is saved");
+}
+
+#[gpui::test]
+fn a_shape_drawn_with_shift_keeps_its_proportions(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("o");
+    let to = CanvasPoint::new(FREE.x + 216., FREE.y + 90.);
+    drag_canvas(&editor, FREE, to, Modifiers::shift(), cx);
+    let circle = last_element(&editor, cx);
+    assert_eq!(circle.frame.origin, FREE);
+    assert_eq!(circle.frame.size, CanvasSize::new(216., 216.));
+}
+
+#[gpui::test]
+fn a_selected_line_drawn_by_hand_is_dragged_from_beside_it(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("p");
+    let to = CanvasPoint::new(FREE.x + 120., FREE.y + 120.);
+    drag_canvas(&editor, FREE, to, Modifiers::none(), cx);
+    cx.simulate_keystrokes("escape");
+    let place = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        let board = saved(editor, cx);
+        let stroke = board.strokes.iter().next().unwrap();
+        stroke.bounds().origin
+    };
+    let before = place(&editor, cx);
+    // Ten units away from the line: near enough to take it.
+    let beside = CanvasPoint::new(FREE.x + 60. + 7., FREE.y + 60. - 7.);
+    click_canvas(&editor, beside, Modifiers::none(), cx);
+    assert_eq!(selection(&editor, cx).len(), 1);
+    // Once selected, anywhere in its box.
+    let in_its_box = CanvasPoint::new(FREE.x + 110., FREE.y + 12.);
+    let moved = CanvasPoint::new(in_its_box.x + 50., in_its_box.y);
+    drag_canvas(&editor, in_its_box, moved, Modifiers::none(), cx);
+    assert_eq!(place(&editor, cx).x, before.x + 50.);
+}
+
+#[gpui::test]
+fn a_long_address_stays_in_its_field(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-files", cx);
+    cx.run_until_parked();
+    click("whiteboard-image-from-address", cx);
+    cx.run_until_parked();
+    let empty = cx.debug_bounds("whiteboard-image-address").unwrap();
+    cx.simulate_input(&format!("https://images.example/{}", "long".repeat(40)));
+    cx.run_until_parked();
+    let filled = cx.debug_bounds("whiteboard-image-address").unwrap();
+    assert_eq!(filled.size, empty.size);
+    let caret = cx.debug_bounds("field-caret").unwrap();
+    assert!(filled.contains(&caret.center()), "{caret:?} in {filled:?}");
+    let _ = editor;
+}
+
+#[gpui::test]
+fn a_linked_page_shows_its_arrow_on_a_board_never_drawn(cx: &mut TestAppContext) {
+    use atelier_core::{Connector, ConnectorRoute};
+    let mut workspace = Workspace::new();
+    let board = workspace.create_whiteboard("Map");
+    let cards = [(0., "Kyoto"), (3000., "Osaka")].map(|(x, title)| {
+        workspace
+            .create_on_whiteboard(board, DocumentKind::Page, title, CanvasPoint::new(x, 2500.))
+            .unwrap()
+    });
+    workspace.edit_whiteboard(board, |board| {
+        let held = |index: usize| ConnectorEnd::Attached {
+            element: board.elements[index].id,
+            side: None,
+        };
+        let arrow = Connector::new(held(0), held(1), ConnectorRoute::Curved, true);
+        board.add_element(WhiteboardElement::new(
+            ElementKind::Connector(arrow),
+            Default::default(),
+        ))
+    });
+    let (editor, cx) = open_editor_on(cx, workspace, cards[0], Caret::new(0, 0));
+    cx.run_until_parked();
+    click("linked-page-0", cx);
+    cx.run_until_parked();
+    // The frame after the first one: the size of the view is known.
+    editor.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    editor.update(cx, |editor, _| {
+        let view = editor.pane.whiteboard.as_mut().unwrap();
+        view.finish_glide();
+        let seen = view.seen_rect();
+        let arrow = editor
+            .workspace
+            .whiteboard(board)
+            .unwrap()
+            .bounds_of(view.selected[0])
+            .unwrap();
+        assert!(seen.contains_rect(arrow), "{seen:?} shows {arrow:?}");
+    });
+}
+
+// --- Dots, outlines and scenes ----------------------------------------------------------------
+
+/// How many dots and passing outlines the board shows.
+fn marks_shown(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (usize, usize) {
+    editor.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let marks = &editor.pane.whiteboard.as_ref().unwrap().marks;
+        (marks.dot_count(), marks.outline_count())
+    })
+}
+
+#[gpui::test]
+fn an_arrow_released_near_a_dot_holds_on_it_unless_auto_snap_is_off(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    cx.simulate_keystrokes("escape");
+    // 30 units right of the middle of the square's right side.
+    let right = square.anchor(atelier_core::ElementSide::Right);
+    let near = CanvasPoint::new(right.x + 30., right.y + 4.);
+    let far = CanvasPoint::new(right.x + 260., right.y + 110.);
+
+    cx.simulate_keystrokes("a");
+    let start = on_screen(&editor, far, cx);
+    cx.simulate_mouse_move(start, None, Modifiers::none());
+    assert_eq!(marks_shown(&editor, cx).0, 0, "nothing near");
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    let end = on_screen(&editor, near, cx);
+    for step in 1..=3 {
+        let place = start + (end - start) * (step as f32 / 3.);
+        cx.simulate_mouse_move(place, Some(MouseButton::Left), Modifiers::none());
+    }
+    assert_eq!(marks_shown(&editor, cx).0, 1, "the dot grew");
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let held = ConnectorEnd::Attached {
+        element: square.id,
+        side: Some(atelier_core::ElementSide::Right),
+    };
+    let arrow = last_element(&editor, cx);
+    assert_eq!(arrow_ends(&arrow)[1], held);
+    assert_eq!(
+        arrow.connector().unwrap().route,
+        atelier_core::ConnectorRoute::Curved,
+        "curved by default"
+    );
+
+    cx.simulate_keystrokes("escape");
+    click("whiteboard-arrows", cx);
+    cx.run_until_parked();
+    click("whiteboard-auto-snap", cx);
+    cx.simulate_keystrokes("escape escape a");
+    drag_canvas(&editor, far, near, Modifiers::none(), cx);
+    assert_eq!(
+        arrow_ends(&last_element(&editor, cx))[1],
+        ConnectorEnd::Free(near.on_grid())
+    );
+}
+
+#[gpui::test]
+fn resizing_a_section_outlines_what_it_holds(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    cx.simulate_keystrokes("escape s");
+    let corner = CanvasPoint::new(square.frame.origin.x - 36., square.frame.origin.y - 18.);
+    let end = CanvasPoint::new(corner.x + 90., corner.y + 90.);
+    drag_canvas(&editor, corner, end, Modifiers::none(), cx);
+    cx.simulate_keystrokes("escape");
+    let section = last_element(&editor, cx);
+    let section = if matches!(section.kind, ElementKind::Section { .. }) {
+        section
+    } else {
+        saved(&editor, cx)
+            .elements
+            .into_iter()
+            .find(|element| matches!(element.kind, ElementKind::Section { .. }))
+            .expect("a section")
+    };
+    click_canvas(
+        &editor,
+        CanvasPoint::new(section.frame.origin.x + 4., section.frame.origin.y + 4.),
+        Modifiers::none(),
+        cx,
+    );
+    assert_eq!(selection(&editor, cx), [section.id]);
+    let bottom_right = CanvasPoint::new(
+        section.frame.origin.x + section.frame.size.width,
+        section.frame.origin.y + section.frame.size.height,
+    );
+    let from = on_screen(&editor, bottom_right, cx);
+    let to = from + point(px(200.), px(200.));
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        from + (to - from) / 2.,
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    assert_eq!(marks_shown(&editor, cx).1, 1, "the square");
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+}
+
+#[gpui::test]
+fn pointing_at_the_scenes_lists_them_and_outlines_one(cx: &mut TestAppContext) {
+    let (editor, cx, [board, ..]) = open_cities(cx);
+    editor.update(cx, |editor, cx| {
+        editor.workspace.edit_whiteboard(board, |board| {
+            let first = board.elements[0].id;
+            board.create_scene(&[first])
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("whiteboard-scenes").unwrap().center();
+    cx.simulate_mouse_move(button, None, Modifiers::none());
+    cx.run_until_parked();
+    let line = cx
+        .debug_bounds("whiteboard-scene-0")
+        .expect("the list shows on hover")
+        .center();
+    assert_eq!(marks_shown(&editor, cx).1, 0);
+    cx.simulate_mouse_move(line, None, Modifiers::none());
+    assert_eq!(marks_shown(&editor, cx).1, 1);
+    assert!(is_drawn("whiteboard-scene-0", cx), "still open on the list");
+    let away = on_screen(&editor, FREE, cx);
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!is_drawn("whiteboard-scene-0", cx));
+}
+
+#[gpui::test]
+fn a_page_links_to_a_scene_and_a_click_glides_to_it(cx: &mut TestAppContext) {
+    let mut workspace = Workspace::new();
+    let board = workspace.create_whiteboard("Trip");
+    workspace
+        .create_on_whiteboard(
+            board,
+            DocumentKind::Page,
+            "Osaka",
+            CanvasPoint::new(4000., 3000.),
+        )
+        .unwrap();
+    workspace.edit_whiteboard(board, |board| {
+        let card = board.elements[0].id;
+        let scene = board.create_scene(&[card]).unwrap();
+        board.rename_scene(scene, "Last day");
+    });
+    let page = workspace.create_page("Notes");
+    let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 5));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("/scene");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("last");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let label = editor.read_with(cx, |editor, _| editor.displayed_text(1).text);
+    assert!(label.ends_with("Trip - Last day"), "{label:?}");
+
+    editor.update(cx, |editor, _| {
+        let block = &editor.page().blocks[1];
+        assert_eq!(block.marks.len(), 1);
+    });
+    let place = editor.read_with(cx, |editor, _| {
+        editor.position_of_offset(1, 0).unwrap() + point(px(40.), px(8.))
+    });
+    cx.simulate_click(place, Modifiers::none());
+    cx.run_until_parked();
+    editor.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    editor.update(cx, |editor, _| {
+        let view = editor.pane.whiteboard.as_mut().expect("its board opens");
+        assert_eq!(view.id, board);
+        view.finish_glide();
+        assert!(view.seen_rect().contains(CanvasPoint::new(4010., 3010.)));
+    });
+}
+
+#[gpui::test]
+fn the_font_of_a_text_is_chosen_in_the_style_bar(cx: &mut TestAppContext) {
+    use atelier_core::BlockFont;
+    let (editor, cx, _) = open_cities(cx);
+    place_square(&editor, cx);
+    click("board-style-serif", cx);
+    assert_eq!(last_element(&editor, cx).font(), Some(BlockFont::Serif));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(last_element(&editor, cx).font(), Some(BlockFont::Sans));
+}
+
+#[gpui::test]
+fn the_last_line_of_the_text_being_typed_can_be_clicked(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter enter enter");
+    cx.simulate_input("four");
+    let text = last_element(&editor, cx).id;
+    let frame = drawn_frame_of(&editor, text, cx);
+    let last_line = CanvasPoint::new(frame.origin.x + 4., frame.origin.y + frame.size.height - 8.);
+    click_canvas(&editor, last_line, Modifiers::none(), cx);
+    cx.simulate_input("X");
+    cx.simulate_keystrokes("escape");
+    let typed = last_element(&editor, cx);
+    assert!(
+        typed.text().unwrap().ends_with("Xfour"),
+        "{:?}",
+        typed.text()
+    );
+}

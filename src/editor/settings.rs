@@ -115,9 +115,12 @@ impl Editor {
 
     /// Saves the next changes of this device's preferences to
     /// `preferences_file`. The app applied the saved ones at launch (see
-    /// `theme::install`); the side panel takes its width from it here.
+    /// `theme::install`); the side panel takes its width from it here,
+    /// and the whiteboards whether arrows snap.
     pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
-        self.use_saved_panel_width(&preferences_file.load());
+        let preferences = preferences_file.load();
+        self.use_saved_panel_width(&preferences);
+        self.use_saved_arrow_snap(&preferences);
         self.preferences_file = Some(preferences_file);
     }
 

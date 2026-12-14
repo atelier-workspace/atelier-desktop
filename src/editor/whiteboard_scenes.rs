@@ -3,13 +3,17 @@
 //!
 //! - "Create a scene" in the selection's menu names what is selected. A
 //!   scene shows nowhere on the board: it only appears in the list.
-//! - The button beside the zoom menu opens the list. A click on a scene
+//! - The list shows while the pointer is on the button above the zoom menu,
+//!   or on the list itself; a click on the button keeps it open. Pointing
+//!   at a scene outlines it on the board (see `whiteboard_marks`), a click
 //!   glides the view to its elements, wherever they were moved since. The
 //!   pencil renames it, the cross removes it (never its elements).
+//! - A page links to a scene with `/scene` (ADR 0069): the link opens the
+//!   board and glides to it.
 //! - The core keeps the scenes up to date when elements go (see
 //!   `Whiteboard::remove`).
 
-use atelier_core::{SceneId, Whiteboard};
+use atelier_core::{DocumentId, SceneId, Whiteboard};
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, div, prelude::*, px, svg};
 
 use super::Editor;
@@ -94,6 +98,31 @@ impl Editor {
         }
     }
 
+    /// A click on a link to a scene, in a page: opens its board and glides
+    /// to it.
+    pub(super) fn follow_scene_link(
+        &mut self,
+        whiteboard: DocumentId,
+        scene: SceneId,
+        in_new_tab: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow_link(whiteboard, in_new_tab, cx);
+        // A tab opened behind leaves this page shown.
+        if self.pane.whiteboard.as_ref().map(|view| view.id) != Some(whiteboard) {
+            return;
+        }
+        let still_exists = self
+            .workspace
+            .whiteboard(whiteboard)
+            .is_some_and(|board| board.scene(scene).is_some());
+        if still_exists {
+            self.focus_scene(scene, cx);
+        } else {
+            self.show_notice("This scene was removed from its whiteboard.");
+        }
+    }
+
     /// Removes a scene from the list; its elements stay.
     fn remove_board_scene(&mut self, scene: SceneId, cx: &mut Context<Self>) {
         self.finish_renaming_scene(cx);
@@ -116,7 +145,10 @@ impl Editor {
         view: &WhiteboardView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let is_open = view.popover == Some(BoardPopover::Scenes);
+        // A name being typed keeps the list where it is.
+        let is_open = view.popover == Some(BoardPopover::Scenes)
+            || view.scenes_are_hovered
+            || view.scene_name.is_some();
         let button = div()
             .id("whiteboard-scenes")
             .debug_selector(|| "whiteboard-scenes".to_string())
@@ -149,14 +181,27 @@ impl Editor {
             }));
         Some(
             div()
+                .id("whiteboard-scenes-corner")
+                .occlude()
                 .absolute()
                 .bottom(px(66.))
                 .right(px(20.))
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(px(8.))
-                .children(is_open.then(|| self.render_scene_list(board, view, cx)))
+                .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
+                    if let Some(view) = &mut editor.pane.whiteboard {
+                        view.scenes_are_hovered = *hovered;
+                        cx.notify();
+                    }
+                }))
+                // The gap is part of the list's box, so that the pointer
+                // goes from the button to the list without closing it.
+                .children(is_open.then(|| {
+                    div()
+                        .pb(px(8.))
+                        .child(self.render_scene_list(board, view, cx))
+                }))
                 .child(button)
                 .into_any_element(),
         )
@@ -213,6 +258,9 @@ impl Editor {
                         )
                 };
                 line.cursor(CursorStyle::PointingHand)
+                    .on_hover(cx.listener(move |editor, hovered: &bool, _, cx| {
+                        editor.hover_scene(scene_id, *hovered, cx);
+                    }))
                     .hover(|style| style.bg(theme::palette(cx).hover))
                     .child(
                         div()
@@ -245,7 +293,6 @@ impl Editor {
         div()
             .id("whiteboard-scene-list")
             .debug_selector(|| "whiteboard-scene-list".to_string())
-            .occlude()
             .w(px(240.))
             .max_h(px(360.))
             .overflow_y_scroll()

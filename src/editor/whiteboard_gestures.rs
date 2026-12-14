@@ -26,7 +26,8 @@ use std::rc::Rc;
 
 use atelier_core::{
     CanvasOffset, CanvasPoint, CanvasRect, Connector, ConnectorEnd, ConnectorRoute, DocumentId,
-    ElementId, ElementKind, ElementSide, PagePlace, ResizeHandle, Whiteboard, WhiteboardElement,
+    ElementId, ElementKind, ElementSide, NearbyAnchor, PagePlace, ResizeHandle, Whiteboard,
+    WhiteboardElement,
 };
 use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window};
 
@@ -63,6 +64,8 @@ pub(super) enum BoardGesture {
         tool: BoardTool,
         start: CanvasPoint,
         end: CanvasPoint,
+        /// Whether it keeps the proportions of the usual size (Shift).
+        keeps_proportions: bool,
     },
     /// Drawing an arrow, or moving an end of one.
     Connect(ArrowInHand),
@@ -136,6 +139,14 @@ pub(super) struct ArrowInHand {
     moves_start: bool,
     pressed_at: Point<Pixels>,
     is_dragged: bool,
+    /// The dot the moving end holds on when it is released ("Auto snap").
+    /// Until then, it stays under the pointer.
+    aimed_dot: Option<NearbyAnchor>,
+}
+
+/// How far around an arrow's end, on the canvas, the dots show and take it.
+pub(super) fn snap_reach(zoom: f32) -> f32 {
+    theme::BOARD_SNAP_REACH / zoom
 }
 
 /// The distance between two points of the window, in pixels.
@@ -149,17 +160,56 @@ impl WhiteboardView {
         Some(self.camera.to_canvas(position, self.canvas_bounds()?))
     }
 
+    /// What a press at `point` takes on `board`. A line drawn by hand is
+    /// hard to aim at: it is taken from further away, and once selected,
+    /// from anywhere in its box that shows nothing else.
+    fn element_pressed_at(&self, board: &Whiteboard, point: CanvasPoint) -> Option<ElementId> {
+        let reach = theme::BOARD_STROKE_PRESS_MARGIN / self.camera.zoom;
+        let stroke_near = |id: &ElementId| {
+            board
+                .strokes
+                .get(*id)
+                .is_some_and(|stroke| stroke.is_near(point, reach))
+        };
+        let in_selected_box = |id: &ElementId| {
+            board
+                .strokes
+                .get(*id)
+                .is_some_and(|stroke| stroke.bounds().grown_by(reach).contains(point))
+        };
+        let selected = || self.selected.iter().copied();
+        selected()
+            .find(stroke_near)
+            .or_else(|| board.element_at(point, self.press_margin()))
+            .or_else(|| board.element_at(point, reach).filter(stroke_near))
+            .or_else(|| selected().find(in_selected_box))
+    }
+
     /// How near, on the canvas, a line must be pressed to be taken.
     fn press_margin(&self) -> f32 {
         theme::BOARD_PRESS_MARGIN / self.camera.zoom
     }
 }
 
-/// The end of an arrow dropped at `point`: held by the element there, by
-/// its nearest side (or by whichever side faces the other end, near its
-/// middle); free, on the grid, elsewhere. `arrow` is the arrow itself,
-/// which can't hold itself.
-fn connector_end_at(board: &Whiteboard, point: CanvasPoint, margin: f32) -> ConnectorEnd {
+/// The end of an arrow at `point`: held by the element there, by its
+/// nearest side (or by whichever side faces the other end, near its
+/// middle); free, on the grid, elsewhere.
+///
+/// With `snap_reach` ("Auto snap"), also the dot it goes to when it is
+/// released: the nearest one, unless the pointer is near the middle of an
+/// element. `other` is the element holding the arrow's other end, where
+/// this one can't go.
+fn connector_end_at(
+    board: &Whiteboard,
+    point: CanvasPoint,
+    margin: f32,
+    snap_reach: Option<f32>,
+    other: Option<ElementId>,
+) -> (ConnectorEnd, Option<NearbyAnchor>) {
+    let aimed_dot = || {
+        let near = board.anchors_near(point, snap_reach?, other);
+        near.first().copied()
+    };
     let holder = board
         .drawing_order()
         .iter()
@@ -171,7 +221,12 @@ fn connector_end_at(board: &Whiteboard, point: CanvasPoint, margin: f32) -> Conn
                 && element.frame.grown_by(margin).contains(point)
         });
     let Some(element) = holder else {
-        return ConnectorEnd::Free(point.on_grid());
+        let aimed_dot = aimed_dot();
+        let end = match aimed_dot {
+            Some(_) => point,
+            None => point.on_grid(),
+        };
+        return (ConnectorEnd::Free(end), aimed_dot);
     };
     // Near the middle, the arrow chooses its side by itself and keeps
     // choosing when the elements move.
@@ -179,10 +234,22 @@ fn connector_end_at(board: &Whiteboard, point: CanvasPoint, margin: f32) -> Conn
     let centre = frame.centre();
     let is_near_middle = (point.x - centre.x).abs() < frame.size.width / 4.
         && (point.y - centre.y).abs() < frame.size.height / 4.;
+    if !is_near_middle && let Some(aimed_dot) = aimed_dot() {
+        return (ConnectorEnd::Free(point), Some(aimed_dot));
+    }
     let side = (!is_near_middle).then(|| nearest_side(element, point));
-    ConnectorEnd::Attached {
+    let end = ConnectorEnd::Attached {
         element: element.id,
         side,
+    };
+    (end, None)
+}
+
+/// The end of an arrow held at `dot`.
+fn held_at(dot: NearbyAnchor) -> ConnectorEnd {
+    ConnectorEnd::Attached {
+        element: dot.element,
+        side: Some(dot.side),
     }
 }
 
@@ -254,6 +321,7 @@ impl Editor {
                     tool,
                     start: point,
                     end: point,
+                    keeps_proportions: event.modifiers.shift,
                 });
             }
         }
@@ -298,7 +366,7 @@ impl Editor {
         let Some(board) = self.workspace.whiteboard(view.id) else {
             return;
         };
-        let Some(pressed) = board.element_at(point, view.press_margin()) else {
+        let Some(pressed) = view.element_pressed_at(board, point) else {
             return self.press_empty_canvas(event, point);
         };
         let part = view.content_part_at(pressed, event.position);
@@ -378,11 +446,9 @@ impl Editor {
         let Some(view) = &self.pane.whiteboard else {
             return;
         };
-        let pressed = view.canvas_point(event.position).and_then(|point| {
-            self.workspace
-                .whiteboard(view.id)?
-                .element_at(point, view.press_margin())
-        });
+        let pressed = view
+            .canvas_point(event.position)
+            .and_then(|point| view.element_pressed_at(self.workspace.whiteboard(view.id)?, point));
         // Every line of the menu but "Export…" changes the board: a
         // read-only workspace only selects the element.
         let opens_menu = !self.is_read_only();
@@ -454,7 +520,12 @@ impl Editor {
                 element,
                 side: Some(side),
             },
-            None => connector_end_at(board, point, view.press_margin()),
+            None => {
+                let reach = self.arrows_snap.then(|| snap_reach(view.camera.zoom));
+                let (end, aimed_dot) =
+                    connector_end_at(board, point, view.press_margin(), reach, None);
+                aimed_dot.map_or(end, held_at)
+            }
         };
         let connector = Connector::new(start, ConnectorEnd::Free(point), route, has_head);
         if let Some(view) = &mut self.pane.whiteboard {
@@ -464,6 +535,7 @@ impl Editor {
                 moves_start: false,
                 pressed_at: position,
                 is_dragged: false,
+                aimed_dot: None,
             }));
         }
         cx.notify();
@@ -495,6 +567,7 @@ impl Editor {
             moves_start,
             pressed_at: position,
             is_dragged: false,
+            aimed_dot: None,
         }));
         cx.notify();
     }
@@ -533,8 +606,9 @@ impl Editor {
         };
         view.pointer = Some(event.position);
         if view.gesture.is_none() {
-            // What the tool in hand would place follows the pointer.
-            if view.tool.places_an_element() {
+            // What the tool in hand would place follows the pointer, and
+            // the dots an arrow can start from show around it.
+            if view.tool.places_an_element() || matches!(view.tool, BoardTool::Arrow { .. }) {
                 cx.notify();
             }
             return false;
@@ -555,6 +629,7 @@ impl Editor {
     fn update_board_gesture(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let snaps = !event.modifiers.platform;
         let read_only = self.is_read_only();
+        let arrows_snap = self.arrows_snap;
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -584,21 +659,45 @@ impl Editor {
                 let pointer = if snaps { point.on_grid() } else { point };
                 // An image is never stretched; Shift keeps anything's
                 // proportions.
-                let is_image = self
+                let resized = self
                     .workspace
                     .whiteboard(view.id)
-                    .and_then(|board| board.element(*element))
+                    .and_then(|board| board.element(*element));
+                let is_image = resized
                     .is_some_and(|element| matches!(element.kind, ElementKind::Image { .. }));
                 *frame = handle.drag(*start, pointer, is_image || event.modifiers.shift);
+                // A free text only gets wider or narrower: its height is the
+                // one of its lines, from the top it had.
+                if let Some(ElementKind::Text(text)) = resized.map(|element| &element.kind) {
+                    frame.origin.y = start.origin.y;
+                    frame.size.height = text_height(
+                        &text.text,
+                        text.font,
+                        text.size.in_canvas_units(),
+                        frame.size.width,
+                        cx,
+                    );
+                }
             }
-            Some(BoardGesture::DrawFrame { end, .. }) => *end = point,
+            Some(BoardGesture::DrawFrame {
+                end,
+                keeps_proportions,
+                ..
+            }) => {
+                *end = point;
+                *keeps_proportions = event.modifiers.shift;
+            }
             Some(BoardGesture::Connect(arrow)) => {
                 arrow.is_dragged |=
                     screen_distance(arrow.pressed_at, event.position) >= DRAG_START_DISTANCE;
                 let Some(board) = self.workspace.whiteboard(view.id) else {
                     return;
                 };
-                let mut end = connector_end_at(board, point, margin);
+                // Cmd held lets go of the dots too.
+                let reach = (arrows_snap && snaps).then(|| snap_reach(zoom));
+                let (mut end, aimed_dot) =
+                    connector_end_at(board, point, margin, reach, arrow.still_holder());
+                arrow.aimed_dot = aimed_dot;
                 if let (ConnectorEnd::Free(free), false) = (&mut end, snaps) {
                     *free = point;
                 }
@@ -783,8 +882,13 @@ impl Editor {
                 preview.set_frame(*element, *frame);
                 Some(preview)
             }
-            Some(BoardGesture::DrawFrame { tool, start, end }) => {
-                let frame = tool.drawn_frame(*start, *end);
+            Some(BoardGesture::DrawFrame {
+                tool,
+                start,
+                end,
+                keeps_proportions,
+            }) => {
+                let frame = tool.drawn_frame(*start, *end, *keeps_proportions);
                 tool.new_element(frame).map(|element| {
                     let mut preview = board.clone();
                     preview.add_element(element);
@@ -826,11 +930,19 @@ impl Editor {
                 ..
             } => {
                 if frame != start {
-                    self.finish_resizing(board, element, frame, cx);
+                    self.start_whiteboard_undo_step(board);
+                    self.workspace
+                        .edit_whiteboard(board, |board| board.set_frame(element, frame));
                 }
             }
-            BoardGesture::DrawFrame { tool, start, end } => {
-                self.place_board_tool(tool, tool.drawn_frame(start, end), cx);
+            BoardGesture::DrawFrame {
+                tool,
+                start,
+                end,
+                keeps_proportions,
+            } => {
+                let frame = tool.drawn_frame(start, end, keeps_proportions);
+                self.place_board_tool(tool, frame, cx);
             }
             BoardGesture::Connect(arrow) => self.finish_arrow(board, arrow),
             BoardGesture::Write(line) => {
@@ -897,30 +1009,6 @@ impl Editor {
             .edit_whiteboard(board, |board| board.move_by(&element_move.moved, offset));
     }
 
-    /// Gives `element` its new frame. A free text keeps the height of its
-    /// text, wrapped at the new width.
-    fn finish_resizing(
-        &mut self,
-        board: DocumentId,
-        element: ElementId,
-        frame: CanvasRect,
-        cx: &mut Context<Self>,
-    ) {
-        let free_text = self.workspace.whiteboard(board).and_then(|board| {
-            match &board.element(element)?.kind {
-                ElementKind::Text(text) => Some((text.text.clone(), text.size.in_canvas_units())),
-                _ => None,
-            }
-        });
-        let mut frame = frame;
-        if let Some((text, font_size)) = free_text {
-            frame.size.height = text_height(&text, font_size, frame.size.width, cx);
-        }
-        self.start_whiteboard_undo_step(board);
-        self.workspace
-            .edit_whiteboard(board, |board| board.set_frame(element, frame));
-    }
-
     /// Puts the drawn arrow, or the moved end, on the board. A click with an
     /// arrow in hand places one of a usual length.
     fn finish_arrow(&mut self, board: DocumentId, mut arrow: ArrowInHand) {
@@ -939,6 +1027,14 @@ impl Editor {
                 }
             };
             arrow.connector.end = ConnectorEnd::Free(start.moved_by(end).on_grid());
+        }
+        if let Some(dot) = arrow.aimed_dot {
+            let end = held_at(dot);
+            if arrow.moves_start {
+                arrow.connector.start = end;
+            } else {
+                arrow.connector.end = end;
+            }
         }
         self.start_whiteboard_undo_step(board);
         let placed = self
@@ -1108,6 +1204,21 @@ impl ArrowInHand {
             .into_iter()
             .filter_map(ConnectorEnd::element)
             .collect()
+    }
+
+    /// The element holding the end that doesn't move: the other end can't
+    /// go there.
+    pub(super) fn still_holder(&self) -> Option<ElementId> {
+        if self.moves_start {
+            self.connector.end.element()
+        } else {
+            self.connector.start.element()
+        }
+    }
+
+    /// The dot the moving end goes to when it is released.
+    pub(super) fn aimed_dot(&self) -> Option<NearbyAnchor> {
+        self.aimed_dot
     }
 
     /// Puts the arrow on `board`: its end moved, or a new arrow. Returns its

@@ -22,6 +22,7 @@ const TINT_NAME: &str = "tint";
 const APPEARANCE_NAME: &str = "appearance";
 const WINDOW_BUTTONS_SIDE_NAME: &str = "window_buttons_side";
 const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
+const ARROWS_SNAP_NAME: &str = "whiteboard_auto_snap";
 const SIDE_PANEL_WIDTH_NAME: &str = "side_panel_width";
 
 /// What the user chose for this device.
@@ -40,6 +41,9 @@ pub struct DevicePreferences {
     /// The side panel's width in pixels, as it was last dragged to (ADR
     /// 0048); `None` until then, when it covers half of the page.
     pub side_panel_width: Option<u32>,
+    /// Whether a whiteboard's arrow released near a dot of an element
+    /// holds on it ("Auto snap", on by default, ADR 0069).
+    pub arrows_snap: bool,
 }
 
 impl Default for DevicePreferences {
@@ -50,6 +54,7 @@ impl Default for DevicePreferences {
             window_buttons_side: WindowButtonsSide::default(),
             automatic_updates: true,
             side_panel_width: None,
+            arrows_snap: true,
         }
     }
 }
@@ -84,6 +89,11 @@ impl DevicePreferences {
                     "off" => preferences.automatic_updates = false,
                     _ => {}
                 },
+                ARROWS_SNAP_NAME => match value.trim() {
+                    "on" => preferences.arrows_snap = true,
+                    "off" => preferences.arrows_snap = false,
+                    _ => {}
+                },
                 SIDE_PANEL_WIDTH_NAME => {
                     if let Ok(width) = value.trim().parse() {
                         preferences.side_panel_width = Some(width);
@@ -98,11 +108,12 @@ impl DevicePreferences {
     fn to_text(self) -> String {
         let mut text = format!(
             "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
-             {AUTOMATIC_UPDATES_NAME} = {}\n",
+             {AUTOMATIC_UPDATES_NAME} = {}\n{ARROWS_SNAP_NAME} = {}\n",
             self.tint.storage_key(),
             self.appearance.storage_key(),
             self.window_buttons_side.storage_key(),
             if self.automatic_updates { "on" } else { "off" },
+            if self.arrows_snap { "on" } else { "off" },
         );
         if let Some(width) = self.side_panel_width {
             text.push_str(&format!("{SIDE_PANEL_WIDTH_NAME} = {width}\n"));
@@ -167,6 +178,16 @@ mod tests {
         let file = PreferencesFile::at(folder.path().join("nested/preferences.txt"));
         file.save(sage()).unwrap();
         assert_eq!(file.load(), sage());
+    }
+
+    #[test]
+    fn auto_snap_is_on_until_it_is_turned_off() {
+        assert!(DevicePreferences::from_text("").arrows_snap);
+        let off = DevicePreferences {
+            arrows_snap: false,
+            ..DevicePreferences::default()
+        };
+        assert_eq!(DevicePreferences::from_text(&off.to_text()), off);
     }
 
     #[test]

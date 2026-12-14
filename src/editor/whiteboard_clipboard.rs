@@ -17,9 +17,9 @@
 use std::path::PathBuf;
 
 use atelier_core::{
-    BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize, DocumentId,
-    ElementId, ElementKind, FILE_CARD_SIZE, GRID_STEP, ImageKind, MAX_FILE_BYTES, OptionColor,
-    TEXT_SIZE, WhiteboardElement, decode_board_clip, encode_board_clip, image_size,
+    BlockFont, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize,
+    DocumentId, ElementId, ElementKind, FILE_CARD_SIZE, GRID_STEP, ImageKind, MAX_FILE_BYTES,
+    OptionColor, TEXT_SIZE, WhiteboardElement, decode_board_clip, encode_board_clip, image_size,
 };
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, ExternalPaths, PathPromptOptions, Pixels, Point,
@@ -253,12 +253,19 @@ impl Editor {
     ) {
         let size = BoardTextSize::Medium;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let height = text_height(&text, size.in_canvas_units(), TEXT_SIZE.width, cx);
+        let height = text_height(
+            &text,
+            BlockFont::Sans,
+            size.in_canvas_units(),
+            TEXT_SIZE.width,
+            cx,
+        );
         let element = WhiteboardElement::new(
             ElementKind::Text(BoardText {
                 text,
                 size,
                 color: OptionColor::Default,
+                font: BlockFont::Sans,
             }),
             CanvasRect::new(place.on_grid(), CanvasSize::new(TEXT_SIZE.width, height)),
         );

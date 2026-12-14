@@ -2,21 +2,22 @@
 //! particular to the element selected alone (ADR 0067).
 //!
 //! - Any selection with a colour: the ten colours of the app's options.
-//! - A shape: filled or only outlined. A free text: its four sizes. An
+//! - A shape: filled or only outlined, and the font of its text. A free
+//!   text: its four sizes and its font (the three of the blocks). An
 //!   arrow: its route and its two heads. A table: its rows, its columns and
 //!   its header. A page or a database: its card or its content.
 //! - Each click is one undo step.
 
 use atelier_core::{
-    BoardTextSize, CanvasRect, CanvasSize, ConnectorRoute, DocumentDisplay, DocumentId,
-    DocumentKind, ElementId, ElementKind, OptionColor, Whiteboard, WhiteboardElement,
+    BlockFont, BlockKind, BoardTextSize, CanvasRect, CanvasSize, ConnectorRoute, DocumentDisplay,
+    DocumentId, DocumentKind, ElementId, ElementKind, OptionColor, Whiteboard, WhiteboardElement,
 };
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, div, prelude::*, px, svg};
 
 use super::Editor;
 use super::cell_editing::OPTION_COLORS;
 use super::tooltip;
-use super::whiteboard_text::text_height;
+use super::whiteboard_text::free_text_height;
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
 use crate::theme;
@@ -26,6 +27,7 @@ use crate::theme;
 enum StyleChange {
     Fill,
     TextSize(BoardTextSize),
+    Font(BlockFont),
     Route(ConnectorRoute),
     StartArrow,
     EndArrow,
@@ -49,6 +51,8 @@ struct StyleButton {
 enum StyleIcon {
     Svg(&'static str),
     Text(&'static str),
+    /// Two letters in this font.
+    Letters(BlockFont),
 }
 
 /// The buttons for `element` alone.
@@ -60,14 +64,31 @@ fn buttons_for(element: &WhiteboardElement) -> Vec<StyleButton> {
         change,
         is_on,
     };
+    let fonts = |chosen: BlockFont| {
+        BlockFont::ALL
+            .into_iter()
+            .zip(["board-style-sans", "board-style-serif", "board-style-mono"])
+            .map(move |(font, id)| {
+                button(
+                    id,
+                    StyleIcon::Letters(font),
+                    font.label(),
+                    StyleChange::Font(font),
+                    font == chosen,
+                )
+            })
+    };
     match &element.kind {
-        ElementKind::Shape(shape) => vec![button(
+        ElementKind::Shape(shape) => [button(
             "board-style-fill",
             StyleIcon::Svg("icons/paint-bucket.svg"),
             "Fill",
             StyleChange::Fill,
             shape.filled,
-        )],
+        )]
+        .into_iter()
+        .chain(fonts(shape.font))
+        .collect(),
         ElementKind::Text(text) => [
             ("board-style-small", "S", "Small", BoardTextSize::Small),
             ("board-style-medium", "M", "Medium", BoardTextSize::Medium),
@@ -84,6 +105,7 @@ fn buttons_for(element: &WhiteboardElement) -> Vec<StyleButton> {
                 text.size == size,
             )
         })
+        .chain(fonts(text.font))
         .collect(),
         ElementKind::Connector(connector) => vec![
             button(
@@ -166,6 +188,9 @@ fn buttons_for(element: &WhiteboardElement) -> Vec<StyleButton> {
 /// Makes `change` to `element`. A table grows and shrinks with its rows and
 /// columns, so the others keep their size.
 fn apply(element: &mut WhiteboardElement, change: StyleChange) {
+    if let StyleChange::Font(font) = change {
+        return element.set_font(font);
+    }
     match &mut element.kind {
         ElementKind::Shape(shape) => {
             if change == StyleChange::Fill {
@@ -221,25 +246,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.finish_board_text(cx);
-        // A free text is as tall as its lines, which its size changes.
-        let new_height = match (change, self.workspace.whiteboard(board)) {
-            (StyleChange::TextSize(size), Some(board)) => {
-                board.element(element).and_then(|element| {
-                    Some(text_height(
-                        element.text()?,
-                        size.in_canvas_units(),
-                        element.frame.size.width,
-                        cx,
-                    ))
-                })
-            }
-            _ => None,
-        };
         self.start_whiteboard_undo_step(board);
         self.workspace.edit_whiteboard(board, |board| {
             board.change_element(element, |element| {
                 apply(element, change);
-                if let Some(height) = new_height {
+                // A free text is as tall as its lines, which its size and
+                // its font change.
+                if let Some(height) = free_text_height(element, cx) {
                     element.frame.size.height = height;
                 }
             })
@@ -342,6 +355,9 @@ impl Editor {
             buttons.extend(self.render_display_buttons(view.id, element, cx));
             for button in buttons_for(element) {
                 buttons.push(self.render_style_button(view.id, element.id, button, cx));
+            }
+            if element.connector().is_some() {
+                buttons.push(self.render_snap_button(cx));
             }
         }
         if has_color {
@@ -492,6 +508,29 @@ impl Editor {
         ]
     }
 
+    /// "Auto snap", for the ends of every arrow.
+    fn render_snap_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let is_on = self.arrows_snap;
+        style_button("board-style-auto-snap", is_on, cx)
+            .tooltip(tooltip::plain(if is_on {
+                "Auto snap: on"
+            } else {
+                "Auto snap: off"
+            }))
+            .child(
+                svg()
+                    .path("icons/magnet.svg")
+                    .size(px(16.))
+                    .text_color(if is_on {
+                        theme::palette(cx).accent
+                    } else {
+                        theme::palette(cx).text
+                    }),
+            )
+            .on_click(cx.listener(|editor, _, _, cx| editor.toggle_arrow_snap(cx)))
+            .into_any_element()
+    }
+
     fn render_style_button(
         &self,
         board: DocumentId,
@@ -511,6 +550,11 @@ impl Editor {
                 })
                 .into_any_element(),
             StyleIcon::Text(label) => div().text_size(px(13.)).child(label).into_any_element(),
+            StyleIcon::Letters(font) => div()
+                .text_size(px(13.))
+                .font_family(theme::block_font_family(BlockKind::Paragraph, font))
+                .child("Aa")
+                .into_any_element(),
         };
         style_button(button.id, button.is_on, cx)
             .tooltip(tooltip::plain(button.hint))

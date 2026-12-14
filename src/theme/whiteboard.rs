@@ -116,3 +116,21 @@ pub const BOARD_PEN_WIDTH: f32 = 3.;
 pub const BOARD_HIGHLIGHTER_WIDTH: f32 = 18.;
 /// How near the eraser erases, in pixels.
 pub const BOARD_ERASER_RADIUS: f32 = 8.;
+
+/// How near a line drawn by hand must be pressed to be taken: more than the
+/// other lines, as it is thin and never straight.
+pub const BOARD_STROKE_PRESS_MARGIN: f32 = 12.;
+/// How far around the end of an arrow the dots it can hold on show, and
+/// take it when it is released.
+pub const BOARD_SNAP_REACH: f32 = 48.;
+/// The radius of those dots, and what the one aimed at gains.
+pub const BOARD_SNAP_DOT_RADIUS: f32 = 4.;
+pub const BOARD_AIMED_DOT_GROWTH: f32 = 3.;
+/// How far from what they go around the passing outlines are, and how
+/// round.
+pub const BOARD_OUTLINE_DISTANCE: f32 = 5.;
+pub const BOARD_OUTLINE_RADIUS: f32 = 6.;
+
+/// How long a dot or an outline takes to pop up, and to go.
+pub const GROWTH_MILLIS: u64 = 220;
+pub const SHRINK_MILLIS: u64 = 120;

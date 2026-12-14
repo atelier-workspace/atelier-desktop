@@ -226,6 +226,7 @@ impl TextField {
     pub(super) fn render(&self, container: Div, placeholder: &str, cx: &gpui::App) -> AnyElement {
         let caret_bar = || {
             div()
+                .debug_selector(|| "field-caret".to_string())
                 .w(px(1.5))
                 .h(px(18.))
                 .flex_none()
@@ -254,6 +255,56 @@ impl TextField {
             )
             .when(!caret_first, |container| container.child(caret_bar()))
             .child(self.text[selection.end..].to_string())
+            .into_any_element()
+    }
+
+    /// Like [`render`](Self::render), in a `container` of a fixed width: a
+    /// text longer than it is cut at its edges, and the cursor always
+    /// stays in sight.
+    pub(super) fn render_in_line(
+        &self,
+        container: Div,
+        placeholder: &str,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let container = container.overflow_hidden();
+        if self.text.is_empty() {
+            return self.render(container, placeholder, cx);
+        }
+        let selection = self.selected_range();
+        let caret = self.caret;
+        // The text before the cursor takes the room it needs and shows its
+        // end when there isn't enough; the text after takes what is left.
+        let piece = |range: Range<usize>| {
+            let is_selected = !selection.is_empty()
+                && range.start >= selection.start
+                && range.end <= selection.end;
+            div()
+                .flex_none()
+                .when(is_selected, |piece| piece.bg(theme::palette(cx).selection))
+                .child(self.text[range].to_string())
+        };
+        let before = [
+            0..selection.start.min(caret),
+            selection.start.min(caret)..caret,
+        ];
+        let after = [
+            caret..selection.end.max(caret),
+            selection.end.max(caret)..self.text.len(),
+        ];
+        let side = || div().flex().min_w_0().overflow_hidden();
+        container
+            .whitespace_nowrap()
+            .child(side().justify_end().children(before.map(piece)))
+            .child(
+                div()
+                    .debug_selector(|| "field-caret".to_string())
+                    .w(px(1.5))
+                    .h(px(18.))
+                    .flex_none()
+                    .bg(theme::palette(cx).text),
+            )
+            .child(side().flex_1().children(after.map(piece)))
             .into_any_element()
     }
 
