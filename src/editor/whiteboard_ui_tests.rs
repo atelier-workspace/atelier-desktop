@@ -706,3 +706,48 @@ fn a_read_only_board_changes_with_no_key(cx: &mut TestAppContext) {
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     assert_eq!(saved(&editor, cx), before);
 }
+
+#[gpui::test]
+fn a_text_being_typed_is_kept_when_another_document_opens(cx: &mut TestAppContext) {
+    let (editor, cx, [board, kyoto, ..]) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Half a thought");
+    editor.update(cx, |editor, cx| editor.open_document(kyoto, cx));
+    editor.read_with(cx, |editor, _| {
+        let board = editor.workspace.whiteboard(board).unwrap();
+        assert_eq!(
+            board.elements.last().unwrap().text(),
+            Some("Half a thought")
+        );
+        assert_eq!(editor.history.current_document(), kyoto);
+    });
+}
+
+#[gpui::test]
+fn undo_while_typing_a_text_goes_back_to_before_it(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Wrong");
+    cx.simulate_keystrokes("secondary-z");
+    let board = saved(&editor, cx);
+    assert!(
+        board.elements.len() == 3 || board.elements[3].text() == Some(""),
+        "nothing typed is left"
+    );
+}
+
+#[gpui::test]
+fn a_text_being_typed_is_kept_when_the_side_panel_takes_the_keys(cx: &mut TestAppContext) {
+    let (editor, cx, [_, kyoto, ..]) = open_cities(cx);
+    place_square(&editor, cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Plan");
+    editor.update(cx, |editor, cx| editor.open_document_beside(kyoto, cx));
+    cx.run_until_parked();
+    editor.update(cx, |editor, cx| {
+        editor.close_panel(cx);
+    });
+    assert_eq!(last_element(&editor, cx).text(), Some("Plan"));
+}

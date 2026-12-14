@@ -1118,6 +1118,7 @@ impl Editor {
         cx.hide();
         file_blocks::forget_opened_files();
         self.log_page_repairs();
+        self.finish_board_text(cx);
         // A reminder set a moment before quitting is handed over too.
         self.schedule_reminders();
         // The editor goes right after: it keeps an empty workspace meanwhile.
@@ -2373,6 +2374,8 @@ impl Editor {
         // A new document leaves the messages about the previous one.
         self.notice = None;
         self.toast = None;
+        // What is being typed on a board is part of it.
+        self.finish_board_text(cx);
         // Leaving a document saves it at once, rather than 1 second later.
         self.save_now();
         self.save_tabs();
