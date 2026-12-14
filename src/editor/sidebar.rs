@@ -573,8 +573,6 @@ impl Editor {
                             )
                     })
                     .child(self.render_feedback_entry(cx))
-                    // The Bin stays at the far end, apart from the others.
-                    .child(div().flex_1())
                     .child(self.render_trash_entry(cx)),
             )
             .child(self.render_workspace_name(cx))
