@@ -144,6 +144,7 @@ mod row_selection;
 mod scroll_anchor;
 mod scroll_axis;
 mod settings;
+mod settings_header;
 mod shortcuts_screen;
 mod side_panel;
 mod sidebar;

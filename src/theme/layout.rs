@@ -156,6 +156,8 @@ pub const SIDEBAR_DRAG_LABEL_WIDTH: f32 = 240.;
 pub const SETTINGS_WIDTH: f32 = 560.;
 pub const SETTINGS_SCREEN_MARGIN: f32 = 40.;
 pub const SETTINGS_PADDING: f32 = 20.;
+/// Atelier's logo at the top of the Settings panel.
+pub const SETTINGS_LOGO_SIZE: f32 = 88.;
 
 /// The list of keyboard shortcuts: its width, its tallest height, the
 /// height of a line and the space above each section.
