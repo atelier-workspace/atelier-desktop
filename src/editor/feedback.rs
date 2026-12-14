@@ -7,9 +7,7 @@
 //! nothing itself: the user reads all of it before publishing. A bug report
 //! also says which Atelier and which system it is about, and nothing else.
 
-use gpui::{
-    Context, CursorStyle, MouseButton, MouseDownEvent, anchored, deferred, div, prelude::*, px,
-};
+use gpui::{Context, CursorStyle, MouseButton, MouseDownEvent, deferred, div, prelude::*, px};
 
 use super::Editor;
 use super::menu::{self, Shortcut};
@@ -17,6 +15,9 @@ use super::sidebar::sidebar_icon;
 use super::tooltip;
 use crate::build_kind::APP_VERSION;
 use crate::theme;
+
+/// The room between the menu and the button it opens above.
+const FEEDBACK_MENU_GAP: f32 = 6.;
 
 /// Where a new issue is written; its title and text go in the address.
 const NEW_ISSUE_ADDRESS: &str = "https://github.com/atelier-workspace/atelier-desktop/issues/new";
@@ -103,6 +104,9 @@ impl Editor {
     pub(super) fn render_feedback_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("feedback-entry")
+            .relative()
+            .w(px(18.))
+            .justify_center()
             .debug_selector(|| "feedback-entry".to_string())
             .flex()
             .items_center()
@@ -132,13 +136,14 @@ impl Editor {
                 editor.toggle_feedback_menu(cx);
             }))
             .when(self.feedback_menu_open, |entry| {
+                // Held by its bottom left corner, above the button: the
+                // menu's height doesn't have to be known.
                 entry.child(
-                    deferred(
-                        anchored()
-                            .snap_to_window_with_margin(px(theme::MENU_WINDOW_MARGIN))
-                            .child(self.render_feedback_menu(cx)),
-                    )
-                    .with_priority(1),
+                    div()
+                        .absolute()
+                        .bottom(px(18. + FEEDBACK_MENU_GAP))
+                        .left_0()
+                        .child(deferred(self.render_feedback_menu(cx)).with_priority(1)),
                 )
             })
     }
@@ -178,7 +183,7 @@ impl Editor {
             cx,
         );
         let panel = menu::panel("feedback-menu", cx)
-            .mt(px(-110.))
+            .debug_selector(|| "feedback-menu".to_string())
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.close_feedback_menu(cx);
             }))
@@ -228,6 +233,23 @@ mod tests {
         assert!(!is_drawn("feedback-idea", cx));
         let opened = cx.opened_url().expect("an address is opened");
         assert!(opened.contains("labels=enhancement"));
+    }
+
+    #[gpui::test]
+    fn the_menu_sits_just_above_its_button_without_empty_space(cx: &mut TestAppContext) {
+        let (_editor, cx) = open_editor(cx, &[(BlockKind::Paragraph, "Page", 0)], Caret::new(0, 0));
+        click("feedback-entry", cx);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("feedback-entry").expect("drawn");
+        let menu = cx.debug_bounds("feedback-menu").expect("drawn");
+        let last_line = cx.debug_bounds("feedback-idea").expect("drawn");
+
+        assert_eq!(menu.left(), button.left());
+        assert_eq!(button.top() - menu.bottom(), px(FEEDBACK_MENU_GAP));
+        assert_eq!(
+            menu.bottom() - last_line.bottom(),
+            px(theme::MENU_PADDING_Y)
+        );
     }
 
     #[gpui::test]
