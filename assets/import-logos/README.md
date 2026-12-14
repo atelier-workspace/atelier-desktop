@@ -8,3 +8,8 @@ where an import comes from; Atelier's licence doesn't cover them.
 Unlike the interface's icons they keep their colours, so they are drawn
 as images. They are sized for a 16-point square: the SVG files declare
 16 × 16 (GPUI renders them at twice that), and the PNG is 32 × 32.
+
+`large/` holds the same logos as 64 × 64 PNG, for the 32-point cards of the
+onboarding on a high-density screen. Three are drawn from the SVG files
+above; the fourth, `html-export.png`, comes from the icon of the app
+itself, since there is no vector file for it.

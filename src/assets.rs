@@ -315,6 +315,22 @@ const ICONS: &[(&str, &[u8])] = &[
 /// (see `assets/import-logos/`).
 const IMPORT_LOGOS: &[(&str, &[u8])] = &[
     (
+        "import-logos/large/html-export.png",
+        include_bytes!("../assets/import-logos/large/html-export.png"),
+    ),
+    (
+        "import-logos/large/markdown-folder.png",
+        include_bytes!("../assets/import-logos/large/markdown-folder.png"),
+    ),
+    (
+        "import-logos/large/workspace-backup.png",
+        include_bytes!("../assets/import-logos/large/workspace-backup.png"),
+    ),
+    (
+        "import-logos/large/object-bundle.png",
+        include_bytes!("../assets/import-logos/large/object-bundle.png"),
+    ),
+    (
         "import-logos/html-export.png",
         include_bytes!("../assets/import-logos/html-export.png"),
     ),

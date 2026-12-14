@@ -5,6 +5,7 @@
 //! - [`Onboarding`]: the window's content, the current screen and the bar
 //!   that moves between screens;
 //! - `appearance`: light or dark, and the tint;
+//! - `import`: the sample pages, or notes brought from another app;
 //! - `phrase`: the recovery phrase, explained, shown and checked;
 //! - `print`: its words sent to the printer (macOS).
 //!
@@ -13,6 +14,7 @@
 //! created and opened in the editor.
 
 mod appearance;
+mod import;
 mod phrase;
 #[cfg(any(target_os = "macos", test))]
 mod print;
@@ -25,6 +27,7 @@ use crate::key_screens::{button, screen_frame, title};
 use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, Appearance, TintChoice};
 use crate::window_frame;
+use import::ImportChoice;
 use phrase::Phrase;
 
 /// What Atelier is, on the first screen.
@@ -83,6 +86,8 @@ enum OnboardingStep {
     Welcome,
     /// Light or dark, and the tint.
     Appearance,
+    /// Start fresh, or bring notes from another app.
+    Import,
     /// What the recovery phrase is for.
     PhraseExplanation,
     /// The 24 words to keep.
@@ -93,9 +98,10 @@ enum OnboardingStep {
 
 impl OnboardingStep {
     /// Every screen, first to last.
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Welcome,
         Self::Appearance,
+        Self::Import,
         Self::PhraseExplanation,
         Self::PhraseWords,
         Self::PhraseCheck,
@@ -106,9 +112,10 @@ impl OnboardingStep {
         match self {
             Self::Welcome => 0,
             Self::Appearance => 1,
-            Self::PhraseExplanation => 2,
-            Self::PhraseWords => 3,
-            Self::PhraseCheck => 4,
+            Self::Import => 2,
+            Self::PhraseExplanation => 3,
+            Self::PhraseWords => 4,
+            Self::PhraseCheck => 5,
         }
     }
 
@@ -116,7 +123,7 @@ impl OnboardingStep {
     fn next_label(self) -> &'static str {
         match self {
             Self::Welcome => "Get started",
-            Self::Appearance => "Continue",
+            Self::Appearance | Self::Import => "Continue",
             Self::PhraseExplanation => "Show my 24 words",
             Self::PhraseWords => "I've saved them",
             Self::PhraseCheck => "Open Atelier",
@@ -140,6 +147,8 @@ pub struct Onboarding {
     step: OnboardingStep,
     /// Kept from one screen to another, so that going back forgets nothing.
     phrase: Phrase,
+    /// The import to run once the workspace is created.
+    import: ImportChoice,
     /// Takes the keyboard, for the words typed back.
     focus_handle: FocusHandle,
     /// Whether the user has used the window: it no longer stays on top.
@@ -160,6 +169,7 @@ impl Onboarding {
         Self {
             step: OnboardingStep::Welcome,
             phrase: Phrase::new(new_workspace, vault),
+            import: ImportChoice::default(),
             focus_handle: cx.focus_handle(),
             preferences_file: None,
             used: false,
@@ -218,6 +228,9 @@ impl Onboarding {
 
     /// The footer's main button: the next screen, or the end.
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step == OnboardingStep::Import && !self.import.is_complete() {
+            return;
+        }
         match self.step.next() {
             Some(step) => self.show(Some(step), window, cx),
             None => self.create_workspace(window, cx),
@@ -253,8 +266,12 @@ impl Onboarding {
                 theme::palette(cx).stroke_strong
             })
         });
-        // The last button waits for the words to be checked.
-        let next_is_ready = self.step != OnboardingStep::PhraseCheck || self.phrase.is_verified();
+        // Import waits for its files, the last button for the checked words.
+        let next_is_ready = match self.step {
+            OnboardingStep::Import => self.import.is_complete(),
+            OnboardingStep::PhraseCheck => self.phrase.is_verified(),
+            _ => true,
+        };
         // Both sides have the same width, to keep the dots in the middle.
         let side = || div().flex().w(px(140.));
 
@@ -287,6 +304,7 @@ impl Render for Onboarding {
         let content = match self.step {
             OnboardingStep::Welcome => self.welcome(cx).into_any_element(),
             OnboardingStep::Appearance => appearance::screen(cx).into_any_element(),
+            OnboardingStep::Import => import::screen(&self.import, cx).into_any_element(),
             OnboardingStep::PhraseExplanation => phrase::explanation_screen(cx).into_any_element(),
             OnboardingStep::PhraseWords => {
                 phrase::words_screen(&self.phrase, cx).into_any_element()
@@ -346,6 +364,7 @@ mod tests {
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::editor::ImportSource;
 
     /// The onboarding of an empty folder (kept alive with it).
     fn new_onboarding(
@@ -404,8 +423,9 @@ mod tests {
     }
 
     /// Every screen after the welcome, by the name of its content.
-    const LATER_SCREENS: [&str; 4] = [
+    const LATER_SCREENS: [&str; 5] = [
         "onboarding-appearance",
+        "onboarding-import",
         "onboarding-explanation",
         "onboarding-words",
         "onboarding-check",
@@ -484,10 +504,52 @@ mod tests {
         assert!(cx.debug_bounds("onboarding-caret-1").is_some());
     }
 
+    /// A test export of the core repository, cloned next to this one.
+    fn exported_zip() -> std::path::PathBuf {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../atelier-core/tests/fixtures/notion");
+        std::fs::read_dir(folder)
+            .expect("the core's fixtures")
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .find(|path| path.extension().is_some_and(|extension| extension == "zip"))
+            .expect("an exported .zip")
+    }
+
+    #[gpui::test]
+    fn another_app_needs_its_export_before_going_on(cx: &mut TestAppContext) {
+        let (root, view, cx) = new_onboarding(cx);
+        click("onboarding-next", cx);
+        click("onboarding-next", cx);
+        click("onboarding-source-notion", cx);
+        // No file yet: the button does nothing.
+        click("onboarding-next", cx);
+        assert!(cx.debug_bounds("onboarding-import").is_some());
+
+        let not_an_export = root.path().join("notes.zip");
+        std::fs::write(&not_an_export, "not a zip").expect("written");
+        view.update(cx, |onboarding, cx| {
+            onboarding.accept_import(ImportSource::HtmlExport, vec![not_an_export], cx);
+        });
+        assert!(view.read_with(cx, |onboarding, _| !onboarding.import.is_complete()));
+
+        view.update(cx, |onboarding, cx| {
+            onboarding.accept_import(ImportSource::HtmlExport, vec![exported_zip()], cx);
+        });
+        let pending = view.read_with(cx, |onboarding, _| onboarding.import.pending());
+        assert_eq!(pending.expect("an import").paths, [exported_zip()]);
+        click("onboarding-next", cx);
+        assert!(cx.debug_bounds("onboarding-explanation").is_some());
+
+        // Starting fresh after all forgets the files.
+        click("onboarding-back", cx);
+        click("onboarding-source-fresh", cx);
+        assert!(view.read_with(cx, |onboarding, _| onboarding.import.pending().is_none()));
+    }
+
     #[gpui::test]
     fn copied_words_leave_the_clipboard_after_a_minute(cx: &mut TestAppContext) {
         let (_root, _, cx) = new_onboarding(cx);
-        for _ in 0..3 {
+        for _ in 0..4 {
             click("onboarding-next", cx);
         }
         let held = |cx: &mut VisualTestContext| {

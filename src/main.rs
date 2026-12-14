@@ -184,8 +184,12 @@ fn main() {
 
 /// Opens the main window, showing `start_page` of `workspace`, with the
 /// card of an update if Atelier was updated since it last ran here.
-fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App) {
-    open_editor_window_after_update(workspace, start_page, updated_from(), cx);
+fn open_editor_window(
+    workspace: Workspace,
+    start_page: DocumentId,
+    cx: &mut App,
+) -> gpui::WindowHandle<Editor> {
+    open_editor_window_after_update(workspace, start_page, updated_from(), cx)
 }
 
 /// Opens the main window; `previous_version`, if any, is the version
@@ -195,7 +199,7 @@ fn open_editor_window_after_update(
     start_page: DocumentId,
     previous_version: Option<String>,
     cx: &mut App,
-) {
+) -> gpui::WindowHandle<Editor> {
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let window = cx
         .open_window(
@@ -268,6 +272,7 @@ fn open_editor_window_after_update(
             .update(cx, |editor, _, cx| editor.open_reminder(&response.tag, cx))
             .ok();
     });
+    window
 }
 
 /// The version that ran on this device before this one, if Atelier was

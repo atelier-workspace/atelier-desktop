@@ -115,6 +115,7 @@ mod icon_picker;
 mod image_blocks;
 mod import_dialog;
 mod import_screen;
+pub(crate) use import_screen::{ImportSource, PendingImport};
 mod inline_database;
 mod inline_objects;
 mod link_editor;

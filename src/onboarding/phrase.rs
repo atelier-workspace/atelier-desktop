@@ -211,7 +211,13 @@ impl Onboarding {
             Ok(workspace) => {
                 match ready_to_show(workspace) {
                     Ok((workspace, start_page)) => {
-                        crate::open_editor_window(workspace, start_page, cx);
+                        let editor = crate::open_editor_window(workspace, start_page, cx);
+                        if let Some(chosen) = self.import.pending()
+                            && let Err(error) = editor
+                                .update(cx, |editor, _, cx| editor.import_on_opening(chosen, cx))
+                        {
+                            log::warn!("the chosen import couldn't start: {error}");
+                        }
                     }
                     Err(failure) => crate::open_failure_window(failure, cx),
                 }

@@ -39,13 +39,33 @@ impl ImportSource {
         }
     }
 
+    /// The id of its card on the onboarding's import screen.
+    pub(crate) fn onboarding_card_id(self) -> &'static str {
+        match self {
+            Self::HtmlExport => "onboarding-source-notion",
+            Self::MarkdownFolder => "onboarding-source-obsidian",
+            Self::WorkspaceBackup => "onboarding-source-appflowy",
+            Self::ObjectBundle => "onboarding-source-anytype",
+        }
+    }
+
     /// The path of the app's logo, shown with its name.
-    pub(super) fn logo(self) -> &'static str {
+    pub(crate) fn logo(self) -> &'static str {
         match self {
             Self::HtmlExport => "import-logos/html-export.png",
             Self::MarkdownFolder => "import-logos/markdown-folder.svg",
             Self::WorkspaceBackup => "import-logos/workspace-backup.svg",
             Self::ObjectBundle => "import-logos/object-bundle.svg",
+        }
+    }
+
+    /// The path of the logo at twice the size, for the onboarding's cards.
+    pub(crate) fn large_logo(self) -> &'static str {
+        match self {
+            Self::HtmlExport => "import-logos/large/html-export.png",
+            Self::MarkdownFolder => "import-logos/large/markdown-folder.png",
+            Self::WorkspaceBackup => "import-logos/large/workspace-backup.png",
+            Self::ObjectBundle => "import-logos/large/object-bundle.png",
         }
     }
 
@@ -55,7 +75,7 @@ impl ImportSource {
     }
 
     /// The name on its tab.
-    fn app_name(self) -> &'static str {
+    pub(crate) fn app_name(self) -> &'static str {
         match self {
             Self::HtmlExport => "Notion",
             Self::MarkdownFolder => "Obsidian",
@@ -65,7 +85,7 @@ impl ImportSource {
     }
 
     /// How to get what the tab takes.
-    fn instructions(self) -> &'static str {
+    pub(crate) fn instructions(self) -> &'static str {
         match self {
             Self::HtmlExport => {
                 "In Notion, export your workspace or a page as HTML, with sub-pages and files."
@@ -324,6 +344,8 @@ mod tests {
         for source in ImportSource::ALL {
             let logo = crate::assets::Assets.load(source.logo()).unwrap();
             assert!(logo.is_some(), "{} is not shipped", source.logo());
+            let large = crate::assets::Assets.load(source.large_logo()).unwrap();
+            assert!(large.is_some(), "{} is not shipped", source.large_logo());
         }
     }
 
