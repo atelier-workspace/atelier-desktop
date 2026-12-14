@@ -11,14 +11,15 @@
 //!   field is left (Escape, a press elsewhere).
 //! - Enter ends the typing, and Shift+Enter goes to the next line. In a
 //!   table, Enter goes to the cell below, and Tab to the next one.
-//! - A free text grows downwards with what is typed, and goes away when it
-//!   is left empty.
+//! - The box of a free text follows its text ([`free_text_size`]): as wide
+//!   as its longest line, and as tall as its lines. Made narrower by its
+//!   sides, it wraps and keeps its width. It goes away when left empty.
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use atelier_core::{
-    BlockFont, BlockKind, CanvasRect, CanvasSize, DocumentId, DocumentKind, ElementId, ElementKind,
-    OptionColor, TABLE_CELL_SIZE, WhiteboardElement,
+    BlockFont, BlockKind, BoardText, CanvasRect, CanvasSize, DocumentId, DocumentKind, ElementId,
+    ElementKind, OptionColor, TABLE_CELL_SIZE, TEXT_SIZE, WhiteboardElement,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, FontWeight, Hsla, Pixels, Point, SharedString, TextAlign,
@@ -41,6 +42,38 @@ pub(super) struct BoardTextStyle {
     pub(super) is_centred: bool,
     /// The font chosen for the text.
     pub(super) font: BlockFont,
+    /// The box of a free text, which its text may not need to wrap in.
+    pub(super) free_box: Option<FreeTextBox>,
+}
+
+/// The box of a free text, in canvas units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FreeTextBox {
+    pub(super) font_size: f32,
+    pub(super) width: f32,
+}
+
+impl FreeTextBox {
+    /// Whether `text` is too wide for the box. Worked out without the zoom:
+    /// small letters are wider than their size says, and a text as wide as
+    /// its box would wrap when zooming out.
+    fn wraps(self, text: &str, text_font: BlockFont, text_system: &WindowTextSystem) -> bool {
+        let font = font(theme::block_font_family(BlockKind::Paragraph, text_font));
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = SharedString::from(text.to_string());
+        text_system
+            .shape_text(text, px(self.font_size), &[run], None, None)
+            .unwrap_or_default()
+            .iter()
+            .any(|line| f32::from(line.unwrapped_layout.width) > self.width + 1.)
+    }
 }
 
 /// One row of a laid out text: a line, or a piece of a line too long for
@@ -90,12 +123,15 @@ impl LaidOutText {
             strikethrough: None,
         };
         let width = bounds.size.width.max(px(1.));
+        let wraps = style
+            .free_box
+            .is_none_or(|free_box| free_box.wraps(text, style.font, text_system));
         let shaped = text_system
             .shape_text(
                 SharedString::from(text.to_string()),
                 px(style.font_size),
                 &[run],
-                Some(width),
+                wraps.then_some(width),
                 None,
             )
             .unwrap_or_default();
@@ -151,6 +187,14 @@ impl LaidOutText {
             line_height,
             is_centred: style.is_centred,
         }
+    }
+
+    /// How wide its longest line is, without wrapping, in pixels.
+    fn longest_line(&self) -> Pixels {
+        self.lines
+            .iter()
+            .map(|(_, line)| line.unwrapped_layout.width)
+            .fold(px(0.), Pixels::max)
     }
 
     /// How tall the text is, in pixels.
@@ -340,6 +384,8 @@ pub(super) struct BoardTextEditing {
     /// Whether the element was just placed: its text belongs to the same
     /// undo step, and a free text left empty never was.
     is_new: bool,
+    /// Where a free text wraps.
+    wrap_width: f32,
     layout: LayoutSlot,
 }
 
@@ -381,39 +427,64 @@ impl BoardTextEditing {
     }
 }
 
-/// How tall a free text is once wrapped at `width`, in canvas units.
-pub(super) fn text_height(
-    text: &str,
-    font: BlockFont,
-    font_size: f32,
-    width: f32,
-    cx: &App,
-) -> f32 {
+/// How tall a text is once wrapped at `width`, in canvas units.
+fn text_height(text: &str, font: BlockFont, font_size: f32, width: f32, cx: &App) -> f32 {
     let style = BoardTextStyle {
         font_size,
         color: gpui::black(),
         weight: FontWeight::NORMAL,
         is_centred: false,
         font,
+        free_box: None,
     };
     let bounds = Bounds::new(Point::default(), size(px(width), px(0.)));
     let text_system = WindowTextSystem::new(cx.text_system().clone());
     f32::from(LaidOutText::new(text, bounds, &style, &text_system).height())
 }
 
-/// How tall the free text `element` is at its width; `None` for any other
-/// element.
-pub(super) fn free_text_height(element: &WhiteboardElement, cx: &App) -> Option<f32> {
-    let ElementKind::Text(text) = &element.kind else {
-        return None;
+/// The size of the box of a free text: as wide as its longest line, up to
+/// `wrap_width` where it wraps, and as tall as its lines.
+pub(super) fn free_text_size(
+    text: &str,
+    font: BlockFont,
+    font_size: f32,
+    wrap_width: f32,
+    cx: &App,
+) -> CanvasSize {
+    let style = BoardTextStyle {
+        font_size,
+        color: gpui::black(),
+        weight: FontWeight::NORMAL,
+        is_centred: false,
+        font,
+        free_box: None,
     };
-    Some(text_height(
-        &text.text,
-        text.font,
-        text.size.in_canvas_units(),
-        element.frame.size.width,
-        cx,
-    ))
+    let bounds = Bounds::new(Point::default(), size(px(wrap_width), px(0.)));
+    let text_system = WindowTextSystem::new(cx.text_system().clone());
+    let laid_out = LaidOutText::new(text, bounds, &style, &text_system);
+    let width = f32::from(laid_out.longest_line()).ceil();
+    CanvasSize::new(
+        // Room for the cursor before the first letter.
+        width.max(font_size / 2.).min(wrap_width),
+        f32::from(laid_out.height()),
+    )
+}
+
+/// Where the free text `text` of a box `box_width` wide wraps: at its sides
+/// when it is already wrapped there, since it was made narrower; far away
+/// when its box follows it.
+pub(super) fn wrap_width_of(text: &BoardText, box_width: f32, cx: &App) -> f32 {
+    let font_size = text.size.in_canvas_units();
+    let text_system = WindowTextSystem::new(cx.text_system().clone());
+    let free_box = FreeTextBox {
+        font_size,
+        width: box_width,
+    };
+    if free_box.wraps(&text.text, text.font, &text_system) {
+        box_width
+    } else {
+        theme::BOARD_TEXT_WRAP_WIDTH
+    }
 }
 
 /// The colour of a text written in `color` on the board's background.
@@ -430,6 +501,45 @@ fn written_text(element: &WhiteboardElement, place: BoardTextPlace) -> Option<St
             _ => None,
         },
         BoardTextPlace::DocumentTitle(_) => None,
+    }
+}
+
+/// The size `element` takes to show `typed` whole: a free text has exactly
+/// its text's, a table grows when a cell needs it. `None` leaves it as it
+/// is.
+fn fitting_size(
+    element: &WhiteboardElement,
+    editing: &BoardTextEditing,
+    typed: &str,
+    cx: &App,
+) -> Option<CanvasSize> {
+    let current = element.frame.size;
+    match (&element.kind, editing.place) {
+        (ElementKind::Text(text), _) => {
+            let font_size = text.size.in_canvas_units();
+            let size = free_text_size(typed, text.font, font_size, editing.wrap_width, cx);
+            // Empty, it has room for what it says ("Type something").
+            let width = if typed.is_empty() {
+                current.width
+            } else {
+                size.width
+            };
+            Some(CanvasSize::new(width, size.height))
+        }
+        (ElementKind::Table(table), BoardTextPlace::Cell { .. }) => {
+            let cell_width = current.width / table.column_count().max(1) as f32;
+            let needed = text_height(
+                typed,
+                BlockFont::Sans,
+                theme::BOARD_CELL_TEXT_SIZE,
+                cell_width - 2. * theme::BOARD_CELL_PADDING,
+                cx,
+            ) + 2. * theme::BOARD_CELL_PADDING;
+            let row_height = current.height / table.row_count().max(1) as f32;
+            (needed > row_height)
+                .then(|| CanvasSize::new(current.width, needed * table.row_count() as f32))
+        }
+        _ => None,
     }
 }
 
@@ -459,17 +569,22 @@ impl Editor {
         let Some(view) = &self.pane.whiteboard else {
             return;
         };
-        let Some(written) = self
+        let edited = self
             .workspace
             .whiteboard(view.id)
-            .and_then(|board| board.element(element))
-            .and_then(|element| match place {
-                BoardTextPlace::DocumentTitle(document) => {
-                    self.workspace.info(document).map(|info| info.title.clone())
-                }
-                _ => written_text(element, place),
-            })
-        else {
+            .and_then(|board| board.element(element));
+        let wrap_width = match edited.map(|element| (&element.kind, element.frame.size)) {
+            // Its size was drawn: it doesn't go past it.
+            Some((ElementKind::Text(_), size)) if is_new && size != TEXT_SIZE => size.width,
+            Some((ElementKind::Text(text), size)) if !is_new => wrap_width_of(text, size.width, cx),
+            _ => theme::BOARD_TEXT_WRAP_WIDTH,
+        };
+        let Some(written) = edited.and_then(|element| match place {
+            BoardTextPlace::DocumentTitle(document) => {
+                self.workspace.info(document).map(|info| info.title.clone())
+            }
+            _ => written_text(element, place),
+        }) else {
             return;
         };
         let field = if selects_all {
@@ -489,6 +604,7 @@ impl Editor {
                 place,
                 field,
                 is_new,
+                wrap_width,
                 layout: LayoutSlot::default(),
             });
         }
@@ -539,7 +655,7 @@ impl Editor {
         if !editing.is_new {
             self.start_whiteboard_undo_step(board);
         }
-        let new_height = self.fitting_height(&element, editing.place, &typed, cx);
+        let new_size = fitting_size(&element, &editing, &typed, cx);
         self.workspace.edit_whiteboard(board, |board| {
             match editing.place {
                 BoardTextPlace::Cell { row, column } => {
@@ -547,18 +663,15 @@ impl Editor {
                 }
                 _ => board.change_element(editing.element, |element| element.set_text(&typed)),
             };
-            if let Some(height) = new_height {
-                let frame = CanvasRect::new(
-                    element.frame.origin,
-                    CanvasSize::new(element.frame.size.width, height),
-                );
+            if let Some(size) = new_size {
+                let frame = CanvasRect::new(element.frame.origin, size);
                 board.set_frame(editing.element, frame);
             }
         });
         true
     }
 
-    /// Before a frame: the element whose text is typed is drawn as tall as
+    /// Before a frame: the element whose text is typed is drawn as big as
     /// what is typed needs. The board itself changes when the typing ends.
     pub(super) fn fit_typed_board_text(&mut self, cx: &mut Context<Self>) {
         let Some(view) = &self.pane.whiteboard else {
@@ -574,59 +687,19 @@ impl Editor {
             return;
         };
         let typed = editing.field.text();
-        let height = self
-            .fitting_height(element, editing.place, typed, cx)
-            .unwrap_or(element.frame.size.height);
+        let size = fitting_size(element, editing, typed, cx).unwrap_or(element.frame.size);
         let drawn = view.preview().unwrap_or(board);
         let is_drawn_so = drawn
             .element(element.id)
-            .is_some_and(|drawn| drawn.frame.size.height == height);
+            .is_some_and(|drawn| drawn.frame.size == size);
         if is_drawn_so {
             return;
         }
         let mut fitted = board.clone();
-        let frame = CanvasRect::new(
-            element.frame.origin,
-            CanvasSize::new(element.frame.size.width, height),
-        );
+        let frame = CanvasRect::new(element.frame.origin, size);
         fitted.set_frame(element.id, frame);
         if let Some(view) = &mut self.pane.whiteboard {
             view.set_preview(Some(Rc::new(fitted)));
-        }
-    }
-
-    /// The height `element` takes to show `typed` whole: a free text has
-    /// exactly its text's, a table grows when a cell needs it. `None`
-    /// leaves it as it is.
-    fn fitting_height(
-        &self,
-        element: &WhiteboardElement,
-        place: BoardTextPlace,
-        typed: &str,
-        cx: &App,
-    ) -> Option<f32> {
-        let frame = element.frame;
-        match (&element.kind, place) {
-            (ElementKind::Text(text), _) => Some(text_height(
-                typed,
-                text.font,
-                text.size.in_canvas_units(),
-                frame.size.width,
-                cx,
-            )),
-            (ElementKind::Table(table), BoardTextPlace::Cell { .. }) => {
-                let cell_width = frame.size.width / table.column_count().max(1) as f32;
-                let needed = text_height(
-                    typed,
-                    BlockFont::Sans,
-                    theme::BOARD_CELL_TEXT_SIZE,
-                    cell_width - 2. * theme::BOARD_CELL_PADDING,
-                    cx,
-                ) + 2. * theme::BOARD_CELL_PADDING;
-                let row_height = frame.size.height / table.row_count().max(1) as f32;
-                (needed > row_height).then(|| needed * table.row_count() as f32)
-            }
-            _ => None,
         }
     }
 
@@ -658,8 +731,8 @@ impl Editor {
         }
     }
 
-    /// Enter in a text of the board: the end of the typing. In a table, the cell below. Returns `false` when no
-    /// text is typed.
+    /// Enter in a text of the board: the end of the typing. In a table,
+    /// the cell below. Returns `false` when no text is typed.
     pub(super) fn board_text_enter(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((board, element, place)) = self.pane.whiteboard.as_ref().and_then(|view| {
             let editing = view.text_editing.as_ref()?;

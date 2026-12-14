@@ -2,9 +2,10 @@
 //! title, its star and the options, in one opaque bar that floats over the canvas like
 //! the toolbar does. Whatever passes under it, it stays readable.
 //!
-//! - Without a pinned sidebar, it also has the arrows back and forward and
-//!   the window buttons, which are otherwise in the sidebar. The tab bar,
-//!   when it is out, holds the window buttons instead.
+//! - Without a pinned sidebar, it also has the arrows back and forward,
+//!   which are otherwise in the sidebar. The macOS window buttons stay the
+//!   sidebar's; those Atelier draws itself on Linux are here, or in the tab
+//!   bar when it is out.
 //! - It moves the window, like the top bar of a page; so does the margin
 //!   above it. The rest of the top belongs to the board.
 
@@ -17,12 +18,6 @@ use crate::theme;
 use crate::window_frame;
 
 impl Editor {
-    /// Whether the capsule keeps the macOS window buttons while the sidebar
-    /// is out of the window.
-    pub(super) fn capsule_holds_window_buttons(&self, window: &Window) -> bool {
-        cfg!(target_os = "macos") && !self.tab_bar_is_wanted() && !window.is_fullscreen()
-    }
-
     /// The capsule, and the margins around it. Nothing without a board.
     pub(super) fn render_board_top_bar(
         &self,
@@ -53,12 +48,8 @@ impl Editor {
             .debug_selector(|| "whiteboard-capsule".to_string())
             .min_w_0()
             .when(has_navigation, |bar| {
-                let room = self
-                    .capsule_holds_window_buttons(window)
-                    .then(|| div().flex_none().w(px(theme::WINDOW_BUTTONS_WIDTH)));
-                let holds_buttons = room.is_some() || left_buttons.is_some();
-                bar.children(room)
-                    .children(left_buttons)
+                let holds_buttons = left_buttons.is_some();
+                bar.children(left_buttons)
                     .when(holds_buttons, |bar| bar.child(separator()))
                     .child(self.render_history_button(
                         "go-back",

@@ -126,7 +126,7 @@ impl BoardTool {
     }
 
     /// The size of what it places with a click.
-    fn usual_size(self) -> CanvasSize {
+    pub(super) fn usual_size(self) -> CanvasSize {
         match self {
             Self::Shape(ShapeForm::Pill) => {
                 CanvasSize::new(SHAPE_SIZE.width, theme::BOARD_PILL_HEIGHT)
@@ -176,7 +176,13 @@ impl BoardTool {
             return drawn;
         }
         let size = self.usual_size();
-        let corner = start.moved_by(CanvasOffset::new(-size.width / 2., -size.height / 2.));
+        // A text starts where the click is: its box follows what is typed.
+        let left = if self == Self::Text {
+            0.
+        } else {
+            size.width / 2.
+        };
+        let corner = start.moved_by(CanvasOffset::new(-left, -size.height / 2.));
         CanvasRect::new(corner.on_grid(), size)
     }
 
@@ -207,8 +213,9 @@ impl BoardTool {
         Some(WhiteboardElement::new(kind, frame))
     }
 
-    /// Its icon and its name, for the ghost following the pointer.
-    fn look(self) -> (&'static str, &'static str) {
+    /// Its icon and its name, for the ghost following the pointer and the
+    /// menu at the end of an arrow.
+    pub(super) fn look(self) -> (&'static str, &'static str) {
         match self {
             Self::Select => ("icons/mouse-pointer-2.svg", "Select"),
             Self::Write(StrokeTool::Pen) => ("icons/pen.svg", "Pen"),

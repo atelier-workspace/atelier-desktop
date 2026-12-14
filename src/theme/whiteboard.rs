@@ -61,6 +61,8 @@ pub const BOARD_SECTION_RADIUS: f32 = 10.;
 pub const BOARD_PILL_HEIGHT: f32 = 54.;
 /// Text inside a shape, a table's cell, a section's title and an arrow's
 /// label.
+/// How wide a free text gets before it wraps by itself, in canvas units.
+pub const BOARD_TEXT_WRAP_WIDTH: f32 = 720.;
 pub const BOARD_SHAPE_TEXT_SIZE: f32 = 16.;
 pub const BOARD_CELL_TEXT_SIZE: f32 = 14.;
 pub const BOARD_SECTION_TITLE_SIZE: f32 = 18.;

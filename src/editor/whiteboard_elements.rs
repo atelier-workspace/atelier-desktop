@@ -30,7 +30,7 @@ use super::whiteboard_gestures::BoardGesture;
 use super::whiteboard_strokes::render_stroke_in_hand;
 use super::whiteboard_strokes::{BoardPart, render_strokes};
 use super::whiteboard_text::{
-    BoardTextPlace, BoardTextStyle, TypedTextLook, board_text, text_color,
+    BoardTextPlace, BoardTextStyle, FreeTextBox, TypedTextLook, board_text, text_color,
 };
 use super::whiteboard_view::{Camera, WhiteboardView};
 use crate::theme;
@@ -262,6 +262,10 @@ impl Editor {
                     weight: FontWeight::NORMAL,
                     is_centred: false,
                     font: text.font,
+                    free_box: Some(FreeTextBox {
+                        font_size: text.size.in_canvas_units(),
+                        width: element.frame.size.width,
+                    }),
                 };
                 let typed = view.typed_text(id, BoardTextPlace::Element);
                 let is_empty = typed.as_ref().is_some_and(|(typed, _)| typed.is_empty());
@@ -379,6 +383,7 @@ impl Editor {
             weight: FontWeight::NORMAL,
             is_centred: true,
             font: shape.font,
+            free_box: None,
         };
         div()
             .size_full()
@@ -418,6 +423,7 @@ impl Editor {
             weight: FontWeight::SEMIBOLD,
             is_centred: false,
             font: BlockFont::Sans,
+            free_box: None,
         };
         div()
             .size_full()
@@ -477,6 +483,7 @@ impl Editor {
                         },
                         is_centred: false,
                         font: BlockFont::Sans,
+                        free_box: None,
                     };
                     div()
                         .relative()
@@ -571,6 +578,7 @@ impl Editor {
                     weight: FontWeight::NORMAL,
                     is_centred: true,
                     font: BlockFont::Sans,
+                    free_box: None,
                 };
                 place
                     .child(

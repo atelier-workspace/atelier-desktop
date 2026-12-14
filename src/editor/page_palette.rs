@@ -20,14 +20,18 @@
 //!   of the chosen view, or a new table, alone
 //!   (`Workspace::change_view_block_source`).
 //!
+//! - **At the end of an arrow** (drawn from an element of a whiteboard and
+//!   released over nothing): choosing a kind of element, or a document,
+//!   places it there, held by the arrow (see `whiteboard_spawn`).
+//!
 //! It takes the keyboard like the other fields: typing filters, Up and Down
 //! move the highlight, Enter chooses, Escape or a click outside closes. The
 //! other purposes look at titles only, through
 //! `Workspace::documents_matching`.
 
 use atelier_core::{
-    BlockId, BlockKind, Caret, DocumentId, DocumentKind, EditKind, PagePlace, SceneId, ViewId,
-    ViewSource, ViewStart,
+    BlockId, BlockKind, Caret, DocumentId, DocumentKind, EditKind, ElementId, PagePlace, SceneId,
+    ViewId, ViewSource, ViewStart,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString, Window, div,
@@ -38,12 +42,13 @@ use super::icon_picker::DisplayedIcon;
 use super::menu;
 use super::omnisearch::{self, Omnisearch};
 use super::text_field::TextField;
+use super::whiteboard_tools::BoardTool;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::commands::{self, COMMANDS};
 use crate::theme;
 
 /// Most pages listed at once: typing narrows the list.
-const PALETTE_LENGTH: usize = 12;
+pub(super) const PALETTE_LENGTH: usize = 12;
 
 /// The name of the top level in "Move to", as in the sidebar.
 const TOP_LEVEL_NAME: &str = "Documents";
@@ -61,6 +66,8 @@ pub(super) enum PalettePurpose {
     /// Places a card showing the chosen document on the shown whiteboard,
     /// where the "Link" tool was clicked.
     PlaceBoardLink,
+    /// Places the chosen element at the free end of this arrow.
+    SpawnAtArrow(ElementId),
     /// Writes a link to the chosen scene of a whiteboard at `caret` in the
     /// open page (`/scene`).
     Scene {
@@ -106,6 +113,8 @@ pub(super) enum PalettePurpose {
 pub(super) enum PaletteChoice {
     /// A page or a database.
     Page(DocumentId),
+    /// A new element of a whiteboard, at the end of an arrow.
+    Element(BoardTool),
     /// A scene of this whiteboard.
     Scene(DocumentId, SceneId),
     /// The top level of the sidebar ("Documents"), for "Move to" only.
@@ -291,6 +300,7 @@ impl Editor {
                     .map(PaletteChoice::Page)
                     .collect()
             }
+            PalettePurpose::SpawnAtArrow(_) => self.spawn_choices(query),
             PalettePurpose::Scene { .. } => self
                 .workspace
                 .documents_matching("")
@@ -483,6 +493,9 @@ impl Editor {
             (PalettePurpose::PlaceBoardLink, PaletteChoice::Page(document)) => {
                 self.place_board_link(document, cx);
             }
+            (PalettePurpose::SpawnAtArrow(arrow), choice) => {
+                self.spawn_at_arrow(arrow, choice, cx);
+            }
             (PalettePurpose::Scene { caret }, PaletteChoice::Scene(board, scene)) => {
                 self.start_undo_step(EditKind::Other);
                 let after = self.edit_page(|page| page.insert_scene(caret, board, scene));
@@ -642,6 +655,11 @@ impl Editor {
                 "Search a scene or its whiteboard",
                 theme::MOVE_PALETTE_WIDTH,
             ),
+            PalettePurpose::SpawnAtArrow(_) => (
+                Some("Add at the end of the arrow".to_string()),
+                "Search an element or a document",
+                theme::MOVE_PALETTE_WIDTH,
+            ),
             PalettePurpose::PlaceBoardLink => (
                 Some("Link to a document".to_string()),
                 "Search a page, a database or a whiteboard",
@@ -679,7 +697,9 @@ impl Editor {
                     PalettePurpose::Search if palette.omnisearch.lists_commands => {
                         "No commands found"
                     }
-                    PalettePurpose::Search | PalettePurpose::PlaceBoardLink => "No results",
+                    PalettePurpose::Search
+                    | PalettePurpose::PlaceBoardLink
+                    | PalettePurpose::SpawnAtArrow(_) => "No results",
                     PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards => {
                         "No pages found"
                     }
@@ -769,6 +789,10 @@ impl Editor {
                     name.unwrap_or_default(),
                     self.mention_title(board),
                 )
+            }
+            PaletteChoice::Element(tool) => {
+                let (icon, name) = tool.look();
+                (DisplayedIcon::Symbol(icon), name.to_string(), String::new())
             }
             PaletteChoice::TopLevel => (
                 DisplayedIcon::Symbol("icons/folder-input.svg"),

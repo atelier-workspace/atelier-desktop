@@ -177,6 +177,7 @@ mod whiteboard_marks;
 mod whiteboard_menu;
 mod whiteboard_options;
 mod whiteboard_scenes;
+mod whiteboard_spawn;
 mod whiteboard_strokes;
 mod whiteboard_style_bar;
 mod whiteboard_text;
@@ -4761,10 +4762,6 @@ impl Render for Editor {
             || self.is_moving_a_page_with_the_palette()
             || self.sidebar_drag_is_over_sidebar();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
-        self.sidebar_motion.follow_board(
-            showing_whiteboard,
-            self.capsule_holds_window_buttons(window),
-        );
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
         let sidebar_is_fading = self.sidebar_hover_trail.advance(frame_time);

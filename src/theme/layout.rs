@@ -105,9 +105,6 @@ pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (20., 19.);
 /// The macOS window buttons, inside the floating sidebar: in its padding
 /// corner, centred in the controls row.
 pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
-/// The macOS window buttons, inside the capsule over a whiteboard, centred
-/// in its height.
-pub const WINDOW_BUTTONS_CAPSULE: (f32, f32) = (28., 27.);
 /// How wide the three macOS window buttons are, together.
 pub const WINDOW_BUTTONS_WIDTH: f32 = 60.;
 /// How near a pinned sidebar something of a whiteboard makes its ground

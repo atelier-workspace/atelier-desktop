@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::Editor;
+use super::page_palette::PaletteChoice;
 use super::test_support::{click, is_drawn, open_editor_on};
 use super::whiteboard_clipboard::tests::small_image;
 use super::whiteboard_tools::BoardTool;
@@ -806,7 +807,7 @@ fn the_box_of_a_text_follows_what_is_typed(cx: &mut TestAppContext) {
     cx.simulate_input("one");
     let one_line = drawn_frame_of(&editor, text, cx);
     assert!(one_line.size.height < 60., "{one_line:?}");
-    assert_eq!(one_line.size.width, 180.);
+    assert!(one_line.size.width < 60., "{one_line:?}");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("two");
     cx.simulate_keystrokes("shift-enter");
@@ -1471,4 +1472,111 @@ fn the_sidebar_has_a_ground_only_over_something_of_the_board(cx: &mut TestAppCon
     shown(-100., cx);
     cx.simulate_click(point(px(150.), px(700.)), Modifiers::none());
     assert!(selection(&editor, cx).is_empty());
+}
+
+#[gpui::test]
+fn a_text_is_as_wide_as_its_lines_until_it_is_made_narrower(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    let text = last_element(&editor, cx).id;
+    cx.simulate_input("two words");
+    let short = drawn_frame_of(&editor, text, cx);
+    cx.simulate_input(" and many more");
+    let long = drawn_frame_of(&editor, text, cx);
+    assert!(
+        long.size.width > 1.5 * short.size.width,
+        "{short:?} {long:?}"
+    );
+    assert_eq!(long.size.height, short.size.height, "on one line");
+    assert_eq!(long.origin, short.origin);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(last_element(&editor, cx).frame, long, "and is saved");
+
+    // Its right side dragged to the left: it wraps, and keeps that width.
+    let side = last_element(&editor, cx).anchor(atelier_core::ElementSide::Right);
+    let to = CanvasPoint::new(long.origin.x + 108., side.y);
+    drag_canvas(&editor, side, to, Modifiers::none(), cx);
+    let narrow = last_element(&editor, cx).frame;
+    assert!(narrow.size.width < 120., "{narrow:?}");
+    assert!(narrow.size.height > long.size.height);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input(" still");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        last_element(&editor, cx).frame.size.width,
+        narrow.size.width
+    );
+}
+
+/// Draws an arrow from a dot of the first card to `end`.
+fn arrow_from_first_card(
+    editor: &Entity<Editor>,
+    end: CanvasPoint,
+    cx: &mut VisualTestContext,
+) -> ElementId {
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let centre = center_of_card(0, cx);
+    cx.simulate_mouse_move(centre, None, Modifiers::none());
+    cx.run_until_parked();
+    let dot = cx
+        .debug_bounds("whiteboard-hover-arrow-2")
+        .unwrap()
+        .center();
+    cx.simulate_mouse_down(dot, MouseButton::Left, Modifiers::none());
+    let end = on_screen(editor, end, cx);
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let arrow = last_element(editor, cx);
+    assert!(arrow.connector().is_some());
+    arrow.id
+}
+
+#[gpui::test]
+fn an_arrow_released_over_nothing_asks_what_goes_there(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let arrow = arrow_from_first_card(&editor, FREE, cx);
+    assert!(is_drawn("page-palette", cx));
+    cx.simulate_input("diam");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!is_drawn("page-palette", cx));
+    let shape = last_element(&editor, cx);
+    assert!(matches!(&shape.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::Diamond));
+    let end_of_arrow = |cx: &mut VisualTestContext| {
+        let board = saved(&editor, cx);
+        board.element(arrow).unwrap().connector().unwrap().end
+    };
+    assert_eq!(end_of_arrow(cx).element(), Some(shape.id));
+    // Both the shape and the arrow's hold on it are one step.
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(end_of_arrow(cx).element(), None);
+    assert!(saved(&editor, cx).element(shape.id).is_none());
+}
+
+#[gpui::test]
+fn the_end_of_an_arrow_can_take_a_document_or_stay_free(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let arrow = arrow_from_first_card(&editor, FREE, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!is_drawn("page-palette", cx));
+    assert_eq!(last_element(&editor, cx).id, arrow, "the arrow stays");
+
+    let notes = editor.read_with(cx, |editor, _| editor.workspace.root_documents()[0]);
+    cx.simulate_keystrokes("secondary-z");
+    let arrow = arrow_from_first_card(&editor, FREE, cx);
+    cx.simulate_input("notes");
+    editor.read_with(cx, |editor, _| {
+        let found = editor.page_palette_choices();
+        assert!(found.contains(&PaletteChoice::Page(notes)), "{found:?}");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let link = last_element(&editor, cx);
+    assert!(matches!(&link.kind, ElementKind::Link(card) if card.document == notes));
+    let board = saved(&editor, cx);
+    let end = board.element(arrow).unwrap().connector().unwrap().end;
+    assert_eq!(end.element(), Some(link.id));
 }

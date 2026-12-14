@@ -36,7 +36,7 @@ use super::sidebar_drag::SidebarPlace;
 use super::whiteboard_documents::ContentPart;
 use super::whiteboard_elements::arrow_dot_place;
 use super::whiteboard_strokes::DrawnLine;
-use super::whiteboard_text::{BoardTextPlace, text_height};
+use super::whiteboard_text::{BoardTextPlace, free_text_size};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
 use crate::haptics;
@@ -742,17 +742,18 @@ impl Editor {
                 let is_image = resized
                     .is_some_and(|element| matches!(element.kind, ElementKind::Image { .. }));
                 *frame = handle.drag(*start, pointer, is_image || event.modifiers.shift);
-                // A free text only gets wider or narrower: its height is the
-                // one of its lines, from the top it had.
+                // A free text only wraps: its box is never wider than its
+                // lines, nor taller, from the top it had.
                 if let Some(ElementKind::Text(text)) = resized.map(|element| &element.kind) {
                     frame.origin.y = start.origin.y;
-                    frame.size.height = text_height(
-                        &text.text,
-                        text.font,
-                        text.size.in_canvas_units(),
-                        frame.size.width,
-                        cx,
-                    );
+                    let font_size = text.size.in_canvas_units();
+                    let width = frame.size.width;
+                    let size = free_text_size(&text.text, text.font, font_size, width, cx);
+                    // Dragged by its left side, it keeps its right one.
+                    if frame.origin.x != start.origin.x {
+                        frame.origin.x = frame.right() - size.width;
+                    }
+                    frame.size = size;
                 }
             }
             Some(BoardGesture::DrawFrame {
@@ -1022,7 +1023,7 @@ impl Editor {
                 let frame = tool.drawn_frame(start, end, keeps_proportions);
                 self.place_board_tool(tool, frame, cx);
             }
-            BoardGesture::Connect(arrow) => self.finish_arrow(board, arrow),
+            BoardGesture::Connect(arrow) => self.finish_arrow(board, arrow, cx),
             BoardGesture::Write(line) => {
                 self.start_whiteboard_undo_step(board);
                 self.workspace
@@ -1088,8 +1089,9 @@ impl Editor {
     }
 
     /// Puts the drawn arrow, or the moved end, on the board. A click with an
-    /// arrow in hand places one of a usual length.
-    fn finish_arrow(&mut self, board: DocumentId, mut arrow: ArrowInHand) {
+    /// arrow in hand places one of a usual length. One drawn from an element
+    /// to nothing asks what goes there (see `whiteboard_spawn`).
+    fn finish_arrow(&mut self, board: DocumentId, mut arrow: ArrowInHand, cx: &mut Context<Self>) {
         if !arrow.is_dragged {
             if arrow.existing.is_some() {
                 return;
@@ -1121,6 +1123,13 @@ impl Editor {
         if let Some(view) = &mut self.pane.whiteboard {
             view.tool = BoardTool::Select;
             view.selected = placed.into_iter().collect();
+        }
+        let leads_to_nothing = arrow.is_dragged
+            && arrow.existing.is_none()
+            && arrow.connector.start.element().is_some()
+            && arrow.connector.end.element().is_none();
+        if leads_to_nothing && let Some(placed) = placed {
+            self.ask_what_to_spawn(placed, cx);
         }
     }
 

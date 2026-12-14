@@ -17,7 +17,7 @@ use gpui::{AnyElement, Context, CursorStyle, MouseButton, div, prelude::*, px, s
 use super::Editor;
 use super::cell_editing::OPTION_COLORS;
 use super::tooltip;
-use super::whiteboard_text::free_text_height;
+use super::whiteboard_text::{free_text_size, wrap_width_of};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
 use crate::theme;
@@ -249,11 +249,18 @@ impl Editor {
         self.start_whiteboard_undo_step(board);
         self.workspace.edit_whiteboard(board, |board| {
             board.change_element(element, |element| {
+                // The box of a free text follows its lines, which its size
+                // and its font change.
+                let width = element.frame.size.width;
+                let wrap_width = match &element.kind {
+                    ElementKind::Text(text) => wrap_width_of(text, width, cx),
+                    _ => width,
+                };
                 apply(element, change);
-                // A free text is as tall as its lines, which its size and
-                // its font change.
-                if let Some(height) = free_text_height(element, cx) {
-                    element.frame.size.height = height;
+                if let ElementKind::Text(text) = &element.kind {
+                    let font_size = text.size.in_canvas_units();
+                    element.frame.size =
+                        free_text_size(&text.text, text.font, font_size, wrap_width, cx);
                 }
             })
         });

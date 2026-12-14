@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use atelier_core::{
     BlockFont, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize,
     DocumentId, ElementId, ElementKind, FILE_CARD_SIZE, GRID_STEP, ImageKind, MAX_FILE_BYTES,
-    OptionColor, TEXT_SIZE, WhiteboardElement, decode_board_clip, encode_board_clip, image_size,
+    OptionColor, WhiteboardElement, decode_board_clip, encode_board_clip, image_size,
 };
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, ExternalPaths, PathPromptOptions, Pixels, Point,
@@ -27,7 +27,7 @@ use gpui::{
 
 use super::Editor;
 use super::image_blocks::{ReadFile, read_dropped_file};
-use super::whiteboard_text::text_height;
+use super::whiteboard_text::free_text_size;
 use crate::network::NetworkClient;
 use crate::theme;
 
@@ -253,11 +253,11 @@ impl Editor {
     ) {
         let size = BoardTextSize::Medium;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let height = text_height(
+        let box_size = free_text_size(
             &text,
             BlockFont::Sans,
             size.in_canvas_units(),
-            TEXT_SIZE.width,
+            theme::BOARD_TEXT_WRAP_WIDTH,
             cx,
         );
         let element = WhiteboardElement::new(
@@ -267,7 +267,7 @@ impl Editor {
                 color: OptionColor::Default,
                 font: BlockFont::Sans,
             }),
-            CanvasRect::new(place.on_grid(), CanvasSize::new(TEXT_SIZE.width, height)),
+            CanvasRect::new(place.on_grid(), box_size),
         );
         self.add_to_board(board, vec![element], cx);
     }
