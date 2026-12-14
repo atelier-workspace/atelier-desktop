@@ -57,6 +57,7 @@ use super::whiteboard_strokes::DrawnBoard;
 use super::whiteboard_text::BoardTextEditing;
 use super::whiteboard_tools::{BoardPopover, BoardTool};
 use super::whiteboard_zoom::{ZoomMenu, board_centre_cross};
+use super::{SCROLL_TEST_FRAMES, SCROLL_TEST_STEP};
 use crate::theme;
 
 /// Pixels of a scroll by lines (a mouse wheel), per line.
@@ -141,6 +142,17 @@ impl Camera {
     }
 }
 
+/// A board as it was last looked at.
+#[derive(Debug)]
+struct SeenBoard {
+    /// The workspace's revision when the board last changed.
+    version: u64,
+    /// The last revision at which the board was still this one.
+    revision: u64,
+    /// A copy of it, its strokes shared.
+    board: Whiteboard,
+}
+
 /// The whiteboard shown in the window.
 #[derive(Debug)]
 pub(super) struct WhiteboardView {
@@ -161,7 +173,7 @@ pub(super) struct WhiteboardView {
     pub(super) pointer: Option<Point<Pixels>>,
     /// Where the canvas was drawn last, on screen: what turns the mouse's
     /// pixels into canvas points.
-    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where the toolbar was drawn last: nothing is dropped on it.
     pub(super) toolbar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The title's field while the board is renamed.
@@ -180,7 +192,9 @@ pub(super) struct WhiteboardView {
     pub(super) scene_name: Option<(SceneId, TextField)>,
     /// Where the "Link" tool was clicked, while its palette is open.
     pub(super) link_place: Option<CanvasPoint>,
-    /// The board centre, with the workspace's revision it was worked out at
+    /// The board as last looked at (see [`WhiteboardView::board_version`]).
+    last_seen: RefCell<Option<SeenBoard>>,
+    /// The board centre, with the board's version it was worked out at
     /// (see `Editor::board_centre`).
     pub(super) centre: Cell<Option<(u64, CanvasPoint)>>,
     /// What the board draws, kept between frames.
@@ -194,6 +208,51 @@ pub(super) struct WhiteboardView {
 }
 
 impl WhiteboardView {
+    /// A number that changes with `board`, the saved one, and not with the
+    /// rest of the workspace: typing in a page beside a big board works
+    /// nothing out again. `revision` is the workspace's: while it stays the
+    /// same, the board isn't even compared.
+    pub(super) fn board_version(&self, board: &Whiteboard, revision: u64) -> u64 {
+        let mut last_seen = self.last_seen.borrow_mut();
+        match last_seen.as_mut() {
+            Some(seen) if seen.revision == revision => {}
+            // The strokes are shared with the copy: comparing them is quick.
+            Some(seen) if seen.board == *board => seen.revision = revision,
+            _ => {
+                *last_seen = Some(SeenBoard {
+                    version: revision,
+                    revision,
+                    board: board.clone(),
+                });
+            }
+        }
+        last_seen.as_ref().map_or(revision, |seen| seen.version)
+    }
+
+    /// The frame number `frame` (from 1) of `--scroll-test`: an eighth of
+    /// the frames go down the board, then the view zooms all the way out,
+    /// back in, and goes up again. A whole board seen from afar is what
+    /// draws the most.
+    pub(super) fn run_scroll_test_step(&mut self, frame: usize) {
+        let eighth = SCROLL_TEST_FRAMES / 8;
+        let zooming_frames = eighth * 3;
+        let furthest = theme::WHITEBOARD_ZOOM_RANGE.0;
+        let factor = furthest.powf(1. / zooming_frames as f32);
+        let Some(bounds) = self.canvas_bounds.get() else {
+            return;
+        };
+        if frame <= eighth {
+            self.camera.pan(point(0., -SCROLL_TEST_STEP));
+        } else if frame <= eighth + zooming_frames {
+            self.camera.zoom_around(factor, bounds.center(), bounds);
+        } else if frame <= eighth + 2 * zooming_frames {
+            self.camera
+                .zoom_around(1. / factor, bounds.center(), bounds);
+        } else {
+            self.camera.pan(point(0., SCROLL_TEST_STEP));
+        }
+    }
+
     /// Where the canvas was drawn last, on screen; `None` before the first
     /// frame.
     pub(super) fn canvas_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -258,6 +317,7 @@ impl WhiteboardView {
             image_address: None,
             scene_name: None,
             link_place: None,
+            last_seen: RefCell::new(None),
             centre: Cell::new(None),
             drawn: Rc::default(),
             content_scrolls: Rc::default(),
@@ -547,9 +607,10 @@ impl Editor {
             return div().into_any_element();
         };
         let board: &Whiteboard = view.preview.as_deref().unwrap_or(saved_board);
+        let board_version = view.board_version(saved_board, self.workspace.revision());
         view.drawn
             .borrow_mut()
-            .refresh(board, (self.workspace.revision(), view.preview_version));
+            .refresh(board, (board_version, view.preview_version));
         let camera = view.camera;
         let canvas_bounds = view.canvas_bounds.clone();
         let writes = matches!(view.tool, BoardTool::Write(_) | BoardTool::Eraser);

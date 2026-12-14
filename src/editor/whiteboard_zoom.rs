@@ -148,18 +148,19 @@ impl super::whiteboard_view::WhiteboardView {
 
 impl Editor {
     /// The board centre of the board shown, `None` without a board. Kept
-    /// until the workspace changes: working it out goes over every stroke,
+    /// until the board changes: working it out goes over every stroke,
     /// too much for each frame of a big board.
     pub(super) fn board_centre(&self) -> Option<CanvasPoint> {
         let view = self.pane.whiteboard.as_ref()?;
-        let revision = self.workspace.revision();
-        if let Some((seen_revision, centre)) = view.centre.get()
-            && seen_revision == revision
+        let board = self.workspace.whiteboard(view.id)?;
+        let version = view.board_version(board, self.workspace.revision());
+        if let Some((seen_version, centre)) = view.centre.get()
+            && seen_version == version
         {
             return Some(centre);
         }
-        let centre = self.workspace.whiteboard(view.id)?.centre();
-        view.centre.set(Some((revision, centre)));
+        let centre = board.centre();
+        view.centre.set(Some((version, centre)));
         Some(centre)
     }
 

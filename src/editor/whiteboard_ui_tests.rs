@@ -4,9 +4,9 @@
 //! in one of them.
 
 use atelier_core::{
-    CanvasPoint, CanvasSize, Caret, ConnectorEnd, DocumentDisplay, DocumentId, DocumentKind,
-    ElementId, ElementKind, GRID_STEP, OptionColor, ShapeForm, TABLE_CELL_SIZE, Whiteboard,
-    WhiteboardElement, Workspace,
+    CanvasOffset, CanvasPoint, CanvasSize, Caret, ConnectorEnd, DocumentDisplay, DocumentId,
+    DocumentKind, ElementId, ElementKind, GRID_STEP, OptionColor, ShapeForm, TABLE_CELL_SIZE,
+    Whiteboard, WhiteboardElement, Workspace,
 };
 use gpui::{
     ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
@@ -750,4 +750,28 @@ fn a_text_being_typed_is_kept_when_the_side_panel_takes_the_keys(cx: &mut TestAp
         editor.close_panel(cx);
     });
     assert_eq!(last_element(&editor, cx).text(), Some("Plan"));
+}
+
+#[gpui::test]
+fn typing_in_a_page_beside_the_board_works_nothing_out_again_on_it(cx: &mut TestAppContext) {
+    let (editor, cx, [_, kyoto, ..]) = open_cities(cx);
+    let version = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            let view = editor.board_in_any_pane().unwrap();
+            let board = editor.workspace.whiteboard(view.id).unwrap();
+            view.board_version(board, editor.workspace.revision())
+        })
+    };
+    let before = version(&editor, cx);
+    editor.update(cx, |editor, cx| editor.open_document_beside(kyoto, cx));
+    cx.run_until_parked();
+    cx.simulate_input("Temples");
+    assert_eq!(version(&editor, cx), before, "the board is the same");
+    editor.update(cx, |editor, _| {
+        let board = editor.board_in_any_pane().unwrap().id;
+        editor.workspace.edit_whiteboard(board, |board| {
+            board.move_by(&[board.elements[0].id], CanvasOffset::new(18., 0.));
+        });
+    });
+    assert_ne!(version(&editor, cx), before, "a card moved");
 }

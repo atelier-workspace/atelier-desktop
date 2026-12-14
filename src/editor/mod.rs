@@ -807,8 +807,8 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// crash during a long burst of typing loses at most a few seconds.
 const LONGEST_UNSAVED_TIME: Duration = Duration::from_secs(5);
 
-/// `--scroll-test`: the page scrolls by itself, a fixed distance per frame,
-/// and the regularity of the frames is printed at the end (see the `perf`
+/// `--scroll-test`: the page scrolls by itself, a fixed distance per frame
+/// (a whiteboard also zooms all the way out and back), and the regularity of the frames is printed at the end (see the `perf`
 /// module).
 struct ScrollTest {
     /// Frames to wait before measuring: the first ones also open the window.
@@ -843,10 +843,10 @@ const TYPING_TEST_KEY_INTERVAL: Duration = Duration::from_millis(60);
 
 /// Distance scrolled per frame by `--scroll-test`: a fast flick (about
 /// 3,600 pixels per second at 60 Hz).
-const SCROLL_TEST_STEP: f32 = 60.;
+pub(in crate::editor) const SCROLL_TEST_STEP: f32 = 60.;
 
 /// Frames scrolled by `--scroll-test`.
-const SCROLL_TEST_FRAMES: usize = 600;
+pub(in crate::editor) const SCROLL_TEST_FRAMES: usize = 600;
 
 /// Frames `--scroll-test` waits before measuring.
 const SCROLL_TEST_WARMUP_FRAMES: usize = 30;
@@ -3109,7 +3109,7 @@ impl Editor {
         }
         scroll_test.frames_left -= 1;
         match &mut self.pane.whiteboard {
-            Some(view) => view.camera.pan(point(0., -SCROLL_TEST_STEP)),
+            Some(view) => view.run_scroll_test_step(SCROLL_TEST_FRAMES - scroll_test.frames_left),
             None => self.pane.block_list.scroll_by(px(SCROLL_TEST_STEP)),
         }
         window.request_animation_frame();
