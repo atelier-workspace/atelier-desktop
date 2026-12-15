@@ -10,8 +10,9 @@
 //! - `--workspace <folder>`: the workspace in that folder (created if
 //!   needed). Useful to try things without touching one's real notes.
 //! - `--stress`, `--bench <n>`, `--stress-databases [n]` (see
-//!   `stress_databases`) and `--stress-whiteboard [n]` (see
-//!   `stress_whiteboard`): generated workspaces, in memory only, so they
+//!   `stress_databases`), `--stress-whiteboard [n]` (see
+//!   `stress_whiteboard`) and `--stress-previews [n]` (see
+//!   `stress_previews`): generated workspaces, in memory only, so they
 //!   never mix with real notes.
 //! - `--simulate-update` and `--simulate-failed-update` (development
 //!   builds only): the workspace opens as if a newer version
@@ -43,6 +44,7 @@ use atelier_core::{
 use crate::build_kind::BUILD_KIND;
 use crate::sample;
 use crate::stress_databases::StressDatabases;
+use crate::stress_previews;
 use crate::stress_whiteboard;
 
 /// What the app opens at launch.
@@ -105,6 +107,10 @@ pub fn open_from_args() -> Startup {
     let all_args: Vec<String> = std::env::args().collect();
     if let Some(stress) = StressDatabases::from_args(&all_args) {
         let (workspace, start_page) = stress.build();
+        return Startup::Ready(Box::new(workspace), start_page);
+    }
+    if let Some(preview_count) = stress_previews::preview_count_from_args(&all_args) {
+        let (workspace, start_page) = stress_previews::build(preview_count);
         return Startup::Ready(Box::new(workspace), start_page);
     }
     if let Some(stroke_count) = stress_whiteboard::stroke_count_from_args(&all_args) {
