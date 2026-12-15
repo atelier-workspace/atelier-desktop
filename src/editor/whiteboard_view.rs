@@ -145,10 +145,21 @@ impl Camera {
 /// What the views of one board can share when none of them changes it: its
 /// drawing and the version of the board it was made from. The previews of a
 /// board in a page use one, so a big board is drawn once for all of them.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct SharedDrawing {
     drawn: Rc<RefCell<DrawnBoard>>,
     last_seen: Rc<RefCell<Option<SeenBoard>>>,
+}
+
+impl SharedDrawing {
+    /// A new one, for the previews of a board: their drawing uses a coarser
+    /// level of detail, as they show the whole board in a small frame.
+    pub(super) fn for_previews() -> Self {
+        Self {
+            drawn: Rc::new(RefCell::new(DrawnBoard::for_previews())),
+            last_seen: Rc::default(),
+        }
+    }
 }
 
 /// A board as it was last looked at.

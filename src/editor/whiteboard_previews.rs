@@ -222,7 +222,7 @@ impl Editor {
         self.preview_drawings
             .borrow_mut()
             .entry(whiteboard)
-            .or_default()
+            .or_insert_with(SharedDrawing::for_previews)
             .clone()
     }
 

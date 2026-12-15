@@ -54,6 +54,21 @@ const DETAIL_LEVELS: [(f32, f32); 5] = [
     (f32::INFINITY, 0.),
 ];
 
+/// How far from the real line a preview's lines may pass when the whole
+/// board is seen in a small frame, in canvas units: about a pixel on screen
+/// at the zooms it applies to. Handwriting then shows as short strokes, which
+/// is all a miniature shows of it.
+const PREVIEW_TOLERANCE: f32 = 10.;
+
+/// The farthest zoom the preview's coarse level applies up to (the same as
+/// the first of [`DETAIL_LEVELS`]); closer than that, previews use the
+/// ordinary levels.
+const PREVIEW_COARSE_UP_TO: f32 = DETAIL_LEVELS[0].0;
+
+/// The index of the preview's coarse level in a line's levels: after those
+/// of [`DETAIL_LEVELS`].
+const PREVIEW_LEVEL: usize = DETAIL_LEVELS.len();
+
 /// The level of [`DETAIL_LEVELS`] lines are drawn with at `zoom`.
 fn detail_level(zoom: f32) -> usize {
     DETAIL_LEVELS
@@ -67,7 +82,7 @@ fn detail_level(zoom: f32) -> usize {
 pub(super) struct StrokeMesh {
     /// The triangles of each of the [`DETAIL_LEVELS`]; empty for a line that
     /// can't be drawn.
-    levels: [OnceCell<Vec<PathVertex<Pixels>>>; DETAIL_LEVELS.len()],
+    levels: [OnceCell<Vec<PathVertex<Pixels>>>; DETAIL_LEVELS.len() + 1],
     /// What the line covers, from its first point too.
     covered: CanvasRect,
     /// What its triangles depend on: the number of points and the width. A
@@ -99,7 +114,11 @@ impl StrokeMesh {
 
     /// The triangles of `stroke`, the line this was made for, as seen at
     /// `zoom`.
-    fn triangles(&self, stroke: &Stroke, zoom: f32) -> &[PathVertex<Pixels>] {
+    fn triangles(&self, stroke: &Stroke, zoom: f32, is_preview: bool) -> &[PathVertex<Pixels>] {
+        if is_preview && zoom <= PREVIEW_COARSE_UP_TO {
+            return self.levels[PREVIEW_LEVEL]
+                .get_or_init(|| line_triangles(stroke, PREVIEW_TOLERANCE));
+        }
         let level = detail_level(zoom);
         self.levels[level].get_or_init(|| line_triangles(stroke, DETAIL_LEVELS[level].1))
     }
@@ -253,7 +272,11 @@ pub(super) enum BoardPart {
 }
 
 /// Hand-drawn lines that follow each other in the drawing order.
-pub(super) struct StrokeRun(Vec<DrawnStroke>);
+pub(super) struct StrokeRun {
+    strokes: Vec<DrawnStroke>,
+    /// Whether they are drawn for a preview's small frame.
+    is_preview: bool,
+}
 
 impl StrokeRun {
     /// What to draw on screen, back to front, the canvas's corner at
@@ -268,8 +291,10 @@ impl StrokeRun {
         color_of: impl Fn(&Stroke) -> Hsla,
     ) -> Vec<(Path<Pixels>, Hsla)> {
         let mut paths: Vec<(Path<Pixels>, Hsla)> = Vec::new();
-        for drawn in &self.0 {
-            let triangles = drawn.mesh.triangles(&drawn.stroke, camera.zoom);
+        for drawn in &self.strokes {
+            let triangles = drawn
+                .mesh
+                .triangles(&drawn.stroke, camera.zoom, self.is_preview);
             if triangles.is_empty() {
                 continue;
             }
@@ -319,6 +344,9 @@ pub(super) struct DrawnBoard {
     version: Option<(u64, u64)>,
     parts: Vec<DrawnPart>,
     meshes: HashMap<ElementId, Rc<StrokeMesh>>,
+    /// Whether it is drawn for previews, which show a whole board in a small
+    /// frame and use a coarser level of detail.
+    is_for_previews: bool,
 }
 
 impl std::fmt::Debug for DrawnBoard {
@@ -332,6 +360,14 @@ impl std::fmt::Debug for DrawnBoard {
 }
 
 impl DrawnBoard {
+    /// A drawing for the previews of a board in a page.
+    pub(super) fn for_previews() -> Self {
+        Self {
+            is_for_previews: true,
+            ..Self::default()
+        }
+    }
+
     /// How many parts it draws (to test what is shared).
     #[cfg(test)]
     pub(super) fn part_count(&self) -> usize {
@@ -383,9 +419,12 @@ impl DrawnBoard {
                 DrawnPart::Element(index) => parts.push(BoardPart::Element(*index)),
                 DrawnPart::Stroke(stroke) if stroke.covered.touches(seen) => {
                     if let Some(BoardPart::Strokes(run)) = parts.last_mut() {
-                        run.0.push(stroke.clone());
+                        run.strokes.push(stroke.clone());
                     } else {
-                        parts.push(BoardPart::Strokes(StrokeRun(vec![stroke.clone()])));
+                        parts.push(BoardPart::Strokes(StrokeRun {
+                            strokes: vec![stroke.clone()],
+                            is_preview: self.is_for_previews,
+                        }));
                     }
                 }
                 DrawnPart::Stroke(_) => {}
@@ -562,6 +601,54 @@ mod tests {
         assert_eq!(stroke.points.len(), 2);
     }
 
+    /// A line of waves, as handwriting is: many points a few units apart.
+    fn handwriting() -> Stroke {
+        let places: Vec<(f32, f32)> = (0..24)
+            .map(|step| (step as f32 * 1.5, (step as f32 * 0.4).sin() * 5.))
+            .collect();
+        line(&places)
+    }
+
+    #[test]
+    fn a_preview_far_away_draws_a_line_with_fewer_triangles() {
+        let stroke = handwriting();
+        let mesh = StrokeMesh::new(&stroke).unwrap();
+        let ordinary = mesh.triangles(&stroke, 0.1, false).len();
+        let coarse = mesh.triangles(&stroke, 0.1, true).len();
+        assert!(coarse > 0);
+        assert!(coarse < ordinary, "{coarse} against {ordinary}");
+    }
+
+    #[test]
+    fn a_preview_close_enough_uses_the_ordinary_levels() {
+        let stroke = handwriting();
+        let mesh = StrokeMesh::new(&stroke).unwrap();
+        for zoom in [0.2, 0.5, 1.5] {
+            let ordinary = mesh.triangles(&stroke, zoom, false).as_ptr();
+            let in_preview = mesh.triangles(&stroke, zoom, true).as_ptr();
+            assert_eq!(ordinary, in_preview, "at zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn only_the_drawing_of_previews_makes_runs_for_previews() {
+        let mut board = Whiteboard::new("Sketch");
+        board.add_stroke(handwriting());
+        let everywhere = CanvasRect::new(
+            CanvasPoint::new(-1e4, -1e4),
+            atelier_core::CanvasSize::new(2e4, 2e4),
+        );
+        let is_for_preview = |mut drawing: DrawnBoard| {
+            drawing.refresh(&board, (1, 0));
+            match drawing.parts_in(everywhere).first() {
+                Some(BoardPart::Strokes(run)) => run.is_preview,
+                _ => panic!("no run of lines"),
+            }
+        };
+        assert!(is_for_preview(DrawnBoard::for_previews()));
+        assert!(!is_for_preview(DrawnBoard::default()));
+    }
+
     #[test]
     fn a_moved_line_keeps_its_triangles() {
         let mut board = Whiteboard::new("Sketch");
@@ -590,7 +677,7 @@ mod tests {
         let everything = CanvasRect::new(CanvasPoint::new(-99., -99.), CanvasSize::new(999., 999.));
         let parts = drawn.parts_in(everything);
         assert_eq!(parts.len(), 3, "two lines, the card, one line");
-        assert!(matches!(&parts[0], BoardPart::Strokes(run) if run.0.len() == 2));
+        assert!(matches!(&parts[0], BoardPart::Strokes(run) if run.strokes.len() == 2));
         assert!(matches!(parts[1], BoardPart::Element(0)));
     }
 
@@ -606,15 +693,16 @@ mod tests {
     }
 
     fn run_of(strokes: Vec<Stroke>) -> StrokeRun {
-        StrokeRun(
-            strokes
+        StrokeRun {
+            strokes: strokes
                 .into_iter()
                 .map(|stroke| {
                     let mesh = Rc::new(StrokeMesh::new(&stroke).unwrap());
                     drawn_stroke(&Arc::new(stroke), mesh).unwrap()
                 })
                 .collect(),
-        )
+            is_preview: false,
+        }
     }
 
     fn at_zoom(zoom: f32) -> Camera {
