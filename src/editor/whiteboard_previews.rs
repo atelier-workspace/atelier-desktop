@@ -30,7 +30,7 @@ use super::Editor;
 use super::menu::{self, Shortcut};
 use super::page_palette::{PalettePurpose, PreviewTarget};
 use super::whiteboard_opening::{ActiveOpening, BoardOpening, growth_camera, lerp_bounds};
-use super::whiteboard_view::{Camera, WhiteboardView, dot_grid};
+use super::whiteboard_view::{Camera, SharedDrawing, WhiteboardView, dot_grid};
 use super::whiteboard_zoom::ease_out;
 use crate::theme;
 
@@ -210,6 +210,28 @@ impl Editor {
         self.whiteboard_previews
             .borrow_mut()
             .retain(|block, _| still_there.contains(block));
+        let previewed = self.previewed_whiteboards();
+        self.preview_drawings
+            .borrow_mut()
+            .retain(|board, _| previewed.contains(board));
+    }
+
+    /// What the previews of `whiteboard` draw with: one drawing for all of
+    /// them, made when the first one is seen.
+    fn shared_drawing(&self, whiteboard: DocumentId) -> SharedDrawing {
+        self.preview_drawings
+            .borrow_mut()
+            .entry(whiteboard)
+            .or_default()
+            .clone()
+    }
+
+    /// A view of `whiteboard` for a preview, drawing with what its other
+    /// previews draw with.
+    fn preview_view(&self, whiteboard: DocumentId, camera: Camera) -> WhiteboardView {
+        let mut view = WhiteboardView::new(whiteboard, camera);
+        view.share_drawing(&self.shared_drawing(whiteboard));
+        view
     }
 
     /// A whiteboard preview block: a frame as wide as the text, or less,
@@ -550,9 +572,9 @@ impl Editor {
         let mut views = self.whiteboard_previews.borrow_mut();
         let view = views
             .entry(block_id)
-            .or_insert_with(|| WhiteboardView::new(whiteboard, camera));
+            .or_insert_with(|| self.preview_view(whiteboard, camera));
         if view.id != whiteboard {
-            *view = WhiteboardView::new(whiteboard, camera);
+            *view = self.preview_view(whiteboard, camera);
         }
         view.camera = camera;
         // What the frame shows is known now, not after it is painted: the
@@ -602,7 +624,7 @@ impl Editor {
                     start: start.frame,
                     bounds: start.frame,
                     start_camera: start.camera,
-                    view: WhiteboardView::new(whiteboard, start.camera),
+                    view: self.preview_view(whiteboard, start.camera),
                     started: None,
                     opened: false,
                 });
@@ -901,7 +923,7 @@ impl Editor {
             start: target.frame,
             bounds: card,
             start_camera,
-            view: WhiteboardView::new(whiteboard, start_camera),
+            view: self.preview_view(whiteboard, start_camera),
             started: None,
             opened: false,
         });
@@ -1772,5 +1794,94 @@ mod tests {
             .debug_bounds(selector)
             .expect("the page shows the preview again");
         assert_eq!(after, before, "the page is where it was left");
+    }
+
+    /// The drawings the previews of blocks 1 and 2 draw with.
+    fn drawings_of_previews(
+        editor: &gpui::Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<std::rc::Rc<std::cell::RefCell<crate::editor::whiteboard_strokes::DrawnBoard>>> {
+        editor.read_with(cx, |editor, _| {
+            let page = editor.page();
+            let previews: Vec<BlockId> = page
+                .blocks
+                .iter()
+                .filter(|block| {
+                    matches!(block.kind, atelier_core::BlockKind::WhiteboardEmbed { .. })
+                })
+                .map(|block| block.id)
+                .collect();
+            let views = editor.whiteboard_previews.borrow();
+            previews
+                .iter()
+                .filter_map(|block| views.get(block).map(|view| view.drawn.clone()))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_previews_of_one_board_draw_with_one_drawing_and_other_boards_with_theirs(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        let other = workspace.create_whiteboard("Other");
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        workspace.place_whiteboard_embed(notes, 1, other, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        let drawings = drawings_of_previews(&editor, cx);
+        // The preview of the empty "Other" board draws nothing, so it has no
+        // view; the two of "Sketch" share one.
+        assert_eq!(drawings.len(), 2);
+        assert!(std::rc::Rc::ptr_eq(&drawings[0], &drawings[1]));
+    }
+
+    #[gpui::test]
+    fn a_change_of_the_board_reaches_all_its_previews_at_once(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        for drawing in drawings_of_previews(&editor, cx) {
+            assert_eq!(drawing.borrow().part_count(), 1);
+        }
+        editor.update(cx, |editor, cx| {
+            editor
+                .workspace
+                .create_on_whiteboard(
+                    sketch,
+                    DocumentKind::Page,
+                    "Osaka",
+                    CanvasPoint::new(300., 0.),
+                )
+                .unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for drawing in drawings_of_previews(&editor, cx) {
+            assert_eq!(drawing.borrow().part_count(), 2);
+        }
+    }
+
+    #[gpui::test]
+    fn the_shared_drawing_goes_when_the_page_has_no_preview_of_its_board(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.preview_drawings.borrow().len(), 1);
+        });
+        editor.update(cx, |editor, cx| {
+            let page = editor.pane.shown_page;
+            editor.workspace.edit_page(page, |page| {
+                page.blocks.remove(1);
+                None::<atelier_core::Caret>
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.preview_drawings.borrow().is_empty());
+        });
     }
 }

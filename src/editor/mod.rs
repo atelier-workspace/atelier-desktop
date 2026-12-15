@@ -553,6 +553,8 @@ pub struct Editor {
     whiteboard_previews: RefCell<HashMap<BlockId, whiteboard_view::WhiteboardView>>,
     /// A preview growing to the edges of its page, before its board opens.
     preview_growth: Option<whiteboard_previews::PreviewGrowth>,
+    /// The drawing of each board a page previews, shared by its previews.
+    preview_drawings: RefCell<HashMap<DocumentId, whiteboard_view::SharedDrawing>>,
     /// The preview the open board was opened from, to go back to it.
     preview_origin: Option<whiteboard_previews::PreviewOrigin>,
     /// The board shrinking back to its preview (see `whiteboard_previews`).
@@ -943,6 +945,7 @@ impl Editor {
             whiteboard_cameras: HashMap::new(),
             whiteboard_previews: RefCell::new(HashMap::new()),
             preview_growth: None,
+            preview_drawings: RefCell::new(HashMap::new()),
             preview_origin: None,
             preview_return: None,
             board_pens: whiteboard_strokes::BoardPens::default(),

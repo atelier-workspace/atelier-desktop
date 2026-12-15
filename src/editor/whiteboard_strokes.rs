@@ -332,6 +332,12 @@ impl std::fmt::Debug for DrawnBoard {
 }
 
 impl DrawnBoard {
+    /// How many parts it draws (to test what is shared).
+    #[cfg(test)]
+    pub(super) fn part_count(&self) -> usize {
+        self.parts.len()
+    }
+
     /// Brings it up to date with `board`, whose `version` changes with it.
     pub(super) fn refresh(&mut self, board: &Whiteboard, version: (u64, u64)) {
         if self.version == Some(version) {

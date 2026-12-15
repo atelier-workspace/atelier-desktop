@@ -142,6 +142,15 @@ impl Camera {
     }
 }
 
+/// What the views of one board can share when none of them changes it: its
+/// drawing and the version of the board it was made from. The previews of a
+/// board in a page use one, so a big board is drawn once for all of them.
+#[derive(Clone, Default)]
+pub(super) struct SharedDrawing {
+    drawn: Rc<RefCell<DrawnBoard>>,
+    last_seen: Rc<RefCell<Option<SeenBoard>>>,
+}
+
 /// A board as it was last looked at.
 #[derive(Debug)]
 struct SeenBoard {
@@ -193,7 +202,7 @@ pub(super) struct WhiteboardView {
     /// Where the "Link" tool was clicked, while its palette is open.
     pub(super) link_place: Option<CanvasPoint>,
     /// The board as last looked at (see [`WhiteboardView::board_version`]).
-    last_seen: RefCell<Option<SeenBoard>>,
+    last_seen: Rc<RefCell<Option<SeenBoard>>>,
     /// The board centre, with the board's version it was worked out at
     /// (see `Editor::board_centre`).
     pub(super) centre: Cell<Option<(u64, CanvasPoint)>>,
@@ -222,6 +231,13 @@ pub(super) struct WhiteboardView {
 }
 
 impl WhiteboardView {
+    /// Draws with what `shared` keeps: the views of one board then build
+    /// its drawing, and its version, once between them.
+    pub(super) fn share_drawing(&mut self, shared: &SharedDrawing) {
+        self.drawn = shared.drawn.clone();
+        self.last_seen = shared.last_seen.clone();
+    }
+
     /// A number that changes with `board`, the saved one, and not with the
     /// rest of the workspace: typing in a page beside a big board works
     /// nothing out again. `revision` is the workspace's: while it stays the
@@ -346,7 +362,7 @@ impl WhiteboardView {
             image_address: None,
             scene_name: None,
             link_place: None,
-            last_seen: RefCell::new(None),
+            last_seen: Rc::default(),
             centre: Cell::new(None),
             drawn: Rc::default(),
             content_scrolls: Rc::default(),
