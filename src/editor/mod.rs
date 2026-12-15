@@ -178,6 +178,7 @@ mod whiteboard_gestures;
 mod whiteboard_marks;
 mod whiteboard_menu;
 mod whiteboard_options;
+mod whiteboard_previews;
 mod whiteboard_scenes;
 mod whiteboard_spawn;
 mod whiteboard_strokes;
@@ -539,6 +540,9 @@ pub struct Editor {
     swipe_arrow_exit: Option<navigation_gestures::SwipeArrowExit>,
     /// How each board was framed when the user left it, for this session.
     whiteboard_cameras: HashMap<DocumentId, whiteboard_view::Camera>,
+    /// The views of the whiteboard previews of the open page, by block: each
+    /// keeps what its frame drew, so a frame redraws only what changed.
+    whiteboard_previews: RefCell<HashMap<BlockId, whiteboard_view::WhiteboardView>>,
     /// The colours of the whiteboards' pens, kept from one board to the
     /// next.
     board_pens: whiteboard_strokes::BoardPens,
@@ -919,6 +923,7 @@ impl Editor {
             scroll_moved_content_sideways: false,
             swipe_arrow_exit: None,
             whiteboard_cameras: HashMap::new(),
+            whiteboard_previews: RefCell::new(HashMap::new()),
             board_pens: whiteboard_strokes::BoardPens::default(),
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
@@ -2960,12 +2965,19 @@ impl Editor {
         // So does what a board beside the panel shows.
         let other_pane_page = self.parked_pane.as_ref().map(|pane| pane.shown_page);
         let board_documents = self.board_documents_in_view();
+        // The boards the page previews stay in memory like its databases.
+        let previewed_boards = self.previewed_whiteboards();
+        self.forget_removed_previews();
         self.workspace.set_pages_in_view(
             std::iter::once(page_id)
                 .chain(other_pane_page)
                 .chain(board_documents)
+                .chain(previewed_boards.iter().copied())
                 .chain(inline_databases.iter().copied()),
         );
+        for board_id in previewed_boards {
+            self.workspace.open_whiteboard(board_id);
+        }
         for database_id in inline_databases {
             self.workspace.open_database(database_id);
         }
@@ -3548,6 +3560,14 @@ impl Editor {
         if let BlockKind::Image { image } = kind {
             return self.render_image_block(block_index, image, cx);
         }
+        if let BlockKind::WhiteboardEmbed {
+            whiteboard,
+            scene,
+            frame,
+        } = kind
+        {
+            return self.render_whiteboard_preview_block(block_index, whiteboard, scene, frame, cx);
+        }
         if let BlockKind::File { file, size } = kind {
             return self.render_file_block(block_index, file, size, cx);
         }
@@ -4118,6 +4138,7 @@ impl Editor {
             | BlockKind::Table
             | BlockKind::Image { .. }
             | BlockKind::File { .. }
+            | BlockKind::WhiteboardEmbed { .. }
             | BlockKind::Equation
             | BlockKind::Code => None,
         }
@@ -4427,7 +4448,8 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         | BlockKind::DatabaseView { .. }
         | BlockKind::Table
         | BlockKind::Image { .. }
-        | BlockKind::File { .. } => "",
+        | BlockKind::File { .. }
+        | BlockKind::WhiteboardEmbed { .. } => "",
         BlockKind::Equation => r"LaTeX, like \frac{a}{b}",
     }
 }

@@ -323,7 +323,7 @@ impl WhiteboardView {
             .or(self.image_address.as_mut())
     }
 
-    fn new(id: DocumentId, camera: Camera) -> Self {
+    pub(super) fn new(id: DocumentId, camera: Camera) -> Self {
         Self {
             id,
             camera,
@@ -823,7 +823,10 @@ impl DotSpacing {
 /// the canvas's place on screen, kept in `canvas_bounds` for the mouse.
 /// The dots keep about the same spacing on screen (see [`DotSpacing`]). The
 /// grain is the app background's, under the board.
-fn dot_grid(camera: Camera, canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+pub(super) fn dot_grid(
+    camera: Camera,
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+) -> impl IntoElement {
     canvas(
         move |bounds, _, _| canvas_bounds.set(Some(bounds)),
         move |bounds, _, window, cx| {
