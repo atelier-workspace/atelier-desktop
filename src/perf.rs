@@ -35,7 +35,11 @@ pub fn start() {
         std::env::args().any(|arg| {
             matches!(
                 arg.as_str(),
-                "--timings" | "--stress" | "--stress-databases" | "--stress-whiteboard"
+                "--timings"
+                    | "--stress"
+                    | "--stress-databases"
+                    | "--stress-whiteboard"
+                    | "--stress-previews"
             )
         })
     });

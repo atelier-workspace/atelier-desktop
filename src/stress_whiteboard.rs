@@ -21,7 +21,7 @@ use atelier_core::{
 use crate::sample::StressRandom;
 
 /// Strokes when `--stress-whiteboard` has no number.
-const DEFAULT_STROKE_COUNT: usize = 20_000;
+pub(crate) const DEFAULT_STROKE_COUNT: usize = 20_000;
 
 /// Strokes on a line of the generated handwriting, and points in each.
 const STROKES_PER_LINE: usize = 100;
@@ -186,7 +186,7 @@ fn add_one_of_everything(board: &mut Whiteboard) {
 }
 
 /// A hundred shapes, each joined to the next one.
-fn add_joined_shapes(board: &mut Whiteboard) {
+pub(crate) fn add_joined_shapes(board: &mut Whiteboard) {
     let mut previous = None;
     for index in 0..100_usize {
         let place = CanvasPoint::new(
@@ -218,7 +218,7 @@ fn add_joined_shapes(board: &mut Whiteboard) {
 }
 
 /// Lines of waves the size of handwriting.
-fn add_handwriting(board: &mut Whiteboard, stroke_count: usize) {
+pub(crate) fn add_handwriting(board: &mut Whiteboard, stroke_count: usize) {
     let mut random = StressRandom(7);
     for index in 0..stroke_count {
         let line = index / STROKES_PER_LINE;

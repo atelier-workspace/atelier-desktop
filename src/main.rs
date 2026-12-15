@@ -47,6 +47,7 @@ mod reminders;
 mod sample;
 mod startup;
 mod stress_databases;
+mod stress_previews;
 mod stress_whiteboard;
 mod system_accent;
 mod tabs;
