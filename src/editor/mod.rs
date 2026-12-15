@@ -177,6 +177,7 @@ mod whiteboard_elements;
 mod whiteboard_gestures;
 mod whiteboard_marks;
 mod whiteboard_menu;
+mod whiteboard_opening;
 mod whiteboard_options;
 mod whiteboard_previews;
 mod whiteboard_scenes;
@@ -549,6 +550,8 @@ pub struct Editor {
     /// The views of the whiteboard previews of the open page, by block: each
     /// keeps what its frame drew, so a frame redraws only what changed.
     whiteboard_previews: RefCell<HashMap<BlockId, whiteboard_view::WhiteboardView>>,
+    /// A preview growing to the edges of its page, before its board opens.
+    preview_growth: Option<whiteboard_previews::PreviewGrowth>,
     /// The colours of the whiteboards' pens, kept from one board to the
     /// next.
     board_pens: whiteboard_strokes::BoardPens,
@@ -932,6 +935,7 @@ impl Editor {
             swipe_arrow_exit: None,
             whiteboard_cameras: HashMap::new(),
             whiteboard_previews: RefCell::new(HashMap::new()),
+            preview_growth: None,
             board_pens: whiteboard_strokes::BoardPens::default(),
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
@@ -4779,6 +4783,7 @@ impl Render for Editor {
         // draws itself with its own (see `side_panel`).
         self.put_in_place(false);
         self.keep_open_documents_valid(cx);
+        self.advance_preview_growth(window, cx);
         let wanted = self.tab_bar_is_wanted();
         if self.tab_bar_motion.advance(wanted, Instant::now()) {
             window.request_animation_frame();
@@ -4791,6 +4796,7 @@ impl Render for Editor {
             self.prepare_whiteboard_for_frame(cx);
             self.fit_typed_board_text(cx);
             self.advance_whiteboard_glide(window, cx);
+            self.finish_preview_growth();
             self.advance_board_marks(window, cx);
             self.forget_last_frame_bounds();
             self.reset_block_layouts();
@@ -5376,6 +5382,7 @@ impl Render for Editor {
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
+            .children(self.render_preview_growth(cx))
             .children(self.render_preview_menu(cx))
             .children(self.render_page_menu(cx))
             .children(self.render_row_menu(cx))

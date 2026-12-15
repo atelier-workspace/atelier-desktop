@@ -16,7 +16,7 @@
 //! - What the frame shows when there is nothing to show (a board in the Bin
 //!   or deleted, an empty board) is said in words, never left blank.
 
-use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use atelier_core::{
     BlockId, CanvasPoint, CanvasRect, DocumentId, EmbedAlign, EmbedFrame, SceneId, Whiteboard,
@@ -29,7 +29,9 @@ use gpui::{
 use super::Editor;
 use super::menu::{self, Shortcut};
 use super::page_palette::{PalettePurpose, PreviewTarget};
+use super::whiteboard_opening::{BoardOpening, growth_camera, lerp_bounds};
 use super::whiteboard_view::{Camera, WhiteboardView, dot_grid};
+use super::whiteboard_zoom::ease_out;
 use crate::theme;
 
 /// Size of a button of the pill, in pixels.
@@ -37,6 +39,33 @@ const PILL_BUTTON_SIZE: f32 = 28.;
 
 /// Room between the pill and the frame's corner.
 const PILL_INSET: f32 = 8.;
+
+/// How much of the zoom (from the preview's to the board's final framing)
+/// is done when the preview reaches the page's edges; the opening does the
+/// rest.
+const GROWTH_SHARE_OF_THE_ZOOM: f32 = 0.4;
+
+/// A preview growing to the edges of its page, over the page, before its
+/// board opens (the first move of `whiteboard_opening`).
+pub(super) struct PreviewGrowth {
+    /// The board previewed.
+    whiteboard: DocumentId,
+    /// The scene previewed, if it is one.
+    scene: Option<SceneId>,
+    /// The preview's frame on screen, where it starts.
+    start: Bounds<Pixels>,
+    /// Where it is now.
+    bounds: Bounds<Pixels>,
+    /// The camera the preview had, the zoom the growth starts from.
+    start_camera: Camera,
+    /// What it draws: its own view, so the page's preview is left alone.
+    view: WhiteboardView,
+    /// When it started; `None` until its first frame.
+    started: Option<Instant>,
+    /// Whether it got to the page's edges and the board was opened under
+    /// it. It stays drawn until the board can take over.
+    opened: bool,
+}
 
 /// The menu of a whiteboard preview while it is open.
 #[derive(Clone, Copy, Debug)]
@@ -168,6 +197,7 @@ impl Editor {
             EmbedAlign::Right => row.justify_end(),
         };
         let group = SharedString::from(format!("whiteboard-preview-group-{block_index}"));
+        let block_id = block.id;
         let picture = div()
             .id(("whiteboard-preview", block_index))
             .group(group.clone())
@@ -185,7 +215,7 @@ impl Editor {
             .cursor(CursorStyle::PointingHand)
             .on_click(cx.listener(
                 move |editor, _event: &ClickEvent, _window: &mut Window, cx| {
-                    editor.open_whiteboard_preview(whiteboard, scene, cx);
+                    editor.open_whiteboard_preview(block_id, whiteboard, scene, cx);
                 },
             ));
         let picture = self.fill_preview(picture, block.id, whiteboard, scene, (width, height), cx);
@@ -373,7 +403,7 @@ impl Editor {
                     line("preview-open", "icons/arrow-right.svg", "Open", cx)
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             editor.close_preview_menu(cx);
-                            editor.open_whiteboard_preview(whiteboard, scene, cx);
+                            editor.open_whiteboard_preview(block, whiteboard, scene, cx);
                         }))
                         .into_any_element(),
                     line(
@@ -485,22 +515,227 @@ impl Editor {
             .refresh(board, view.drawn_versions(board, self.workspace.revision()));
         let parts = self.render_board_parts(board, view, cx);
         picture
-            .child(dot_grid(camera, Rc::default()))
+            // The dots record where the frame is on screen: what a board
+            // opening out of it starts from.
+            .child(dot_grid(camera, view.canvas_bounds.clone()))
             .children(parts)
     }
 
-    /// A click on a preview: opens the board, and glides to the scene if
-    /// the preview frames one.
+    /// A click on a preview: its frame grows to the edges of the page, then
+    /// the board opens from there (see `whiteboard_opening`). Without room
+    /// for the animation (reduced motion, nothing to show, a preview not
+    /// drawn yet) the board just opens.
     fn open_whiteboard_preview(
         &mut self,
+        block: BlockId,
         whiteboard: DocumentId,
         scene: Option<SceneId>,
         cx: &mut Context<Self>,
     ) {
-        match scene {
-            Some(scene) => self.follow_scene_link(whiteboard, scene, false, cx),
-            None => self.follow_link(whiteboard, false, cx),
+        if self.preview_growth.is_some() {
+            return;
         }
+        let has_content = self
+            .workspace
+            .whiteboard(whiteboard)
+            .and_then(|board| content_of(board, scene))
+            .is_some();
+        match self.preview_opening_start(block) {
+            Some(start) if has_content && !cx.reduce_motion() => {
+                self.preview_growth = Some(PreviewGrowth {
+                    whiteboard,
+                    scene,
+                    start: start.frame,
+                    bounds: start.frame,
+                    start_camera: start.camera,
+                    view: WhiteboardView::new(whiteboard, start.camera),
+                    started: None,
+                    opened: false,
+                });
+                cx.notify();
+            }
+            _ => self.open_preview_board(whiteboard, scene, None, cx),
+        }
+    }
+
+    /// Opens the board and ends framing what the preview showed (a scene,
+    /// or the whole board). With `opening`, its canvas starts there and
+    /// grows to the window's.
+    fn open_preview_board(
+        &mut self,
+        whiteboard: DocumentId,
+        scene: Option<SceneId>,
+        opening: Option<BoardOpening>,
+        cx: &mut Context<Self>,
+    ) {
+        let framed = self
+            .workspace
+            .whiteboard(whiteboard)
+            .and_then(|board| content_of(board, scene));
+        self.follow_link(whiteboard, false, cx);
+        if self.pane.whiteboard.as_ref().map(|view| view.id) != Some(whiteboard) {
+            return;
+        }
+        let scene_is_gone = scene.is_some_and(|scene| {
+            self.workspace
+                .whiteboard(whiteboard)
+                .is_some_and(|board| board.scene(scene).is_none())
+        });
+        if scene_is_gone {
+            self.show_notice("This scene was removed from its whiteboard.");
+        }
+        let Some(framed) = framed else {
+            return;
+        };
+        if let Some(view) = &mut self.pane.whiteboard {
+            view.opening = opening;
+        }
+        self.glide_to_frame(framed, cx);
+    }
+
+    /// The page's card on screen: what the preview grows to.
+    fn page_card_bounds(&self, window: &Window) -> Bounds<Pixels> {
+        let viewport = window.viewport_size();
+        let left = px(self.sidebar_motion.layout().page_left);
+        let top = px(self.page_top());
+        let inset = px(theme::PAGE_INSET);
+        Bounds::new(
+            point(left, top),
+            size(viewport.width - left - inset, viewport.height - top - inset),
+        )
+    }
+
+    /// Moves a growing preview on by one frame. At the page's edges it
+    /// opens the board, which starts from there.
+    pub(super) fn advance_preview_growth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let card = self.page_card_bounds(window);
+        let Some((whiteboard, scene)) = self
+            .preview_growth
+            .as_ref()
+            .filter(|growth| !growth.opened)
+            .map(|growth| (growth.whiteboard, growth.scene))
+        else {
+            return;
+        };
+        let content = self
+            .workspace
+            .whiteboard(whiteboard)
+            .and_then(|board| content_of(board, scene));
+        let framing = content.map(|content| self.framing_of_frame(window.viewport_size(), content));
+        let Some(growth) = &mut self.preview_growth else {
+            return;
+        };
+        let now = Instant::now();
+        let started = *growth.started.get_or_insert(now);
+        let duration = Duration::from_millis(theme::WHITEBOARD_PREVIEW_GROWTH_MILLIS);
+        let progress = (now.saturating_duration_since(started).as_secs_f32()
+            / duration.as_secs_f32())
+        .clamp(0., 1.);
+        growth.bounds = lerp_bounds(growth.start, card, ease_out(progress));
+        // The zoom goes on to the board's final framing from the first
+        // moment, and the opening that follows takes it from where this
+        // stops: one zoom, not two.
+        let inner = size(
+            growth.bounds.size.width - px(2.),
+            growth.bounds.size.height - px(2.),
+        );
+        if let Some((to, focus)) = framing {
+            let start_middle = point(growth.start.size.width / 2., growth.start.size.height / 2.);
+            growth.view.camera = growth_camera(
+                growth.start_camera,
+                start_middle,
+                to,
+                focus,
+                inner,
+                GROWTH_SHARE_OF_THE_ZOOM * ease_out(progress),
+            );
+            growth
+                .view
+                .canvas_bounds
+                .set(Some(Bounds::new(point(px(0.), px(0.)), inner)));
+        }
+        window.request_animation_frame();
+        if progress < 1. {
+            return;
+        }
+        growth.opened = true;
+        let (whiteboard, scene) = (growth.whiteboard, growth.scene);
+        let camera = growth.view.camera;
+        let opening = BoardOpening {
+            frame: card,
+            camera,
+        };
+        self.open_preview_board(whiteboard, scene, Some(opening), cx);
+        if self.pane.whiteboard.as_ref().map(|view| view.id) != Some(whiteboard) {
+            // The board can't be read: the page stays.
+            self.preview_growth = None;
+        }
+    }
+
+    /// Lets the growing preview go once the board has taken over: it knows
+    /// how big its canvas is and its own opening has started over the same
+    /// picture.
+    pub(super) fn finish_preview_growth(&mut self) {
+        let board_has_taken_over = self
+            .pane
+            .whiteboard
+            .as_ref()
+            .is_some_and(|view| view.canvas_bounds().is_some() && view.opening.is_none());
+        if self
+            .preview_growth
+            .as_ref()
+            .is_some_and(|growth| growth.opened)
+            && board_has_taken_over
+        {
+            self.preview_growth = None;
+        }
+    }
+
+    /// The preview while it grows: above the page, in the window.
+    pub(super) fn render_preview_growth(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let growth = self.preview_growth.as_ref()?;
+        let board = self.workspace.whiteboard(growth.whiteboard)?;
+        growth.view.drawn.borrow_mut().refresh(
+            board,
+            growth.view.drawn_versions(board, self.workspace.revision()),
+        );
+        let parts = self.render_board_parts(board, &growth.view, cx);
+        let palette = theme::palette(cx);
+        Some(
+            div()
+                .id("whiteboard-preview-growth")
+                .debug_selector(|| "whiteboard-preview-growth".to_string())
+                .absolute()
+                .left(growth.bounds.origin.x)
+                .top(growth.bounds.origin.y)
+                .w(growth.bounds.size.width)
+                .h(growth.bounds.size.height)
+                .rounded(px(theme::PAGE_CORNER_RADIUS))
+                .border_1()
+                .border_color(palette.stroke)
+                .bg(palette.app_background)
+                .overflow_hidden()
+                // The page under it waits.
+                .occlude()
+                .child(dot_grid(
+                    growth.view.camera,
+                    growth.view.canvas_bounds.clone(),
+                ))
+                .children(parts)
+                .into_any_element(),
+        )
+    }
+
+    /// Where the preview `block` is on screen and how it frames its board:
+    /// what a board opening out of it starts from. `None` before the
+    /// preview was drawn.
+    fn preview_opening_start(&self, block: BlockId) -> Option<BoardOpening> {
+        let views = self.whiteboard_previews.borrow();
+        let view = views.get(&block)?;
+        Some(BoardOpening {
+            frame: view.canvas_bounds()?,
+            camera: view.camera,
+        })
     }
 }
 
@@ -593,6 +828,7 @@ mod tests {
         workspace.place_whiteboard_embed(notes, 1, sketch, None);
         let (editor, cx) = open_notes(cx, workspace, notes);
         click("whiteboard-preview-1", cx);
+        finish_growth(&editor, cx);
         editor.read_with(cx, |editor, _| {
             let shown = editor.pane.whiteboard.as_ref().map(|view| view.id);
             assert_eq!(shown, Some(sketch));
@@ -760,11 +996,146 @@ mod tests {
         let (editor, cx) = open_notes(cx, workspace, notes);
         click("preview-more-1", cx);
         click("preview-open", cx);
+        finish_growth(&editor, cx);
         editor.read_with(cx, |editor, _| {
             assert_eq!(
                 editor.pane.whiteboard.as_ref().map(|view| view.id),
                 Some(sketch)
             );
         });
+    }
+    /// Plays the growth of a preview to its end, and the frames after it:
+    /// the board opens under it, learns how big it is, and starts to open.
+    fn finish_growth(editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext) {
+        editor.update(cx, |editor, cx| {
+            if let Some(growth) = &mut editor.preview_growth {
+                growth.started = Some(Instant::now() - Duration::from_secs(5));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            editor.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_preview_grows_it_over_the_page_before_the_board_opens(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        let frame = cx.debug_bounds("whiteboard-preview-1").unwrap();
+        click("whiteboard-preview-1", cx);
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let growth = editor.preview_growth.as_ref().expect("it is growing");
+            // It starts on the frame the preview had: its inside, within
+            // the border.
+            let gap = |first: Pixels, second: Pixels| f32::from(first - second).abs();
+            assert!(gap(growth.start.origin.x, frame.origin.x) <= 2.);
+            assert!(gap(growth.start.size.width, frame.size.width) <= 4.);
+            assert!(editor.pane.whiteboard.is_none(), "the page stays under it");
+        });
+        assert!(is_drawn("whiteboard-preview-growth", cx));
+        // Halfway the page is still there, and it is not clickable.
+        editor.update(cx, |editor, _| {
+            let growth = editor.preview_growth.as_mut().unwrap();
+            growth.started = Some(Instant::now() - Duration::from_millis(100));
+        });
+        editor.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let growth = editor.preview_growth.as_ref().unwrap();
+            assert!(growth.bounds.size.width > growth.start.size.width);
+            assert!(editor.pane.whiteboard.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn the_preview_grows_to_the_edges_of_the_page_then_the_board_opens_from_there(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("whiteboard-preview-1", cx);
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            if let Some(growth) = &mut editor.preview_growth {
+                growth.started = Some(Instant::now() - Duration::from_secs(5));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let view = editor.pane.whiteboard.as_ref().expect("the board is open");
+            assert_eq!(view.id, sketch);
+            let growth = editor.preview_growth.as_ref().expect("still over it");
+            assert!(growth.opened);
+            // The board opens from the page's edges: right of the
+            // sidebar's place, inset from the window's.
+            let start = view.opening.expect("it starts from the page's edges");
+            assert_eq!(start.frame, growth.bounds);
+            assert!(f32::from(start.frame.size.width) < 1400.);
+        });
+        // The frames after: the board learns its size and opens.
+        for _ in 0..2 {
+            editor.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        editor.read_with(cx, |editor, _| {
+            let view = editor.pane.whiteboard.as_ref().unwrap();
+            assert!(view.opening.is_none(), "the animation has started");
+            assert!(view.zoom_menu.opening().is_some(), "the canvas is growing");
+            assert!(editor.preview_growth.is_none(), "the board took over");
+        });
+        editor.update(cx, |editor, cx| {
+            editor.pane.whiteboard.as_mut().unwrap().finish_glide();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let view = editor.pane.whiteboard.as_ref().unwrap();
+            assert!(view.zoom_menu.opening().is_none());
+        });
+        assert!(is_drawn("whiteboard-card-0", cx));
+    }
+
+    #[gpui::test]
+    fn the_controls_stay_hidden_while_the_board_opens(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("whiteboard-preview-1", cx);
+        finish_growth(&editor, cx);
+        assert!(
+            !is_drawn("whiteboard-zoom-menu", cx),
+            "no zoom menu while it grows"
+        );
+        editor.update(cx, |editor, cx| {
+            editor.pane.whiteboard.as_mut().unwrap().finish_glide();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(is_drawn("whiteboard-zoom-menu", cx));
+    }
+
+    #[gpui::test]
+    fn an_empty_board_opens_without_an_animation(cx: &mut TestAppContext) {
+        let (mut workspace, notes, _) = notes_and_a_sketch();
+        let empty = workspace.create_whiteboard("Empty");
+        workspace.place_whiteboard_embed(notes, 1, empty, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("whiteboard-preview-1", cx);
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let view = editor.pane.whiteboard.as_ref().unwrap();
+            assert_eq!(view.id, empty);
+            assert!(editor.preview_growth.is_none());
+            assert!(view.opening.is_none());
+            assert!(view.zoom_menu.opening().is_none());
+        });
+        assert!(is_drawn("whiteboard-zoom-menu", cx));
     }
 }
