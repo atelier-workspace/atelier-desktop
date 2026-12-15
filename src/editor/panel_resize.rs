@@ -80,7 +80,12 @@ impl Editor {
     /// The side panel's width in this frame: as dragged, or half of the
     /// page, within its limits.
     pub(super) fn panel_width_now(&self) -> Pixels {
-        let page_width = f32::from(self.page_area_bounds.get().size.width);
+        self.panel_width_in(self.page_area_bounds.get().size.width)
+    }
+
+    /// The side panel's width over a page `page_width` wide.
+    pub(super) fn panel_width_in(&self, page_width: Pixels) -> Pixels {
+        let page_width = f32::from(page_width);
         let chosen = self
             .panel_width
             .map_or(page_width * theme::PANEL_WIDTH_SHARE, f32::from);
@@ -183,9 +188,16 @@ impl Editor {
     }
 
     /// The strip along the panel's left edge: pressing it starts a resize.
-    pub(super) fn render_panel_edge(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// On a floating panel, the line it lights stops before the round
+    /// corners.
+    pub(super) fn render_panel_edge(&self, floats: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let is_dragged = self.panel_resize.is_some();
         let accent = theme::palette(cx).accent;
+        let corner = px(if floats {
+            theme::BOARD_CAPSULE_RADIUS
+        } else {
+            0.
+        });
         div()
             .id("side-panel-edge")
             .debug_selector(|| "side-panel-edge".to_string())
@@ -200,8 +212,8 @@ impl Editor {
             .child(
                 div()
                     .absolute()
-                    .top_0()
-                    .bottom_0()
+                    .top(corner)
+                    .bottom(corner)
                     .left(px(theme::PANEL_EDGE_GRAB_WIDTH / 2. - 1.))
                     .w(px(2.))
                     .when(is_dragged, |line| line.bg(accent))

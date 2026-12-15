@@ -1377,7 +1377,7 @@ impl Editor {
                         .into_any_element(),
                 )
             }
-            ViewsOwner::Database(_) => None,
+            ViewsOwner::Database(_) | ViewsOwner::Element { .. } => None,
         };
         wrap(
             panel
@@ -1440,14 +1440,14 @@ enum ViewToggle {
 }
 
 /// Where the menu offers to open a view's pages.
-const PAGE_OPENINGS: [PageOpening; 3] = [
+pub(super) const PAGE_OPENINGS: [PageOpening; 3] = [
     PageOpening::SidePanel,
     PageOpening::Centre,
     PageOpening::FullPage,
 ];
 
 /// A page opening's name in the menu.
-fn page_opening_name(page_opening: PageOpening) -> &'static str {
+pub(super) fn page_opening_name(page_opening: PageOpening) -> &'static str {
     match page_opening {
         PageOpening::SidePanel => "Side panel",
         PageOpening::Centre => "Centre",

@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use atelier_core::{Caret, DocumentId, PageCover, PageIcon, SelectOptionId, TextStyle, ViewsOwner};
+use atelier_core::{
+    BlockId, Caret, DocumentId, PageCover, PageIcon, SelectOptionId, TextStyle, ViewsOwner,
+};
 use gpui::{Bounds, ListAlignment, ListOffset, ListState, Pixels, px};
 
 use super::block_drag::BlockDrag;
@@ -114,6 +116,11 @@ pub(super) struct Pane {
     /// How far the open database's table is scrolled sideways (the page
     /// itself scrolls up and down).
     pub(super) table_scroll_x: HashMap<ViewsOwner, Pixels>,
+    /// How far each table of the page is scrolled sideways, when it is
+    /// wider than the page (see `table_blocks`).
+    pub(super) table_block_scroll: HashMap<BlockId, Pixels>,
+    /// How much width the page gave each of its tables in the last frame.
+    pub(super) table_block_widths: super::table_blocks::TableWidths,
     /// The rows selected with their box, in the order they were picked
     /// (see the `row_selection` module). Cleared when another page opens.
     pub(super) selected_rows: Vec<DocumentId>,
@@ -222,6 +229,8 @@ impl Pane {
             pending_scroll_place: None,
             selected_blocks: 0..0,
             table_scroll_x: HashMap::new(),
+            table_block_scroll: HashMap::new(),
+            table_block_widths: Rc::default(),
             selected_rows: Vec::new(),
             last_clicked_row: None,
             row_drag: None,

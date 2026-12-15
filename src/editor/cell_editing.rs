@@ -30,6 +30,7 @@ use super::Editor;
 use super::option_drag::{OptionLine, listed_options, option_lines, status_group_name};
 use super::table::option_pill;
 use super::text_field::{FieldKey, TextField};
+use super::whiteboard_view::WhiteboardView;
 use crate::theme;
 
 /// The cell being edited, and what has been typed in it.
@@ -112,8 +113,9 @@ impl Editor {
     pub(super) fn has_focused_field(&self) -> bool {
         self.page_palette.is_some()
             || self.workspace_name_field.is_some()
-            || self.whiteboard_title_field().is_some()
+            || self.whiteboard_field().is_some()
             || self.cell_editor.is_some()
+            || self.table_cell_editing.is_some()
             || self.block_menu_search_is_typed()
             || self.property_menu.is_some()
             || self.view_menu.is_some()
@@ -149,8 +151,8 @@ impl Editor {
         if let Some(workspace_name_field) = &self.workspace_name_field {
             return Some(workspace_name_field);
         }
-        if let Some(title_field) = self.whiteboard_title_field() {
-            return Some(title_field);
+        if let Some(whiteboard_field) = self.whiteboard_field() {
+            return Some(whiteboard_field);
         }
         if let Some(block_menu) = &self.block_menu {
             return Some(&block_menu.search_field);
@@ -185,7 +187,8 @@ impl Editor {
             None => self
                 .cell_editor
                 .as_ref()
-                .map(|cell_editor| &cell_editor.field),
+                .map(|cell_editor| &cell_editor.field)
+                .or_else(|| Some(self.table_cell_editing.as_ref()?.field())),
         }
     }
 
@@ -196,13 +199,13 @@ impl Editor {
         if let Some(workspace_name_field) = &mut self.workspace_name_field {
             return Some(workspace_name_field);
         }
-        if let Some(title_field) = self
+        if let Some(whiteboard_field) = self
             .pane
             .whiteboard
             .as_mut()
-            .and_then(|view| view.title_field.as_mut())
+            .and_then(WhiteboardView::field_mut)
         {
-            return Some(title_field);
+            return Some(whiteboard_field);
         }
         if let Some(block_menu) = &mut self.block_menu {
             return Some(&mut block_menu.search_field);
@@ -237,7 +240,8 @@ impl Editor {
             None => self
                 .cell_editor
                 .as_mut()
-                .map(|cell_editor| &mut cell_editor.field),
+                .map(|cell_editor| &mut cell_editor.field)
+                .or_else(|| Some(self.table_cell_editing.as_mut()?.field_mut())),
         }
     }
 
@@ -282,6 +286,12 @@ impl Editor {
         if self.finish_renaming_whiteboard() {
             return cx.notify();
         }
+        if self.confirm_image_address(cx)
+            || self.finish_renaming_scene(cx)
+            || self.board_text_enter(cx)
+        {
+            return;
+        }
         if self.pick_highlighted_block_menu_line(cx) {
             return;
         }
@@ -309,6 +319,9 @@ impl Editor {
                 return self.add_highlighted_view(cx);
             }
             return self.close_view_menu(cx);
+        }
+        if self.table_cell_enter(cx) {
+            return;
         }
         let highlighted = self
             .cell_editor
@@ -358,11 +371,15 @@ impl Editor {
     /// Up and Down while a field has the focus: move the highlight of an
     /// options menu.
     pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.move_board_caret(down, cx) {
+            return;
+        }
         if self.move_in_date_calendar(if down { 7 } else { -7 }, cx)
             || self.move_page_palette_highlight(down, cx)
             || self.move_icon_highlight(down, cx)
             || self.move_block_menu_highlight(down, cx)
             || self.move_new_view_highlight(down, cx)
+            || self.move_table_caret(down, cx)
         {
             return;
         }
@@ -435,6 +452,11 @@ impl Editor {
         if self.finish_renaming_whiteboard() {
             cx.notify();
         }
+        self.finish_renaming_scene(cx);
+        self.finish_board_text(cx);
+        if let Some(view) = &mut self.pane.whiteboard {
+            view.image_address = None;
+        }
         self.close_block_menu(cx);
         self.close_link_editor(cx);
         self.save_equation_field();
@@ -447,6 +469,7 @@ impl Editor {
         self.close_view_menu(cx);
         self.close_view_tab_menu(cx);
         self.finish_cell_edit(cx);
+        self.finish_table_cell(cx);
     }
 
     // --- Text input (IME) -------------------------------------------------------

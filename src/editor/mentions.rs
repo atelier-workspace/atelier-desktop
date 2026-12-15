@@ -11,6 +11,10 @@
 //!   Today, Tomorrow and Yesterday, and whatever date the query reads as
 //!   (`@dec 25 at 5pm`); a query that reads as a date lists the dates
 //!   first. Tab on a date writes it out, ready for a time.
+//! - The scenes of the whiteboards are listed too, by their board's title
+//!   and their name (`@trip last day`, or `@whiteboard` for the scenes
+//!   only with the boards): the link opens the board and glides to the
+//!   scene (ADR 0069).
 //! - `@remind` (or `@remind me friday`) offers dates with a reminder. Enter
 //!   takes one, going on to its time in the date panel when the typed words
 //!   gave a day and no time; Cmd+Enter takes it as it is; Tab or "Custom…"
@@ -21,7 +25,9 @@
 //! - Under the last block, "Backlinks" lists the pages that mention the
 //!   open page.
 
-use atelier_core::{CalendarDate, Caret, DocumentId, EditKind, Reminder, TextDate, TimeOfDay};
+use atelier_core::{
+    CalendarDate, Caret, DocumentId, DocumentKind, EditKind, Reminder, SceneId, TextDate, TimeOfDay,
+};
 use gpui::{AnyElement, Context, CursorStyle, div, prelude::*, px};
 
 use super::icon_picker::DisplayedIcon;
@@ -32,6 +38,12 @@ use crate::theme;
 /// to read at a glance. Typing more narrows the list.
 const MENTION_MENU_LENGTH: usize = 8;
 
+/// Most scenes listed in the `@` menu, after the documents.
+const SCENES_IN_MENU: usize = 4;
+
+/// The icon of the scenes in the `@` menu.
+const SCENE_ICON: &str = "icons/scenes.svg";
+
 /// The icon of the dates in the `@` menu.
 const DATE_ICON: &str = "icons/calendar-1.svg";
 
@@ -40,6 +52,8 @@ const DATE_ICON: &str = "icons/calendar-1.svg";
 pub(super) enum MentionMenuItem {
     /// A mention of this page.
     Page(DocumentId),
+    /// A link to this scene of a whiteboard.
+    Scene(DocumentId, SceneId),
     /// This date.
     Date(CalendarDate),
     /// A date with a reminder.
@@ -128,8 +142,18 @@ const REMINDER_ICON: &str = "icons/bell-plus.svg";
 fn section_of(item: MentionMenuItem) -> &'static str {
     match item {
         MentionMenuItem::Page(_) => "Mention a page",
+        MentionMenuItem::Scene(..) => "Scene of a whiteboard",
         MentionMenuItem::Date(_) => "Date",
         MentionMenuItem::Reminder { .. } | MentionMenuItem::CustomReminder(_) => "Reminder",
+    }
+}
+
+/// The heading of the documents found by the name of their kind (`@db`).
+fn kind_heading(kind: DocumentKind) -> &'static str {
+    match kind {
+        DocumentKind::Page => "Pages",
+        DocumentKind::Database => "Databases",
+        DocumentKind::Whiteboard => "Whiteboards",
     }
 }
 
@@ -171,6 +195,29 @@ impl Editor {
     /// How a mention of `page` is drawn: `@` and its title.
     pub(super) fn mention_label(&self, page: DocumentId) -> String {
         format!("@{}", self.mention_title(page))
+    }
+
+    /// How a scene of `whiteboard` is drawn in a page: the board's title
+    /// and the scene's name, each the current one. A scene removed from
+    /// its board leaves the board's title; a board in the Bin is said to
+    /// be deleted, as a page is.
+    pub(super) fn scene_title(&self, whiteboard: DocumentId, scene: SceneId) -> String {
+        let title = match self.workspace.info(whiteboard) {
+            Some(info) if !self.workspace.is_in_trash(whiteboard) => {
+                displayed_title(&info.title).to_string()
+            }
+            _ => return "Deleted whiteboard".to_string(),
+        };
+        let name = self.workspace.info(whiteboard).and_then(|info| {
+            info.scenes
+                .iter()
+                .find(|named| named.id == scene)
+                .map(|named| named.name.clone())
+        });
+        match name {
+            Some(name) => format!("{title} - {name}"),
+            None => title,
+        }
     }
 
     // --- The `@` menu ---------------------------------------------------------
@@ -217,7 +264,10 @@ impl Editor {
         }
         let mut pages = self.workspace.documents_matching(query);
         pages.truncate(MENTION_MENU_LENGTH);
-        let pages = pages.into_iter().map(MentionMenuItem::Page);
+        let pages = pages
+            .into_iter()
+            .map(MentionMenuItem::Page)
+            .chain(self.scenes_matching(query));
         let typed_date = CalendarDate::parse(query, self.today);
         let lowercase_query = query.trim().to_lowercase();
         let named_days = NAMED_DAYS
@@ -239,6 +289,31 @@ impl Editor {
         } else {
             pages.chain(dates).chain(reminders).collect()
         }
+    }
+
+    /// The scenes whose board's title and name hold `query` (a board's
+    /// title alone finds all its scenes), the first [`SCENES_IN_MENU`].
+    /// `@page` and `@db` list none; `@whiteboard` lists them with the
+    /// boards.
+    fn scenes_matching(&self, query: &str) -> Vec<MentionMenuItem> {
+        let query = match DocumentKind::named_by(query) {
+            Some((DocumentKind::Whiteboard, rest)) => rest,
+            Some(_) => return Vec::new(),
+            None => query,
+        };
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        self.workspace
+            .documents_matching("")
+            .into_iter()
+            .filter_map(|board| Some((board, self.workspace.info(board)?)))
+            .flat_map(|(board, info)| info.scenes.iter().map(move |scene| (board, scene.id)))
+            .filter(|&(board, scene)| {
+                let title = self.scene_title(board, scene).to_lowercase();
+                words.iter().all(|word| title.contains(word.as_str()))
+            })
+            .take(SCENES_IN_MENU)
+            .map(|(board, scene)| MentionMenuItem::Scene(board, scene))
+            .collect()
     }
 
     /// Closes the `@` menu when it no longer makes sense: the cursor left
@@ -391,6 +466,7 @@ impl Editor {
             page.replace_text(block_index, query_range, "");
             match chosen_item {
                 MentionMenuItem::Page(chosen_page) => page.insert_mention(at_caret, chosen_page),
+                MentionMenuItem::Scene(board, scene) => page.insert_scene(at_caret, board, scene),
                 MentionMenuItem::Date(chosen_date) => page.insert_date(at_caret, chosen_date),
                 MentionMenuItem::Reminder { date, .. } | MentionMenuItem::CustomReminder(date) => {
                     page.insert_date(at_caret, date)
@@ -418,6 +494,11 @@ impl Editor {
     /// `deferred(anchored(…))` so it is painted above the following blocks.
     pub(super) fn render_mention_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.mention_menu_items();
+        // `@db` lists the databases, and says so.
+        let filtered_kind = self
+            .mention_menu_query()
+            .and_then(DocumentKind::named_by)
+            .map(|(kind, _)| kind);
         let highlighted_item = self
             .mention_menu
             .as_ref()
@@ -453,6 +534,10 @@ impl Editor {
                         let title = displayed_title(info.map_or("", |info| info.title.as_str()));
                         (displayed_icon(info), title.to_string())
                     }
+                    MentionMenuItem::Scene(board, scene) => (
+                        DisplayedIcon::Symbol(SCENE_ICON),
+                        self.scene_title(board, scene),
+                    ),
                     MentionMenuItem::Date(date) => {
                         (DisplayedIcon::Symbol(DATE_ICON), date.label(self.today))
                     }
@@ -464,7 +549,10 @@ impl Editor {
                         (DisplayedIcon::Symbol(REMINDER_ICON), "Custom…".to_string())
                     }
                 };
-                let section_heading = section_of(item);
+                let section_heading = match (item, filtered_kind) {
+                    (MentionMenuItem::Page(_), Some(kind)) => kind_heading(kind),
+                    _ => section_of(item),
+                };
                 div()
                     .when(starts_a_section, |item_element| {
                         item_element.child(
@@ -564,10 +652,11 @@ impl Editor {
         )
     }
 
-    /// How many pages mention the open page: the backlinks item of the
-    /// list changes with it.
+    /// How many lines the backlinks and the linked pages of the open page
+    /// take: their item of the list changes with it.
     pub(super) fn backlink_count(&self) -> usize {
         self.workspace.backlinks(self.pane.shown_page).len()
+            + self.workspace.linked_pages(self.pane.shown_page).len()
     }
 }
 

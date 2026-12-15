@@ -1,5 +1,5 @@
-//! A whiteboard shown in the window (ADR 0025): its canvas of dots, its
-//! title, and the cards of the documents placed on it.
+//! A whiteboard shown in the window (ADR 0025, ADR 0067): its canvas of
+//! dots, its title and what is placed on it.
 //!
 //! A board lies right on the app's background (its colour, grain and
 //! dots), not in the page's white sheet. It fills the whole window: a
@@ -7,69 +7,58 @@
 //! floating one covers it. Its title, its toolbar and the top bar (with the
 //! path) stay in the part right of a pinned sidebar.
 //!
-//! - Scrolling moves around the canvas; pinching, or Cmd with the scroll
-//!   wheel, zooms around the pointer. Each board's framing is remembered for
-//!   the session, so going back to a board finds it as it was left.
-//! - A card is dragged by pressing on it; double-clicking it opens its
-//!   document. Dragging on the canvas never reorders the sidebar (see
-//!   `Workspace::move_whiteboard_card`); dragged over the sidebar, the card
-//!   leaves the board for the tree, where it is dropped (see
-//!   `document_drop`). A document dragged from the tree lands on the board
-//!   where it is dropped, an outline showing where its card would go.
-//! - The toolbar at the bottom adds a page, a database or a whiteboard at
-//!   the centre of the view, and opens it, ready for its title.
-//! - The zoom menu in the bottom-right corner sets the zoom and brings the
-//!   view back to the board centre, marked by a small cross (see
-//!   `whiteboard_zoom`).
-//! - A click on the title renames the board in place; a click on its icon
-//!   opens the icon picker.
-//! - Dragging on the empty canvas draws a rectangle that selects the cards
-//!   it touches (ADR 0031); with Shift, they join the cards already
-//!   selected. Scrolling while drawing it moves the canvas under it.
-//! - Shift+click adds a card to the selection, or takes it out; a click on
-//!   another card or on the canvas, or Escape, leaves the selection.
-//! - Dragging a selected card drags every selected card with it, in one
-//!   undo step. Over the sidebar, they all leave the board for the tree,
-//!   side by side in the cards' order, where every one of them can go.
-//! - Delete or Backspace moves the selected cards' documents to the Bin, in
-//!   one undo step.
-//! - A right-click on a card selects it (or keeps the selection it belongs
-//!   to) and opens the cards' menu: "Collapse to page" (ADR 0028), "Move
-//!   to" (the palette that moves documents) and "Move to Bin".
-//! - Cmd+/ (Cmd+: on a French keyboard) opens the cards' menu under the
-//!   last selected card, its first line highlighted: Up and Down move the
-//!   highlight, Enter picks it, Escape closes the menu and keeps the
-//!   selection.
+//! This file holds the view itself: its state, its framing (scrolling
+//! moves around, pinching or Cmd with the scroll wheel zooms around the
+//! pointer; each board's framing is remembered for the session), its title
+//! and its canvas. The rest is beside it:
 //!
-//! The rules (where a card goes, what a move changes) are in the core; this
-//! file turns pixels into canvas points and back, and draws.
+//! - `whiteboard_gestures`: what the mouse does (select, move, resize,
+//!   draw);
+//! - `whiteboard_tools`: the toolbar and what each tool places;
+//! - `whiteboard_elements`: how the elements, the arrows and the selection
+//!   are drawn, `whiteboard_documents` the pages and databases shown by
+//!   their content, `whiteboard_strokes` the lines drawn by hand;
+//! - `whiteboard_text`: typing in the elements;
+//! - `whiteboard_menu`: the right-click menu and what the keyboard does to
+//!   the selection, `whiteboard_style_bar` the bar above it;
+//! - `whiteboard_clipboard`: copy, paste, duplicate, files and images;
+//! - `whiteboard_scenes`: the named groups one can go back to;
+//! - `whiteboard_zoom`: the zoom menu and the glides of the view.
+//!
+//! The rules (where a card goes, what a move changes, what an arrow
+//! follows) are in the core; the app turns pixels into canvas points and
+//! back, and draws.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use atelier_core::{
-    CanvasOffset, CanvasPoint, Caret, DocumentId, DocumentKind, EditKind, PageCaret, PagePlace,
-    Whiteboard,
+    CanvasPoint, CanvasRect, CanvasSize, Caret, ConnectorRoute, DocumentId, EditKind, ElementId,
+    PageCaret, SceneId, ShapeForm, StrokeTool, Whiteboard,
 };
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, Bounds, Context, CursorStyle, ExternalPaths, MouseButton, MouseDownEvent,
     PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div, point, prelude::*,
     px,
 };
 
+use super::Editor;
 use super::document_drop::DocumentDrop;
-use super::icon_picker::displayed_icon;
 use super::material;
-use super::menu::{self, Shortcut};
-use super::page_palette::PalettePurpose;
-use super::sidebar_drag::SidebarPlace;
 use super::text_field::TextField;
+use super::whiteboard_documents::{ContentScroll, ContentTarget};
+use super::whiteboard_gestures::BoardGesture;
+use super::whiteboard_marks::{BoardMarks, render_board_marks};
+use super::whiteboard_menu::SelectionMenu;
+use super::whiteboard_strokes::DrawnBoard;
+use super::whiteboard_text::BoardTextEditing;
+use super::whiteboard_tools::{BoardPopover, BoardTool};
 use super::whiteboard_zoom::{ZoomMenu, board_centre_cross};
-use super::{Editor, displayed_title};
+use super::{SCROLL_TEST_FRAMES, SCROLL_TEST_STEP};
 use crate::theme;
-
-/// How far the mouse moves, in pixels, before a press on a card becomes a
-/// drag.
-const DRAG_START_DISTANCE: f32 = 4.;
 
 /// Pixels of a scroll by lines (a mouse wheel), per line.
 const PIXELS_PER_SCROLL_LINE: f32 = 40.;
@@ -153,58 +142,15 @@ impl Camera {
     }
 }
 
-/// A press on a card, until the mouse is released.
-#[derive(Clone, Copy, Debug)]
-struct CardPress {
-    /// The document the card opens.
-    document: DocumentId,
-    /// Where the mouse was pressed, on screen.
-    pressed_at: Point<Pixels>,
-    /// Where the card's corner was, on the canvas, when pressed.
-    card_start: CanvasPoint,
-    /// Where the card is drawn while dragged; `None` until the press
-    /// became a drag.
-    dragged_to: Option<CanvasPoint>,
-    /// Where the mouse is now, on screen.
-    position: Point<Pixels>,
-    /// Whether the dragged card is over the sidebar: it then goes back to
-    /// its place, faded, and its document would land in the tree.
-    over_sidebar: bool,
-    /// Where its document would land in the sidebar: in the tree or
-    /// among the favourites.
-    tree_drop: Option<SidebarPlace>,
-    /// Whether the press drags every selected card along: pressed on a
-    /// card selected with others.
-    moves_selection: bool,
-}
-
-impl CardPress {
-    /// How far the pressed card was dragged, on the canvas; `None` until
-    /// the press became a drag.
-    fn drag_offset(&self) -> Option<CanvasOffset> {
-        let dragged_to = self.dragged_to?;
-        Some(CanvasOffset::new(
-            dragged_to.x - self.card_start.x,
-            dragged_to.y - self.card_start.y,
-        ))
-    }
-}
-
-/// A press on the empty canvas, until the mouse is released: a click if it
-/// is released there, a selection rectangle once the mouse moved away.
-#[derive(Clone, Debug, PartialEq)]
-struct CardMarquee {
-    /// Where the mouse was pressed, on screen.
-    pressed_at: Point<Pixels>,
-    /// The canvas point under the press: the rectangle's fixed corner
-    /// stays on it when the canvas scrolls.
-    start: CanvasPoint,
-    /// Where the mouse is now, on screen: the rectangle's other corner.
-    end: Point<Pixels>,
-    /// Whether the mouse moved far enough for the press to be a rectangle.
-    is_drawn: bool,
-    /// The cards selected before, kept with Shift.
-    kept_selection: Vec<DocumentId>,
+/// A board as it was last looked at.
+#[derive(Debug)]
+struct SeenBoard {
+    /// The workspace's revision when the board last changed.
+    version: u64,
+    /// The last revision at which the board was still this one.
+    revision: u64,
+    /// A copy of it, its strokes shared.
+    board: Whiteboard,
 }
 
 /// The whiteboard shown in the window.
@@ -214,98 +160,281 @@ pub(super) struct WhiteboardView {
     pub(super) id: DocumentId,
     /// What part of it the window shows.
     pub(super) camera: Camera,
-    /// A press on a card, if any.
-    press: Option<CardPress>,
-    /// A press on the empty canvas, or the rectangle it became, if any.
-    marquee: Option<CardMarquee>,
+    /// The tool in hand.
+    pub(super) tool: BoardTool,
+    /// What the held button is doing.
+    pub(super) gesture: Option<BoardGesture>,
+    /// The board as the gesture going on changes it, drawn instead of the
+    /// workspace's.
+    preview: Option<Rc<Whiteboard>>,
+    /// Goes up with each new preview: tells [`DrawnBoard`] to follow.
+    preview_version: u64,
+    /// Where the mouse was seen last over the board, on screen.
+    pub(super) pointer: Option<Point<Pixels>>,
     /// Where the canvas was drawn last, on screen: what turns the mouse's
     /// pixels into canvas points.
-    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where the toolbar was drawn last: nothing is dropped on it.
+    pub(super) toolbar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The title's field while the board is renamed.
     pub(super) title_field: Option<TextField>,
-    /// The selected cards' documents, in the order they were selected.
-    pub(super) selected_cards: Vec<DocumentId>,
-    /// The cards' menu, while it is open.
-    card_menu: Option<CardMenu>,
+    /// What is selected, in the order it was.
+    pub(super) selected: Vec<ElementId>,
+    /// The text of an element being typed.
+    pub(super) text_editing: Option<BoardTextEditing>,
+    /// The selection's menu, while it is open.
+    pub(super) menu: Option<SelectionMenu>,
+    /// The list open above the toolbar or the zoom menu.
+    pub(super) popover: Option<BoardPopover>,
+    /// The field of an image's address, in the files' list.
+    pub(super) image_address: Option<TextField>,
+    /// The scene being renamed, in the scenes' list.
+    pub(super) scene_name: Option<(SceneId, TextField)>,
+    /// Where the "Link" tool was clicked, while its palette is open.
+    pub(super) link_place: Option<CanvasPoint>,
+    /// The board as last looked at (see [`WhiteboardView::board_version`]).
+    last_seen: RefCell<Option<SeenBoard>>,
+    /// The board centre, with the board's version it was worked out at
+    /// (see `Editor::board_centre`).
+    pub(super) centre: Cell<Option<(u64, CanvasPoint)>>,
+    /// What the board draws, kept between frames.
+    pub(super) drawn: Rc<RefCell<DrawnBoard>>,
+    /// Where the documents shown by their content are scrolled.
+    pub(super) content_scrolls: Rc<RefCell<HashMap<ElementId, ContentScroll>>>,
+    /// What can be clicked in them, where the last frame drew it.
+    pub(super) content_targets: Rc<RefCell<Vec<ContentTarget>>>,
     /// The zoom menu in the bottom-right corner.
     pub(super) zoom_menu: ZoomMenu,
-}
-
-/// The menu of the selected cards, while it is open.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct CardMenu {
-    /// Where its top-left corner is, in the window.
-    position: Point<Pixels>,
-    /// Its highlighted line, which Enter picks: the first one from the
-    /// start when the keyboard opened the menu, none until Up or Down when
-    /// the mouse did.
-    highlighted_line: Option<CardMenuLine>,
-}
-
-/// A line of the cards' menu, in its order from the top.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CardMenuLine {
-    CollapseToPage,
-    MoveTo,
-    Export,
-    MoveToBin,
-}
-
-impl CardMenuLine {
-    /// Every line, from the top.
-    const ALL: [Self; 4] = [
-        Self::CollapseToPage,
-        Self::MoveTo,
-        Self::Export,
-        Self::MoveToBin,
-    ];
-
-    /// The line's place from the top, starting at 0.
-    fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|&line| line == self)
-            .unwrap_or_default()
-    }
-
-    /// The line below (`moving_down`) or above, wrapping around.
-    fn next(self, moving_down: bool) -> Self {
-        let count = Self::ALL.len();
-        let index = if moving_down {
-            (self.index() + 1) % count
-        } else {
-            (self.index() + count - 1) % count
-        };
-        Self::ALL[index]
-    }
+    /// Whether the pointer is on the scenes' button or its list.
+    pub(super) scenes_are_hovered: bool,
+    /// What shows over the elements for a moment.
+    pub(super) marks: BoardMarks,
+    /// The element under the pointer, or next to it on its way to one of
+    /// its dots, when arrows can start from it.
+    pub(super) hovered_element: Option<ElementId>,
+    /// What to glide to once the board has been drawn: a link leads to a
+    /// place of a board that was just opened.
+    pub(super) frame_to_show: Option<CanvasRect>,
 }
 
 impl WhiteboardView {
+    /// A number that changes with `board`, the saved one, and not with the
+    /// rest of the workspace: typing in a page beside a big board works
+    /// nothing out again. `revision` is the workspace's: while it stays the
+    /// same, the board isn't even compared.
+    pub(super) fn board_version(&self, board: &Whiteboard, revision: u64) -> u64 {
+        let mut last_seen = self.last_seen.borrow_mut();
+        match last_seen.as_mut() {
+            Some(seen) if seen.revision == revision => {}
+            // The strokes are shared with the copy: comparing them is quick.
+            Some(seen) if seen.board == *board => seen.revision = revision,
+            _ => {
+                *last_seen = Some(SeenBoard {
+                    version: revision,
+                    revision,
+                    board: board.clone(),
+                });
+            }
+        }
+        last_seen.as_ref().map_or(revision, |seen| seen.version)
+    }
+
+    /// The frame number `frame` (from 1) of `--scroll-test`: an eighth of
+    /// the frames go down the board, then the view zooms all the way out,
+    /// back in, and goes up again. A whole board seen from afar is what
+    /// draws the most.
+    pub(super) fn run_scroll_test_step(&mut self, frame: usize) {
+        let eighth = SCROLL_TEST_FRAMES / 8;
+        let zooming_frames = eighth * 3;
+        let furthest = theme::WHITEBOARD_ZOOM_RANGE.0;
+        let factor = furthest.powf(1. / zooming_frames as f32);
+        let Some(bounds) = self.canvas_bounds.get() else {
+            return;
+        };
+        if frame <= eighth {
+            self.camera.pan(point(0., -SCROLL_TEST_STEP));
+        } else if frame <= eighth + zooming_frames {
+            self.camera.zoom_around(factor, bounds.center(), bounds);
+        } else if frame <= eighth + 2 * zooming_frames {
+            self.camera
+                .zoom_around(1. / factor, bounds.center(), bounds);
+        } else {
+            self.camera.pan(point(0., SCROLL_TEST_STEP));
+        }
+    }
+
     /// Where the canvas was drawn last, on screen; `None` before the first
     /// frame.
     pub(super) fn canvas_bounds(&self) -> Option<Bounds<Pixels>> {
         self.canvas_bounds.get()
     }
 
+    /// The versions of what is drawn: the saved board's, and the one of the
+    /// change going on.
+    pub(super) fn drawn_versions(&self, saved_board: &Whiteboard, revision: u64) -> (u64, u64) {
+        (
+            self.board_version(saved_board, revision),
+            self.preview_version,
+        )
+    }
+
+    /// The part of the canvas on screen, with some room around. Everything
+    /// before the first frame.
+    pub(super) fn seen_rect(&self) -> CanvasRect {
+        /// More than any board holds, without reaching the numbers where
+        /// positions lose their precision.
+        const EVERYWHERE: f32 = 1e7;
+        match self.canvas_bounds.get() {
+            Some(bounds) => CanvasRect::new(
+                self.camera.origin,
+                CanvasSize::new(
+                    f32::from(bounds.size.width) / self.camera.zoom,
+                    f32::from(bounds.size.height) / self.camera.zoom,
+                ),
+            )
+            .grown_by(theme::DOT_PITCH),
+            None => CanvasRect::new(
+                CanvasPoint::new(-EVERYWHERE, -EVERYWHERE),
+                CanvasSize::new(2. * EVERYWHERE, 2. * EVERYWHERE),
+            ),
+        }
+    }
+
+    /// The board as drawn while it isn't the saved one: changed by the
+    /// gesture going on, or by the text being typed.
+    pub(super) fn preview(&self) -> Option<&Whiteboard> {
+        self.preview.as_deref()
+    }
+
+    /// Draws `preview` from now on, or the workspace's board again.
+    pub(super) fn set_preview(&mut self, preview: Option<Rc<Whiteboard>>) {
+        if preview.is_some() || self.preview.is_some() {
+            self.preview = preview;
+            self.preview_version += 1;
+        }
+    }
+
+    /// The field that takes the typing (see `Editor::whiteboard_field`).
+    pub(super) fn field_mut(&mut self) -> Option<&mut TextField> {
+        self.title_field
+            .as_mut()
+            .or_else(|| self.text_editing.as_mut().map(|editing| &mut editing.field))
+            .or_else(|| self.scene_name.as_mut().map(|(_, field)| field))
+            .or(self.image_address.as_mut())
+    }
+
     fn new(id: DocumentId, camera: Camera) -> Self {
         Self {
             id,
             camera,
-            press: None,
-            marquee: None,
+            tool: BoardTool::default(),
+            gesture: None,
+            preview: None,
+            preview_version: 0,
+            pointer: None,
             canvas_bounds: Rc::default(),
+            toolbar_bounds: Rc::default(),
             title_field: None,
-            selected_cards: Vec::new(),
-            card_menu: None,
+            selected: Vec::new(),
+            text_editing: None,
+            menu: None,
+            popover: None,
+            image_address: None,
+            scene_name: None,
+            link_place: None,
+            last_seen: RefCell::new(None),
+            centre: Cell::new(None),
+            drawn: Rc::default(),
+            content_scrolls: Rc::default(),
+            content_targets: Rc::default(),
             zoom_menu: ZoomMenu::default(),
+            scenes_are_hovered: false,
+            marks: BoardMarks::default(),
+            hovered_element: None,
+            frame_to_show: None,
         }
     }
 }
 
 impl Editor {
-    /// The board's title field, while the board is renamed.
-    pub(super) fn whiteboard_title_field(&self) -> Option<&TextField> {
-        self.pane.whiteboard.as_ref()?.title_field.as_ref()
+    /// Opens the first whiteboard of the sidebar, for `--stress-whiteboard`.
+    pub fn open_first_whiteboard(&mut self, cx: &mut Context<Self>) {
+        let board = self
+            .workspace
+            .root_documents()
+            .iter()
+            .copied()
+            .find(|&document| self.workspace.whiteboard(document).is_some());
+        if let Some(board) = board {
+            self.open_document(board, cx);
+        }
+    }
+
+    /// The field of the board that takes the typing, if any: its title, the
+    /// text of an element, the name of a scene or an image's address.
+    pub(super) fn whiteboard_field(&self) -> Option<&TextField> {
+        let view = self.pane.whiteboard.as_ref()?;
+        view.title_field
+            .as_ref()
+            .or_else(|| view.text_editing.as_ref().map(|editing| &editing.field))
+            .or_else(|| view.scene_name.as_ref().map(|(_, field)| field))
+            .or(view.image_address.as_ref())
+    }
+
+    /// Whether a letter typed now takes a tool of the board: nothing else
+    /// has the keyboard.
+    pub(super) fn board_has_keys(&self) -> bool {
+        self.shows_whiteboard()
+            && !self.panel_has_focus
+            && !self.keys_go_to_page()
+            && !self.typing_goes_to_field()
+            && self.confirmation.is_none()
+    }
+
+    /// The actions that take a tool of the board by its letter, and the one
+    /// that frames the selection.
+    pub(super) fn with_board_tool_actions(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let straight_line = |has_head| BoardTool::Arrow {
+            route: ConnectorRoute::Straight,
+            has_head,
+        };
+        root.on_action(cx.listener(|editor, _: &super::TakePointer, _, cx| {
+            editor.take_board_tool(BoardTool::Select, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeText, _, cx| {
+            editor.take_board_tool(BoardTool::Text, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeRectangle, _, cx| {
+            editor.take_board_tool(BoardTool::Shape(ShapeForm::Rectangle), cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeEllipse, _, cx| {
+            editor.take_board_tool(BoardTool::Shape(ShapeForm::Ellipse), cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeArrow, _, cx| {
+            let arrow = BoardTool::Arrow {
+                route: editor.board_options.arrow_route,
+                has_head: true,
+            };
+            editor.take_board_tool(arrow, cx);
+        }))
+        .on_action(cx.listener(move |editor, _: &super::TakeLine, _, cx| {
+            editor.take_board_tool(straight_line(false), cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeSection, _, cx| {
+            editor.take_board_tool(BoardTool::Section, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakePen, _, cx| {
+            editor.take_board_tool(BoardTool::Write(StrokeTool::Pen), cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeHighlighter, _, cx| {
+            editor.take_board_tool(BoardTool::Write(StrokeTool::Highlighter), cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeEraser, _, cx| {
+            editor.take_board_tool(BoardTool::Eraser, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::FrameSelection, _, cx| {
+            editor.focus_board_selection(cx);
+        }))
     }
 
     /// Whether a whiteboard fills the window instead of a page.
@@ -328,7 +457,7 @@ impl Editor {
         self.leave_whiteboard();
         // Opened for the first time, the canvas's origin is right of a
         // pinned sidebar, not under it.
-        let free_left = self.sidebar_motion.layout().page_left - theme::PAGE_INSET;
+        let free_left = self.sidebar_motion.board_free_left();
         let camera = self
             .whiteboard_cameras
             .get(&board)
@@ -352,7 +481,7 @@ impl Editor {
 
     /// Starts an undo step for a change made on the board: undo brings the
     /// window back to the board, not to a page.
-    fn start_whiteboard_undo_step(&mut self, board: DocumentId) {
+    pub(super) fn start_whiteboard_undo_step(&mut self, board: DocumentId) {
         self.workspace.start_undo_step(
             PageCaret {
                 page: board,
@@ -380,35 +509,6 @@ impl Editor {
             .create_sub_whiteboard(parent, block_index, "")
         {
             self.open_document(board, cx);
-            self.start_renaming_whiteboard(cx);
-        }
-    }
-
-    /// The toolbar's buttons: creates a document of `kind` at the centre of
-    /// the view, then opens it, ready for its title. Back returns to the
-    /// board.
-    fn create_on_shown_whiteboard(&mut self, kind: DocumentKind, cx: &mut Context<Self>) {
-        let Some(view) = &self.pane.whiteboard else {
-            return;
-        };
-        let board = view.id;
-        let center = match view.canvas_bounds.get() {
-            Some(bounds) => view.camera.to_canvas(bounds.center(), bounds),
-            None => CanvasPoint::default(),
-        };
-        let corner = CanvasPoint::new(
-            center.x - theme::WHITEBOARD_CARD_WIDTH / 2.,
-            center.y - theme::WHITEBOARD_CARD_HEIGHT / 2.,
-        );
-        self.start_whiteboard_undo_step(board);
-        let Some(document) = self.workspace.create_on_whiteboard(board, kind, "", corner) else {
-            return cx.notify();
-        };
-        if kind == DocumentKind::Database {
-            return self.open_new_database(document, cx);
-        }
-        self.open_document(document, cx);
-        if kind == DocumentKind::Whiteboard {
             self.start_renaming_whiteboard(cx);
         }
     }
@@ -482,17 +582,32 @@ impl Editor {
             ),
         };
         view.zoom_menu.stop_glide();
+        let zoom = view.camera.zoom;
+        let content_under_pointer = view
+            .canvas_point(event.position)
+            .zip(self.workspace.whiteboard(view.id))
+            .and_then(|(point, board)| board.element_at(point, 0.))
+            // A document's content scrolls once it is selected, alone:
+            // moving over the board never stops on one.
+            .filter(|element| view.selected == [*element]);
         if event.modifiers.platform {
             let factor = (delta.y * SCROLL_ZOOM_SPEED).exp();
+            let pitch_before = DotSpacing::at_zoom(view.camera.zoom).pitch;
             view.camera.zoom_around(factor, event.position, bounds);
+            tick_on_new_dot_spacing(pitch_before, view.camera.zoom, cx);
         } else {
-            view.camera.pan(delta);
+            let scrolled = content_under_pointer.is_some_and(|element| {
+                view.scroll_content(element, point(delta.x / zoom, delta.y / zoom))
+            });
+            if !scrolled {
+                view.camera.pan(delta);
+            }
         }
         // The canvas takes every gesture: never a swipe between documents.
         self.scroll_moved_content_sideways = true;
         // A rectangle being drawn stays on the canvas: what it touches
         // changes as the canvas moves under the pointer.
-        self.select_cards_in_marquee(cx);
+        self.select_in_marquee();
         cx.notify();
     }
 
@@ -505,637 +620,37 @@ impl Editor {
             return;
         };
         view.zoom_menu.stop_glide();
+        let pitch_before = DotSpacing::at_zoom(view.camera.zoom).pitch;
         view.camera
             .zoom_around(1. + event.delta, event.position, bounds);
-        cx.notify();
-    }
-
-    /// A press on a card: a drag may start. Two clicks open its document.
-    fn on_card_mouse_down(
-        &mut self,
-        document: DocumentId,
-        card_start: CanvasPoint,
-        event: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_fields(cx);
-        if event.click_count >= 2 {
-            if let Some(view) = &mut self.pane.whiteboard {
-                view.press = None;
-            }
-            return self.open_document(document, cx);
-        }
-        if let Some(view) = &mut self.pane.whiteboard {
-            view.card_menu = None;
-            if event.modifiers.shift {
-                // Shift+click selects; it never drags.
-                if let Some(index) = view
-                    .selected_cards
-                    .iter()
-                    .position(|&each| each == document)
-                {
-                    view.selected_cards.remove(index);
-                } else {
-                    view.selected_cards.push(document);
-                }
-                return cx.notify();
-            }
-            if !view.selected_cards.contains(&document) {
-                view.selected_cards.clear();
-            }
-            let moves_selection = view.selected_cards.len() > 1;
-            view.press = Some(CardPress {
-                document,
-                pressed_at: event.position,
-                card_start,
-                dragged_to: None,
-                position: event.position,
-                over_sidebar: false,
-                tree_drop: None,
-                moves_selection,
-            });
-        }
-        cx.notify();
-    }
-
-    /// A right-click on a card: selects it, unless it is already selected
-    /// with others, and opens the cards' menu at the pointer.
-    fn on_card_right_mouse_down(
-        &mut self,
-        document: DocumentId,
-        event: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_fields(cx);
-        // Every line of the cards' menu but "Export…" changes the board:
-        // a read-only workspace only selects the card.
-        let read_only = self.is_read_only();
-        if let Some(view) = &mut self.pane.whiteboard {
-            if !view.selected_cards.contains(&document) {
-                view.selected_cards = vec![document];
-            }
-            view.press = None;
-            if read_only {
-                return cx.notify();
-            }
-            view.card_menu = Some(CardMenu {
-                position: event.position,
-                highlighted_line: None,
-            });
-        }
-        cx.notify();
-    }
-
-    /// A press on the canvas, outside the cards: leaves the selection
-    /// (unless Shift is held) and may become a selection rectangle.
-    fn on_canvas_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        self.close_fields(cx);
-        let kept_selection = if event.modifiers.shift {
-            self.pane
-                .whiteboard
-                .as_ref()
-                .map(|view| view.selected_cards.clone())
-                .unwrap_or_default()
-        } else {
-            self.clear_card_selection(cx);
-            Vec::new()
-        };
-        let Some(view) = &mut self.pane.whiteboard else {
-            return;
-        };
-        view.card_menu = None;
-        let Some(bounds) = view.canvas_bounds.get() else {
-            return cx.notify();
-        };
-        if event.click_count == 1 {
-            view.marquee = Some(CardMarquee {
-                pressed_at: event.position,
-                start: view.camera.to_canvas(event.position, bounds),
-                end: event.position,
-                is_drawn: false,
-                kept_selection,
-            });
-        }
-        cx.notify();
-    }
-
-    /// Whether the empty canvas is pressed, or a rectangle drawn: the
-    /// window's mouse moves go to it.
-    pub(super) fn has_card_marquee(&self) -> bool {
-        self.pane
-            .whiteboard
-            .as_ref()
-            .is_some_and(|view| view.marquee.is_some())
-    }
-
-    /// The mouse moves with the empty canvas pressed: far enough, the press
-    /// becomes a rectangle, which selects the cards it touches.
-    pub(super) fn update_card_marquee(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return;
-        };
-        let Some(marquee) = &mut view.marquee else {
-            return;
-        };
-        if event.pressed_button != Some(MouseButton::Left) {
-            // The release was missed (outside the window).
-            view.marquee = None;
-            return cx.notify();
-        }
-        marquee.end = event.position;
-        let moved = event.position - marquee.pressed_at;
-        if !marquee.is_drawn && f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START_DISTANCE {
-            return;
-        }
-        marquee.is_drawn = true;
-        self.select_cards_in_marquee(cx);
-    }
-
-    /// Selects the cards that the rectangle touches, after the cards kept
-    /// with Shift. Called when the mouse moves and when the canvas scrolls
-    /// under the rectangle.
-    fn select_cards_in_marquee(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &self.pane.whiteboard else {
-            return;
-        };
-        let Some(marquee) = view.marquee.as_ref().filter(|marquee| marquee.is_drawn) else {
-            return;
-        };
-        let (Some(board), Some(bounds)) =
-            (self.workspace.whiteboard(view.id), view.canvas_bounds.get())
-        else {
-            return;
-        };
-        let end = view.camera.to_canvas(marquee.end, bounds);
-        let mut selected = marquee.kept_selection.clone();
-        for document in cards_touching(board, marquee.start, end) {
-            if !selected.contains(&document) {
-                selected.push(document);
-            }
-        }
-        if let Some(view) = &mut self.pane.whiteboard
-            && view.selected_cards != selected
-        {
-            view.selected_cards = selected;
-        }
-        cx.notify();
-    }
-
-    /// The button was released or Escape pressed: the rectangle goes away,
-    /// the cards stay selected. Returns `false` when no rectangle was
-    /// drawn (a click on the canvas, or nothing).
-    pub(super) fn finish_card_marquee(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return false;
-        };
-        let Some(marquee) = view.marquee.take() else {
-            return false;
-        };
-        cx.notify();
-        marquee.is_drawn
-    }
-
-    /// Escape on a board: closes the cards' menu, or else leaves the
-    /// selection. Returns `false` when there was neither.
-    pub(super) fn escape_card_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return false;
-        };
-        if view.card_menu.take().is_some() {
-            cx.notify();
-            return true;
-        }
-        self.clear_card_selection(cx)
-    }
-
-    /// Leaves the cards' selection and closes their menu. Returns `false`
-    /// when no card was selected.
-    fn clear_card_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return false;
-        };
-        view.card_menu = None;
-        if view.selected_cards.is_empty() {
-            return false;
-        }
-        view.selected_cards.clear();
-        cx.notify();
-        true
-    }
-
-    /// Cmd+/ on a board: opens the selected cards' menu under the last
-    /// selected card, its line highlighted, or closes it when open. Does
-    /// nothing without a selected card.
-    pub(super) fn toggle_card_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &self.pane.whiteboard else {
-            return;
-        };
-        if view.card_menu.is_some() {
-            if let Some(view) = &mut self.pane.whiteboard {
-                view.card_menu = None;
-            }
-            return cx.notify();
-        }
-        let Some(position) = self.card_menu_position_under_selection() else {
-            return;
-        };
-        if self.is_read_only() {
-            return;
-        }
-        if let Some(view) = &mut self.pane.whiteboard {
-            view.card_menu = Some(CardMenu {
-                position,
-                highlighted_line: Some(CardMenuLine::CollapseToPage),
-            });
-        }
-        cx.notify();
-    }
-
-    /// Where the keyboard opens the cards' menu: under the last selected
-    /// card, at its left edge. `None` without a selected card on the board,
-    /// or before the canvas was drawn.
-    fn card_menu_position_under_selection(&self) -> Option<Point<Pixels>> {
-        let view = self.pane.whiteboard.as_ref()?;
-        let last_selected = *view.selected_cards.last()?;
-        let board = self.workspace.whiteboard(view.id)?;
-        let card = board
-            .cards
-            .iter()
-            .find(|card| card.document() == Some(last_selected))?;
-        let canvas = view.canvas_bounds()?;
-        let corner = canvas.origin + view.camera.to_view(card.position);
-        let card_height = px(theme::WHITEBOARD_CARD_HEIGHT * view.camera.zoom);
-        Some(point(
-            corner.x,
-            corner.y + card_height + px(theme::SUBMENU_GAP),
-        ))
-    }
-
-    /// Up or Down while the cards' menu is open: highlights the line below
-    /// (`moving_down`) or above, the first or the last one when none was.
-    /// Returns `false` when the menu isn't open (or a field has the
-    /// keyboard).
-    pub(super) fn move_card_menu_highlight(
-        &mut self,
-        moving_down: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.has_focused_field() {
-            return false;
-        }
-        let Some(menu) = self
-            .pane
-            .whiteboard
-            .as_mut()
-            .and_then(|view| view.card_menu.as_mut())
-        else {
-            return false;
-        };
-        menu.highlighted_line = Some(match menu.highlighted_line {
-            Some(line) => line.next(moving_down),
-            None if moving_down => CardMenuLine::CollapseToPage,
-            None => CardMenuLine::MoveToBin,
-        });
-        cx.notify();
-        true
-    }
-
-    /// Enter while the cards' menu is open: picks its highlighted line.
-    /// Returns `false` when the menu isn't open (or a field has the
-    /// keyboard).
-    pub(super) fn pick_highlighted_card_menu_line(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.has_focused_field() {
-            return false;
-        }
-        let Some(menu) = self
-            .pane
-            .whiteboard
-            .as_ref()
-            .and_then(|view| view.card_menu)
-        else {
-            return false;
-        };
-        match menu.highlighted_line {
-            Some(CardMenuLine::CollapseToPage) => self.collapse_selected_cards_to_page(cx),
-            Some(CardMenuLine::MoveTo) => self.open_move_cards_palette(menu.position, cx),
-            Some(CardMenuLine::Export) => self.export_selected_cards(cx),
-            Some(CardMenuLine::MoveToBin) => {
-                self.trash_selected_cards(cx);
-            }
-            None => {}
-        }
-        true
-    }
-
-    /// "Export…" on the selected cards (ADR 0032): their documents, with
-    /// what they hold.
-    fn export_selected_cards(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return;
-        };
-        view.card_menu = None;
-        let documents = view.selected_cards.clone();
-        if !documents.is_empty() {
-            self.open_export_dialog_for_documents(documents, cx);
-        }
-    }
-
-    /// "Collapse to page" on the selected cards (ADR 0028): their documents
-    /// go into a new page, whose card takes the first card's place, and the
-    /// new page opens, ready for its title. One undo step puts everything
-    /// back.
-    fn collapse_selected_cards_to_page(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return;
-        };
-        let board = view.id;
-        let selected = std::mem::take(&mut view.selected_cards);
-        view.card_menu = None;
-        if selected.is_empty() {
-            return cx.notify();
-        }
-        self.start_whiteboard_undo_step(board);
-        match self.workspace.collapse_cards_to_page(board, &selected) {
-            Some(new_page) => self.open_document(new_page, cx),
-            None => cx.notify(),
-        }
-    }
-
-    /// The selected cards' documents in the order of the cards (the
-    /// sidebar's order), which is the order they keep when moved together.
-    pub(super) fn selected_cards_in_card_order(&self) -> Vec<DocumentId> {
-        let Some(view) = &self.pane.whiteboard else {
-            return Vec::new();
-        };
-        self.workspace
-            .info(view.id)
-            .map(|board| {
-                board
-                    .children
-                    .iter()
-                    .copied()
-                    .filter(|document| view.selected_cards.contains(document))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// "Move to" in the cards' menu: opens the palette that moves the
-    /// selected cards' documents, where the menu was. The cards stay
-    /// selected until they move.
-    fn open_move_cards_palette(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return;
-        };
-        view.card_menu = None;
-        if view.selected_cards.is_empty() {
-            return cx.notify();
-        }
-        self.open_page_palette(PalettePurpose::MoveSelectedCards, Some(position), cx);
-    }
-
-    /// Moves the selected cards' documents to `place`, in one undo step
-    /// that brings the window back to the board: they leave the board and
-    /// the selection.
-    pub(super) fn move_selected_cards_to(&mut self, place: PagePlace, cx: &mut Context<Self>) {
-        let Some(board) = self.pane.whiteboard.as_ref().map(|view| view.id) else {
-            return;
-        };
-        let documents = self.selected_cards_in_card_order();
-        if documents.is_empty() || documents.iter().any(|&page| self.refuses_for_import(page)) {
-            return cx.notify();
-        }
-        self.start_whiteboard_undo_step(board);
-        if self.workspace.move_pages(&documents, place) {
-            if let Some(view) = &mut self.pane.whiteboard {
-                view.selected_cards.clear();
-            }
-            if let PagePlace::Inside(new_parent) = place
-                && !self.expanded_in_sidebar.contains(&new_parent)
-            {
-                self.toggle_in_sidebar(new_parent, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    /// Delete or Backspace on a board, or "Move to Bin" in the cards' menu:
-    /// the selected cards' documents go to the Bin, in one undo step that
-    /// brings the window back to the board. Returns `false`, doing nothing,
-    /// without a selected card or when a field or the sidebar's tree has
-    /// the keyboard.
-    pub(super) fn trash_selected_cards(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.has_focused_field() || self.sidebar_keyboard_target().is_some() {
-            return false;
-        }
-        let Some(board) = self.pane.whiteboard.as_ref().map(|view| view.id) else {
-            return false;
-        };
-        let documents = self.selected_cards_in_card_order();
-        if documents.is_empty() {
-            return false;
-        }
-        if let Some(view) = &mut self.pane.whiteboard {
-            view.card_menu = None;
-        }
-        if documents.iter().any(|&page| self.refuses_for_import(page)) {
-            cx.notify();
-            return true;
-        }
-        self.start_whiteboard_undo_step(board);
-        for document in documents {
-            if let Some(trashed) = self.workspace.move_to_trash(document) {
-                self.after_page_left_the_tree(&trashed, cx);
-            }
-        }
-        if let Some(view) = &mut self.pane.whiteboard {
-            view.selected_cards.clear();
-        }
-        cx.notify();
-        true
-    }
-
-    /// Whether a card is pressed on the board: the window's mouse moves go
-    /// to it (they reach the window even over a floating sidebar).
-    pub(super) fn has_card_press(&self) -> bool {
-        self.pane
-            .whiteboard
-            .as_ref()
-            .is_some_and(|view| view.press.is_some())
-    }
-
-    /// The mouse moves with a card pressed: the card follows it, once it
-    /// moved far enough to be a drag. Over the sidebar, its document would
-    /// land in the tree instead.
-    pub(super) fn update_card_press(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        // A read-only workspace keeps its cards in place: the press stays a
-        // click.
-        if self.is_read_only() {
-            return;
-        }
-        let over_sidebar = self.pointer_is_on_sidebar(event.position);
-        let Some(view) = &mut self.pane.whiteboard else {
-            return;
-        };
-        let zoom = view.camera.zoom;
-        let Some(press) = &mut view.press else {
-            return;
-        };
-        if event.pressed_button != Some(MouseButton::Left) {
-            view.press = None;
-            return cx.notify();
-        }
-        let moved = event.position - press.pressed_at;
-        let distance = f32::from(moved.x).hypot(f32::from(moved.y));
-        if press.dragged_to.is_none() && distance < DRAG_START_DISTANCE {
-            return;
-        }
-        press.dragged_to = Some(CanvasPoint::new(
-            press.card_start.x + f32::from(moved.x) / zoom,
-            press.card_start.y + f32::from(moved.y) / zoom,
-        ));
-        press.position = event.position;
-        press.over_sidebar = over_sidebar;
-        let pressed = *press;
-        let documents = self.pressed_documents(pressed);
-        let tree_drop = over_sidebar
-            .then(|| self.sidebar_place_at(&documents, event.position))
-            .flatten();
-        if let Some(press) = self
-            .pane
-            .whiteboard
-            .as_mut()
-            .and_then(|view| view.press.as_mut())
-        {
-            press.tree_drop = tree_drop;
-        }
-        self.follow_tree_place(tree_drop.and_then(SidebarPlace::tree_place), cx);
-        if over_sidebar {
-            self.scroll_sidebar_near_edges(event.position.y);
-        }
-        cx.notify();
-    }
-
-    /// Escape while a card is dragged: it goes back to its place. Returns
-    /// `false` when no card was dragged.
-    pub(super) fn cancel_card_press(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.pane.whiteboard else {
-            return false;
-        };
-        let was_dragged = view
-            .press
-            .take()
-            .is_some_and(|press| press.dragged_to.is_some());
-        self.pending_unfold = None;
-        cx.notify();
-        was_dragged
-    }
-
-    /// The documents a press on a card carries: the whole selection, in
-    /// the cards' order, when the card is selected with others; else its
-    /// own document.
-    fn pressed_documents(&self, press: CardPress) -> Vec<DocumentId> {
-        if press.moves_selection {
-            self.selected_cards_in_card_order()
-        } else {
-            vec![press.document]
-        }
-    }
-
-    /// The documents of the cards dragged on the board, which the tree may
-    /// take; empty before the press became a drag.
-    pub(super) fn card_press_documents(&self) -> Vec<DocumentId> {
-        match self.pane.whiteboard.as_ref().and_then(|view| view.press) {
-            Some(press) if press.dragged_to.is_some() => self.pressed_documents(press),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Where the dragged card's document would land in the tree.
-    pub(super) fn card_press_tree_place(&self) -> Option<PagePlace> {
-        self.pane
-            .whiteboard
-            .as_ref()?
-            .press?
-            .tree_drop?
-            .tree_place()
-    }
-
-    /// Where the dragged cards' documents would land among the favourites.
-    pub(super) fn card_press_favourites_index(&self) -> Option<usize> {
-        self.pane
-            .whiteboard
-            .as_ref()?
-            .press?
-            .tree_drop?
-            .favourites_index()
-    }
-
-    /// Over the sidebar, the dragged cards' documents and the pointer, for
-    /// their label.
-    pub(super) fn card_press_label_place(&self) -> Option<(Vec<DocumentId>, Point<Pixels>)> {
-        let press = self.pane.whiteboard.as_ref()?.press?;
-        press
-            .over_sidebar
-            .then(|| (self.pressed_documents(press), press.position))
-    }
-
-    /// The mouse is released: a dragged card, or the selected cards dragged
-    /// with it, stay where they were dropped, in one undo step. A rectangle
-    /// goes away, its cards selected.
-    fn on_whiteboard_mouse_up(&mut self, cx: &mut Context<Self>) {
-        self.release_zoom_slider(cx);
-        self.finish_card_marquee(cx);
-        let Some(view) = &mut self.pane.whiteboard else {
-            return;
-        };
-        let board = view.id;
-        let Some(press) = view.press.take() else {
-            return;
-        };
-        self.pending_unfold = None;
-        if press.over_sidebar {
-            // Over the sidebar, the cards' documents go to the tree, or the
-            // cards stay where they were.
-            if let Some(place) = press.tree_drop {
-                let documents = self.pressed_documents(press);
-                // Only a move to the tree takes the cards off the board.
-                if place.tree_place().is_some()
-                    && let Some(view) = &mut self.pane.whiteboard
-                {
-                    view.selected_cards.retain(|each| !documents.contains(each));
-                }
-                self.drop_documents_in_sidebar(&documents, place, cx);
-            }
-        } else if press.moves_selection {
-            if let Some(offset) = press.drag_offset() {
-                let selected = self.selected_cards_in_card_order();
-                self.start_whiteboard_undo_step(board);
-                self.workspace
-                    .move_whiteboard_cards(board, &selected, offset);
-            }
-        } else if let Some(dropped_at) = press.dragged_to {
-            self.start_whiteboard_undo_step(board);
-            self.workspace
-                .move_whiteboard_card(board, press.document, dropped_at);
-        }
+        tick_on_new_dot_spacing(pitch_before, view.camera.zoom, cx);
         cx.notify();
     }
 
     // --- Drawing ----------------------------------------------------------------
 
-    /// The board: its canvas with its cards over the whole window, then its
-    /// title and its toolbar in the part from `free_left`, right of a
+    /// The board: its canvas with what it holds over the whole window, then
+    /// its toolbar in the part from `free_left`, right of a
     /// pinned sidebar.
     pub(super) fn render_whiteboard(&self, free_left: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.pane.whiteboard else {
             return div().into_any_element();
         };
-        let Some(board) = self.workspace.whiteboard(view.id) else {
+        let Some(saved_board) = self.workspace.whiteboard(view.id) else {
             return div().into_any_element();
         };
+        let board: &Whiteboard = view.preview.as_deref().unwrap_or(saved_board);
+        view.drawn.borrow_mut().refresh(
+            board,
+            view.drawn_versions(saved_board, self.workspace.revision()),
+        );
         let camera = view.camera;
         let canvas_bounds = view.canvas_bounds.clone();
+        let writes = matches!(view.tool, BoardTool::Write(_) | BoardTool::Eraser);
+        let cursor = match view.tool {
+            BoardTool::Select => CursorStyle::Arrow,
+            _ => CursorStyle::Crosshair,
+        };
         div()
             .id("whiteboard-canvas")
             .debug_selector(|| "whiteboard-canvas".to_string())
@@ -1144,126 +659,64 @@ impl Editor {
             .left_0()
             .size_full()
             .overflow_hidden()
+            .cursor(cursor)
+            // Each press and scroll belongs to the board, even while the
+            // side panel has the keyboard.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|editor, event: &MouseDownEvent, window, cx| {
-                    window.focus(&editor.focus_handle, cx);
-                    editor.on_canvas_mouse_down(event, cx);
+                    editor.on_board_mouse_down(event, window, cx);
                 }),
             )
-            .on_scroll(cx.listener(Self::on_whiteboard_scroll))
-            .on_pinch(cx.listener(Self::on_whiteboard_pinch))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|editor, event: &MouseDownEvent, window, cx| {
+                    window.focus(&editor.focus_handle, cx);
+                    editor.on_board_right_mouse_down(event, cx);
+                }),
+            )
+            .on_scroll(cx.listener(|editor, event: &ScrollEvent, window, cx| {
+                editor.with_pane(false, |editor| {
+                    editor.on_whiteboard_scroll(event, window, cx);
+                });
+            }))
+            .on_pinch(cx.listener(|editor, event: &PinchEvent, window, cx| {
+                editor.with_pane(false, |editor| {
+                    editor.on_whiteboard_pinch(event, window, cx);
+                });
+            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|editor, _, _, cx| editor.on_whiteboard_mouse_up(cx)),
+                cx.listener(|editor, _, _, cx| editor.finish_board_gesture(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|editor, _, _, cx| editor.on_whiteboard_mouse_up(cx)),
+                cx.listener(|editor, _, _, cx| editor.finish_board_gesture(cx)),
             )
+            .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
+                editor.drop_files_on_board(paths, window.mouse_position(), cx);
+            }))
             .child(dot_grid(camera, canvas_bounds))
             .children(
                 self.board_centre()
                     .map(|centre| board_centre_cross(camera, centre)),
             )
-            .children(self.render_cards(board, view, cx))
+            .children(self.render_board_parts(board, view, cx))
+            .children((!writes).then(|| self.render_selection(board, view, cx)))
+            .children(self.render_hovered_arrow_dots(board, view, cx))
+            .children(render_board_marks(board, view, cx))
+            .children(self.render_tool_ghost(view, cx))
             .children(self.render_card_drop_outline(view, cx))
-            .children(render_card_marquee(view, cx))
-            .child(self.render_whiteboard_title(board, view, free_left, cx))
-            // Every tool adds a document.
-            .when(!self.is_read_only(), |board| {
-                board.child(self.render_whiteboard_toolbar(free_left, cx))
+            .children(render_marquee(view, cx))
+            // Every tool changes the board.
+            .when(!self.is_read_only(), |canvas| {
+                canvas
+                    .children(self.render_style_bar(board, view, cx))
+                    .child(self.render_whiteboard_toolbar(free_left, cx))
             })
+            .children(self.render_scenes_button(saved_board, view, cx))
             .children(self.render_zoom_menu(cx))
             .into_any_element()
-    }
-
-    /// The cards, back to front; a dragged card is drawn where the mouse
-    /// holds it.
-    fn render_cards(
-        &self,
-        board: &Whiteboard,
-        view: &WhiteboardView,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let camera = view.camera;
-        let zoom = camera.zoom;
-        board
-            .cards
-            .iter()
-            .enumerate()
-            .filter_map(|(card_index, card)| {
-                let document = card.document()?;
-                let is_selected = view.selected_cards.contains(&document);
-                // Dragged alone, or with the selection it belongs to.
-                let press = view.press.filter(|press| {
-                    press.document == document || (press.moves_selection && is_selected)
-                });
-                // Over the sidebar, the card waits at its place, faded.
-                let leaves_for_tree = press.is_some_and(|press| press.over_sidebar);
-                let dragged_to = press
-                    .filter(|_| !leaves_for_tree)
-                    .and_then(|press| press.drag_offset())
-                    .map(|offset| card.position.moved_by(offset));
-                let corner = dragged_to.unwrap_or(card.position);
-                let card_start = card.position;
-                let screen_corner = camera.to_view(corner);
-                let info = self.workspace.info(document);
-                let title =
-                    displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-                let card_element = div()
-                    .id(("whiteboard-card", card_index))
-                    .debug_selector(move || format!("whiteboard-card-{card_index}"))
-                    .absolute()
-                    .left(screen_corner.x)
-                    .top(screen_corner.y)
-                    .w(px(theme::WHITEBOARD_CARD_WIDTH * zoom))
-                    .h(px(theme::WHITEBOARD_CARD_HEIGHT * zoom))
-                    .px(px(theme::WHITEBOARD_CARD_PADDING * zoom))
-                    .flex()
-                    .items_center()
-                    .gap(px(8. * zoom))
-                    .rounded(px(theme::WHITEBOARD_CARD_RADIUS * zoom))
-                    .bg(theme::palette(cx).surface)
-                    .border_1()
-                    .border_color(if dragged_to.is_some() || is_selected {
-                        theme::palette(cx).accent
-                    } else {
-                        theme::palette(cx).stroke
-                    })
-                    .text_size(px(theme::WHITEBOARD_CARD_TEXT_SIZE * zoom))
-                    .line_height(px(theme::WHITEBOARD_CARD_TEXT_SIZE * 1.3 * zoom))
-                    .overflow_hidden()
-                    .cursor(CursorStyle::PointingHand)
-                    .when(leaves_for_tree, |card| card.opacity(0.4))
-                    .child(div().flex_none().child(displayed_icon(info)))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            editor.on_card_mouse_down(document, card_start, event, cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            editor.on_card_right_mouse_down(document, event, cx);
-                        }),
-                    );
-                // Selected cards are tinted like selected blocks.
-                let card_element = card_element.when(is_selected, |card| {
-                    card.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .bg(theme::palette(cx).block_selection()),
-                    )
-                });
-                Some(card_element.into_any_element())
-            })
-            .collect()
     }
 
     /// Where a document dragged from the tree would land on the board: the
@@ -1292,285 +745,17 @@ impl Editor {
                 .into_any_element(),
         )
     }
-
-    /// The cards' menu, at the pointer, while it is open.
-    pub(super) fn render_card_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let view = self.pane.whiteboard.as_ref()?;
-        let card_menu = view.card_menu?;
-        let position = card_menu.position;
-        let title = match view.selected_cards.len() {
-            1 => "1 card".to_string(),
-            count => format!("{count} cards"),
-        };
-        let is_highlighted = |line: CardMenuLine| card_menu.highlighted_line == Some(line);
-        let collapse = menu::button(
-            "card-menu-collapse-to-page",
-            "icons/folder-input.svg",
-            "Collapse to page",
-            Shortcut::None,
-            cx,
-        )
-        .debug_selector(|| "card-menu-collapse-to-page".to_string())
-        .on_click(cx.listener(|editor, _, window, cx| {
-            window.focus(&editor.focus_handle, cx);
-            editor.collapse_selected_cards_to_page(cx);
-        }))
-        .when(is_highlighted(CardMenuLine::CollapseToPage), |line| {
-            line.bg(theme::palette(cx).hover)
-        });
-        let move_to = menu::button(
-            "card-menu-move-to",
-            "icons/folder-input.svg",
-            "Move to",
-            Shortcut::None,
-            cx,
-        )
-        .debug_selector(|| "card-menu-move-to".to_string())
-        .on_click(cx.listener(move |editor, _, window, cx| {
-            window.focus(&editor.focus_handle, cx);
-            editor.open_move_cards_palette(position, cx);
-        }))
-        .when(is_highlighted(CardMenuLine::MoveTo), |line| {
-            line.bg(theme::palette(cx).hover)
-        });
-        let export = menu::button(
-            "card-menu-export",
-            "icons/folder-output.svg",
-            "Export…",
-            Shortcut::None,
-            cx,
-        )
-        .debug_selector(|| "card-menu-export".to_string())
-        .on_click(cx.listener(|editor, _, _, cx| editor.export_selected_cards(cx)))
-        .when(is_highlighted(CardMenuLine::Export), |line| {
-            line.bg(theme::palette(cx).hover)
-        });
-        let export = self.with_menu_hover(export, ("card-menu", CardMenuLine::Export.index()), cx);
-        let bin_key = ("card-menu", CardMenuLine::MoveToBin.index());
-        let move_to_bin = menu::destructive_button(
-            "card-menu-move-to-bin",
-            "icons/trash-2.svg",
-            "Move to Bin",
-            Shortcut::Delete,
-            is_highlighted(CardMenuLine::MoveToBin) || self.menu_hover_amount(bin_key) >= 1.,
-            cx,
-        )
-        .debug_selector(|| "card-menu-move-to-bin".to_string())
-        .on_click(cx.listener(|editor, _, window, cx| {
-            window.focus(&editor.focus_handle, cx);
-            editor.trash_selected_cards(cx);
-        }))
-        .when(is_highlighted(CardMenuLine::MoveToBin), |line| {
-            line.bg(theme::palette(cx).hover)
-        });
-        let collapse = self.with_menu_hover(
-            collapse,
-            ("card-menu", CardMenuLine::CollapseToPage.index()),
-            cx,
-        );
-        let move_to =
-            self.with_menu_hover(move_to, ("card-menu", CardMenuLine::MoveTo.index()), cx);
-        let move_to_bin = self.with_menu_hover(move_to_bin, bin_key, cx);
-        let panel = menu::panel("card-menu", cx)
-            .debug_selector(|| "card-menu".to_string())
-            .child(self.popover_layers(cx))
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                if let Some(view) = &mut editor.pane.whiteboard
-                    && view.card_menu.take().is_some()
-                {
-                    cx.notify();
-                }
-            }))
-            .child(menu::title(title, cx))
-            .child(menu::group().child(collapse).child(move_to).child(export))
-            .child(menu::separator(cx))
-            .child(menu::group().child(move_to_bin));
-        Some(menu::at_position(position, menu::fade_in("card-menu-fade", panel)).into_any_element())
-    }
-
-    /// The board's icon and title, top left, under the top bar: a click
-    /// on the icon opens the icon picker, a click on the title renames the
-    /// board.
-    fn render_whiteboard_title(
-        &self,
-        board: &Whiteboard,
-        view: &WhiteboardView,
-        free_left: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let board_id = view.id;
-        let icon = div()
-            .id("whiteboard-icon")
-            .debug_selector(|| "whiteboard-icon".to_string())
-            .size(px(30.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .text_size(px(20.))
-            .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::palette(cx).hover))
-            .child(displayed_icon(self.workspace.info(board_id)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                window.focus(&editor.focus_handle, cx);
-                editor.open_icon_picker(board_id, window.mouse_position(), cx);
-            }));
-        let title = match &view.title_field {
-            Some(field) => {
-                field.render(div().flex().items_center().min_w(px(120.)), "Untitled", cx)
-            }
-            None if board.title.is_empty() => div()
-                .text_color(theme::palette(cx).placeholder)
-                .child("Untitled")
-                .into_any_element(),
-            None => div()
-                .truncate()
-                .child(board.title.clone())
-                .into_any_element(),
-        };
-        let title = div()
-            .id("whiteboard-title")
-            .debug_selector(|| "whiteboard-title".to_string())
-            .min_w_0()
-            .px(px(6.))
-            .rounded(px(6.))
-            .cursor(CursorStyle::IBeam)
-            .hover(|style| style.bg(theme::palette(cx).hover))
-            .child(title)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                if editor.finish_renaming_whiteboard() {
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(|editor, _, window, cx| {
-                let is_renaming = editor
-                    .pane
-                    .whiteboard
-                    .as_ref()
-                    .is_some_and(|view| view.title_field.is_some());
-                if !is_renaming {
-                    window.focus(&editor.focus_handle, cx);
-                    editor.start_renaming_whiteboard(cx);
-                }
-            }));
-        div()
-            .absolute()
-            .top(px(theme::WHITEBOARD_TITLE_TOP + self.tab_bar_room()))
-            .left(px(free_left + theme::WHITEBOARD_TITLE_LEFT))
-            .max_w(px(480.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .text_size(px(22.))
-            .line_height(px(30.))
-            .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .child(icon)
-            .child(title)
-            .into_any_element()
-    }
-
-    /// The toolbar at the bottom: a new page, database or whiteboard.
-    fn render_whiteboard_toolbar(&self, free_left: f32, cx: &mut Context<Self>) -> AnyElement {
-        let tool = |id: &'static str, icon: &'static str, label: &'static str, kind| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .h(px(32.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(8.))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::palette(cx).hover))
-                .child(
-                    gpui::svg()
-                        .path(icon)
-                        .size(px(16.))
-                        .text_color(theme::palette(cx).text),
-                )
-                .child(label)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |editor, _, window, cx| {
-                    window.focus(&editor.focus_handle, cx);
-                    editor.create_on_shown_whiteboard(kind, cx);
-                }))
-        };
-        div()
-            .absolute()
-            .bottom(px(20.))
-            .left(px(free_left))
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .p(px(4.))
-                    .rounded(px(12.))
-                    .bg(theme::palette(cx).surface)
-                    .border_1()
-                    .border_color(theme::palette(cx).stroke)
-                    .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
-                    .text_size(px(14.))
-                    .child(tool(
-                        "whiteboard-new-page",
-                        "icons/file.svg",
-                        "Page",
-                        DocumentKind::Page,
-                    ))
-                    .child(tool(
-                        "whiteboard-new-database",
-                        "icons/database.svg",
-                        "Database",
-                        DocumentKind::Database,
-                    ))
-                    .child(tool(
-                        "whiteboard-new-whiteboard",
-                        "icons/presentation.svg",
-                        "Whiteboard",
-                        DocumentKind::Whiteboard,
-                    )),
-            )
-            .into_any_element()
-    }
-}
-
-/// The documents of the cards that the rectangle between `corner` and
-/// `opposite_corner` touches, even by an edge, in the order of the cards.
-/// The corners may be given in any order.
-fn cards_touching(
-    board: &Whiteboard,
-    corner: CanvasPoint,
-    opposite_corner: CanvasPoint,
-) -> Vec<DocumentId> {
-    let left = corner.x.min(opposite_corner.x);
-    let right = corner.x.max(opposite_corner.x);
-    let top = corner.y.min(opposite_corner.y);
-    let bottom = corner.y.max(opposite_corner.y);
-    board
-        .cards
-        .iter()
-        .filter(|card| {
-            let card_right = card.position.x + theme::WHITEBOARD_CARD_WIDTH;
-            let card_bottom = card.position.y + theme::WHITEBOARD_CARD_HEIGHT;
-            card.position.x <= right
-                && card_right >= left
-                && card.position.y <= bottom
-                && card_bottom >= top
-        })
-        .filter_map(|card| card.document())
-        .collect()
 }
 
 /// The selection rectangle, while it is drawn: from the canvas point where
 /// it started (which follows the canvas when it scrolls) to the pointer.
-fn render_card_marquee(view: &WhiteboardView, cx: &gpui::App) -> Option<AnyElement> {
-    let marquee = view.marquee.as_ref().filter(|marquee| marquee.is_drawn)?;
+fn render_marquee(view: &WhiteboardView, cx: &gpui::App) -> Option<AnyElement> {
+    let Some(BoardGesture::Marquee(marquee)) = &view.gesture else {
+        return None;
+    };
+    if !marquee.is_drawn {
+        return None;
+    }
     let bounds = view.canvas_bounds.get()?;
     let start = view.camera.to_view(marquee.start);
     let end = marquee.end - bounds.origin;
@@ -1588,6 +773,15 @@ fn render_card_marquee(view: &WhiteboardView, cx: &gpui::App) -> Option<AnyEleme
             .rounded(px(2.))
             .into_any_element(),
     )
+}
+
+/// Plays a light click under the fingers when zooming to `zoom` changed
+/// the spacing of the dots from `pitch_before`: the grid stepped to a finer
+/// or a coarser one. Only the trackpad's gestures zoom through here.
+fn tick_on_new_dot_spacing(pitch_before: f32, zoom: f32, cx: &gpui::App) {
+    if DotSpacing::at_zoom(zoom).pitch != pitch_before {
+        crate::haptics::perform(crate::haptics::HapticFeedback::GridStep, cx);
+    }
 }
 
 /// How the board's dots are spread at a zoom: the canvas distance between
@@ -1670,8 +864,8 @@ fn dot_grid(camera: Camera, canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use atelier_core::{BlockKind, Workspace};
+pub(super) mod tests {
+    use atelier_core::{BlockKind, DocumentKind, Workspace};
     use gpui::{
         Entity, Modifiers, MouseDownEvent, MouseUpEvent, TestAppContext, TouchPhase,
         VisualTestContext, size,
@@ -1779,7 +973,7 @@ mod tests {
 
     /// A page "Notes" ("Hello" under its title), and a board "Board"
     /// holding a page "Kyoto" at the canvas's origin.
-    fn notes_and_board() -> (Workspace, DocumentId, DocumentId, DocumentId) {
+    pub(in crate::editor) fn notes_and_board() -> (Workspace, DocumentId, DocumentId, DocumentId) {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
         workspace.edit_page(notes, |page| page.blocks[1].text = "Hello".into());
@@ -1791,7 +985,7 @@ mod tests {
     }
 
     /// Opens the editor on "Notes", then the board.
-    fn open_board(
+    pub(in crate::editor) fn open_board(
         cx: &mut TestAppContext,
     ) -> (Entity<Editor>, &mut VisualTestContext, [DocumentId; 3]) {
         let (workspace, notes, board, kyoto) = notes_and_board();
@@ -1803,7 +997,7 @@ mod tests {
 
     /// Opens the board "Cities" with three cards, in this order: Kyoto,
     /// Osaka, Nara, side by side.
-    fn open_cities(
+    pub(in crate::editor) fn open_cities(
         cx: &mut TestAppContext,
     ) -> (Entity<Editor>, &mut VisualTestContext, [DocumentId; 4]) {
         let mut workspace = Workspace::new();
@@ -1816,8 +1010,8 @@ mod tests {
         };
         let cities = [
             place("Kyoto", 0.),
-            place("Osaka", 300.),
-            place("Nara", 600.),
+            place("Osaka", 306.),
+            place("Nara", 612.),
         ];
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         editor.update(cx, |editor, cx| editor.open_document(board, cx));
@@ -1825,7 +1019,43 @@ mod tests {
         (editor, cx, [board, cities[0], cities[1], cities[2]])
     }
 
-    fn center_of_card(card_index: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+    #[gpui::test]
+    fn pinching_clicks_lightly_each_time_the_dots_change_spacing(cx: &mut TestAppContext) {
+        let haptics = crate::haptics::HapticRecorder::install(cx);
+        let (editor, cx, _) = open_cities(cx);
+        let middle = cx.debug_bounds("whiteboard-canvas").unwrap().center();
+        let pinch = |delta: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(PinchEvent {
+                position: middle,
+                delta,
+                modifiers: Modifiers::none(),
+                phase: gpui::TouchPhase::Moved,
+            });
+            cx.run_until_parked();
+        };
+        let pitch = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                DotSpacing::at_zoom(editor.board_in_any_pane().unwrap().camera.zoom).pitch
+            })
+        };
+        // Small steps out, then back in: one click per change of spacing.
+        let mut changes = 0;
+        for delta in [-0.05; 40].into_iter().chain([0.05; 40]) {
+            let before = pitch(cx);
+            pinch(delta, cx);
+            changes += usize::from(pitch(cx) != before);
+        }
+        assert!(changes >= 2, "{changes}");
+        assert_eq!(
+            haptics.played(),
+            vec![crate::haptics::HapticFeedback::GridStep; changes]
+        );
+    }
+
+    pub(in crate::editor) fn center_of_card(
+        card_index: usize,
+        cx: &mut VisualTestContext,
+    ) -> Point<Pixels> {
         cx.run_until_parked();
         let selector: &'static str = match card_index {
             0 => "whiteboard-card-0",
@@ -1837,7 +1067,7 @@ mod tests {
             .center()
     }
 
-    fn shift_click_card(card_index: usize, cx: &mut VisualTestContext) {
+    pub(in crate::editor) fn shift_click_card(card_index: usize, cx: &mut VisualTestContext) {
         let center = center_of_card(card_index, cx);
         cx.simulate_click(center, Modifiers::shift());
     }
@@ -1848,9 +1078,14 @@ mod tests {
                 .pane
                 .whiteboard
                 .as_ref()
+                .map(|view| {
+                    let board = editor.workspace.whiteboard(view.id).unwrap();
+                    view.selected
+                        .iter()
+                        .filter_map(|&selected| board.element(selected)?.document())
+                        .collect()
+                })
                 .unwrap()
-                .selected_cards
-                .clone()
         })
     }
 
@@ -1867,11 +1102,13 @@ mod tests {
         cx: &mut VisualTestContext,
     ) -> CanvasPoint {
         editor.read_with(cx, |editor, _| {
-            editor.workspace.whiteboard(board).unwrap().cards[0].position
+            editor.workspace.whiteboard(board).unwrap().elements[0]
+                .frame
+                .origin
         })
     }
 
-    fn double_click(at: Point<Pixels>, cx: &mut VisualTestContext) {
+    pub(in crate::editor) fn double_click(at: Point<Pixels>, cx: &mut VisualTestContext) {
         cx.simulate_event(MouseDownEvent {
             button: MouseButton::Left,
             position: at,
@@ -1901,7 +1138,7 @@ mod tests {
             assert_eq!(info.title, "Ideas");
             assert!(editor.shows_whiteboard());
             assert!(
-                editor.whiteboard_title_field().is_none(),
+                editor.whiteboard_field().is_none(),
                 "Enter closes the field"
             );
             assert_eq!(
@@ -1949,6 +1186,7 @@ mod tests {
         let (editor, cx, [_, board, _]) = open_board(cx);
         let start = card_center(cx);
         let end = start + point(px(100.), px(50.));
+        // It falls on the grid, 18 apart.
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(
             start + point(px(30.), px(10.)),
@@ -1959,7 +1197,7 @@ mod tests {
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
         assert_eq!(
             card_position(&editor, board, cx),
-            CanvasPoint::new(100., 50.)
+            CanvasPoint::new(108., 54.)
         );
 
         cx.simulate_keystrokes("secondary-z");
@@ -2074,6 +1312,9 @@ mod tests {
     #[gpui::test]
     fn a_double_click_opens_the_card_and_back_returns_to_the_board(cx: &mut TestAppContext) {
         let (editor, cx, [_, board, kyoto]) = open_board(cx);
+        editor.update(cx, |editor, _| {
+            editor.board_options.pages_open = atelier_core::PageOpening::FullPage;
+        });
         let center = card_center(cx);
         // Moved around first: coming back finds the board framed the same.
         cx.simulate_event(ScrollEvent {
@@ -2096,58 +1337,6 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), board);
             assert_eq!(editor.pane.whiteboard.as_ref().unwrap().camera, framing);
-        });
-    }
-
-    #[gpui::test]
-    fn the_toolbar_adds_a_page_on_the_board_and_opens_it(cx: &mut TestAppContext) {
-        let (editor, cx, [_, board, kyoto]) = open_board(cx);
-        click("whiteboard-new-page", cx);
-        cx.simulate_input("Osaka");
-        editor.read_with(cx, |editor, _| {
-            let osaka = editor.history.current_document();
-            assert_eq!(editor.workspace.info(osaka).unwrap().title, "Osaka");
-            assert_eq!(editor.workspace.info(osaka).unwrap().parent, Some(board));
-            assert_eq!(
-                editor.workspace.info(board).unwrap().children,
-                [kyoto, osaka]
-            );
-        });
-        cx.simulate_keystrokes("secondary-[");
-        assert!(crate::editor::test_support::is_drawn(
-            "whiteboard-card-1",
-            cx
-        ));
-    }
-
-    #[gpui::test]
-    fn the_toolbar_adds_a_database_and_a_board(cx: &mut TestAppContext) {
-        let (editor, cx, [_, board, _]) = open_board(cx);
-        click("whiteboard-new-database", cx);
-        cx.simulate_keystrokes("secondary-[");
-        click("whiteboard-new-whiteboard", cx);
-        editor.read_with(cx, |editor, _| {
-            let kinds: Vec<DocumentKind> = editor
-                .workspace
-                .info(board)
-                .unwrap()
-                .children
-                .iter()
-                .map(|child| editor.workspace.info(*child).unwrap().kind)
-                .collect();
-            assert_eq!(
-                kinds,
-                [
-                    DocumentKind::Page,
-                    DocumentKind::Database,
-                    DocumentKind::Whiteboard
-                ]
-            );
-            assert!(editor.shows_whiteboard(), "the new board opens");
-            assert!(
-                editor.whiteboard_title_field().is_some(),
-                "ready for its title"
-            );
         });
     }
 
@@ -2205,10 +1394,8 @@ mod tests {
         let title = cx.debug_bounds("whiteboard-title").expect("drawn");
         assert_eq!(board.top(), px(0.), "no sheet around the board");
         assert_eq!(board.left(), px(0.), "under the sidebar too");
-        assert!(
-            title.top() >= px(theme::TOP_BAR_HEIGHT),
-            "the path stays visible"
-        );
+        let capsule = cx.debug_bounds("whiteboard-capsule").expect("drawn");
+        assert!(capsule.contains(&title.center()), "with the path");
     }
 
     #[gpui::test]
@@ -2302,48 +1489,9 @@ mod tests {
 
     // --- Selecting with a rectangle (ADR 0031) ----------------------------
 
-    #[test]
-    fn the_rectangle_selects_the_cards_it_touches_even_by_an_edge() {
-        let mut workspace = Workspace::new();
-        let board = workspace.create_whiteboard("Cities");
-        let kyoto = workspace
-            .create_on_whiteboard(board, DocumentKind::Page, "Kyoto", CanvasPoint::default())
-            .unwrap();
-        let osaka = workspace
-            .create_on_whiteboard(
-                board,
-                DocumentKind::Page,
-                "Osaka",
-                CanvasPoint::new(400., 0.),
-            )
-            .unwrap();
-        let cities = workspace.whiteboard(board).unwrap();
-        let kyoto_right = theme::WHITEBOARD_CARD_WIDTH;
-
-        // Drawn from right to left and upwards, it only grazes Kyoto's edge.
-        let touched = cards_touching(
-            cities,
-            CanvasPoint::new(kyoto_right + 100., -30.),
-            CanvasPoint::new(kyoto_right, 10.),
-        );
-        assert_eq!(touched, [kyoto]);
-        let both = cards_touching(
-            cities,
-            CanvasPoint::new(-10., 20.),
-            CanvasPoint::new(410., 30.),
-        );
-        assert_eq!(both, [kyoto, osaka]);
-        let between = cards_touching(
-            cities,
-            CanvasPoint::new(kyoto_right + 1., 0.),
-            CanvasPoint::new(399., 50.),
-        );
-        assert!(between.is_empty());
-    }
-
     /// Presses at `from`, moves to `to` in two steps and releases there,
     /// with `modifiers` held.
-    fn drag(
+    pub(in crate::editor) fn drag(
         from: Point<Pixels>,
         to: Point<Pixels>,
         modifiers: Modifiers,
@@ -2360,7 +1508,10 @@ mod tests {
     }
 
     /// A point of the empty canvas, under the card `card_index`.
-    fn under_card(card_index: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+    pub(in crate::editor) fn under_card(
+        card_index: usize,
+        cx: &mut VisualTestContext,
+    ) -> Point<Pixels> {
         center_of_card(card_index, cx) + point(px(0.), px(100.))
     }
 
@@ -2447,23 +1598,26 @@ mod tests {
         let on_osaka = center_of_card(1, cx);
         drag(
             on_osaka,
-            on_osaka + point(px(50.), px(80.)),
+            on_osaka + point(px(54.), px(72.)),
             Modifiers::none(),
             cx,
         );
 
         let positions = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
             editor.read_with(cx, |editor, _| {
-                let cards = &editor.workspace.whiteboard(board).unwrap().cards;
-                cards.iter().map(|card| card.position).collect::<Vec<_>>()
+                let elements = &editor.workspace.whiteboard(board).unwrap().elements;
+                elements
+                    .iter()
+                    .map(|element| element.frame.origin)
+                    .collect::<Vec<_>>()
             })
         };
         assert_eq!(
             positions(&editor, cx),
             [
-                CanvasPoint::new(50., 80.),
-                CanvasPoint::new(350., 80.),
-                CanvasPoint::new(600., 0.)
+                CanvasPoint::new(54., 72.),
+                CanvasPoint::new(360., 72.),
+                CanvasPoint::new(612., 0.)
             ]
         );
         editor.read_with(cx, |editor, _| {
@@ -2480,8 +1634,8 @@ mod tests {
             positions(&editor, cx),
             [
                 CanvasPoint::new(0., 0.),
-                CanvasPoint::new(300., 0.),
-                CanvasPoint::new(600., 0.)
+                CanvasPoint::new(306., 0.),
+                CanvasPoint::new(612., 0.)
             ],
             "one undo puts both back"
         );

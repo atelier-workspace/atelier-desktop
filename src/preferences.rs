@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use atelier_core::{ConnectorRoute, PageOpening};
+
 use crate::startup::app_data_folder;
 #[cfg(test)]
 use crate::theme::Tint;
@@ -22,6 +24,9 @@ const TINT_NAME: &str = "tint";
 const APPEARANCE_NAME: &str = "appearance";
 const WINDOW_BUTTONS_SIDE_NAME: &str = "window_buttons_side";
 const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
+const ARROWS_SNAP_NAME: &str = "whiteboard_auto_snap";
+const BOARD_PAGES_OPEN_NAME: &str = "whiteboard_pages_open";
+const BOARD_ARROW_ROUTE_NAME: &str = "whiteboard_new_arrows";
 const SIDE_PANEL_WIDTH_NAME: &str = "side_panel_width";
 
 /// What the user chose for this device.
@@ -40,6 +45,61 @@ pub struct DevicePreferences {
     /// The side panel's width in pixels, as it was last dragged to (ADR
     /// 0048); `None` until then, when it covers half of the page.
     pub side_panel_width: Option<u32>,
+    /// What every whiteboard does unless told otherwise.
+    pub board_options: BoardOptions,
+}
+
+/// The options of the whiteboards (ADR 0071).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoardOptions {
+    /// Where a page of a board opens: in the side panel by default.
+    pub pages_open: PageOpening,
+    /// The shape of an arrow drawn with A or from a dot of an element.
+    pub arrow_route: ConnectorRoute,
+    /// Whether an arrow released near a dot of an element holds on it
+    /// ("Auto snap", on by default, ADR 0069).
+    pub arrows_snap: bool,
+}
+
+impl Default for BoardOptions {
+    fn default() -> Self {
+        Self {
+            pages_open: PageOpening::SidePanel,
+            arrow_route: ConnectorRoute::Curved,
+            arrows_snap: true,
+        }
+    }
+}
+
+/// The words of the file for where pages open.
+const PAGE_OPENING_KEYS: [(PageOpening, &str); 3] = [
+    (PageOpening::SidePanel, "side_panel"),
+    (PageOpening::Centre, "centre"),
+    (PageOpening::FullPage, "full_page"),
+];
+
+/// The words of the file for the shape of new arrows.
+const ARROW_ROUTE_KEYS: [(ConnectorRoute, &str); 3] = [
+    (ConnectorRoute::Curved, "curved"),
+    (ConnectorRoute::Elbow, "elbow"),
+    (ConnectorRoute::Straight, "straight"),
+];
+
+/// The word standing for `choice` in `keys`, which has them all.
+fn key_of<Choice: Copy + PartialEq>(
+    keys: &[(Choice, &'static str)],
+    choice: Choice,
+) -> &'static str {
+    keys.iter()
+        .find(|(listed, _)| *listed == choice)
+        .map_or("", |(_, key)| key)
+}
+
+/// The choice `key` stands for in `keys`, if any.
+fn choice_of<Choice: Copy>(keys: &[(Choice, &'static str)], key: &str) -> Option<Choice> {
+    keys.iter()
+        .find(|(_, listed)| *listed == key)
+        .map(|(choice, _)| *choice)
 }
 
 impl Default for DevicePreferences {
@@ -50,6 +110,7 @@ impl Default for DevicePreferences {
             window_buttons_side: WindowButtonsSide::default(),
             automatic_updates: true,
             side_panel_width: None,
+            board_options: BoardOptions::default(),
         }
     }
 }
@@ -84,6 +145,21 @@ impl DevicePreferences {
                     "off" => preferences.automatic_updates = false,
                     _ => {}
                 },
+                ARROWS_SNAP_NAME => match value.trim() {
+                    "on" => preferences.board_options.arrows_snap = true,
+                    "off" => preferences.board_options.arrows_snap = false,
+                    _ => {}
+                },
+                BOARD_PAGES_OPEN_NAME => {
+                    if let Some(choice) = choice_of(&PAGE_OPENING_KEYS, value.trim()) {
+                        preferences.board_options.pages_open = choice;
+                    }
+                }
+                BOARD_ARROW_ROUTE_NAME => {
+                    if let Some(choice) = choice_of(&ARROW_ROUTE_KEYS, value.trim()) {
+                        preferences.board_options.arrow_route = choice;
+                    }
+                }
                 SIDE_PANEL_WIDTH_NAME => {
                     if let Ok(width) = value.trim().parse() {
                         preferences.side_panel_width = Some(width);
@@ -98,11 +174,19 @@ impl DevicePreferences {
     fn to_text(self) -> String {
         let mut text = format!(
             "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
-             {AUTOMATIC_UPDATES_NAME} = {}\n",
+             {AUTOMATIC_UPDATES_NAME} = {}\n{ARROWS_SNAP_NAME} = {}\n\
+             {BOARD_PAGES_OPEN_NAME} = {}\n{BOARD_ARROW_ROUTE_NAME} = {}\n",
             self.tint.storage_key(),
             self.appearance.storage_key(),
             self.window_buttons_side.storage_key(),
             if self.automatic_updates { "on" } else { "off" },
+            if self.board_options.arrows_snap {
+                "on"
+            } else {
+                "off"
+            },
+            key_of(&PAGE_OPENING_KEYS, self.board_options.pages_open),
+            key_of(&ARROW_ROUTE_KEYS, self.board_options.arrow_route),
         );
         if let Some(width) = self.side_panel_width {
             text.push_str(&format!("{SIDE_PANEL_WIDTH_NAME} = {width}\n"));
@@ -167,6 +251,25 @@ mod tests {
         let file = PreferencesFile::at(folder.path().join("nested/preferences.txt"));
         file.save(sage()).unwrap();
         assert_eq!(file.load(), sage());
+    }
+
+    #[test]
+    fn the_options_of_the_whiteboards_survive_a_save() {
+        let defaults = DevicePreferences::from_text("whiteboard_pages_open = elsewhere");
+        assert_eq!(defaults.board_options, BoardOptions::default());
+        for (pages_open, _) in PAGE_OPENING_KEYS {
+            for (arrow_route, _) in ARROW_ROUTE_KEYS {
+                let chosen = DevicePreferences {
+                    board_options: BoardOptions {
+                        pages_open,
+                        arrow_route,
+                        arrows_snap: false,
+                    },
+                    ..DevicePreferences::default()
+                };
+                assert_eq!(DevicePreferences::from_text(&chosen.to_text()), chosen);
+            }
+        }
     }
 
     #[test]

@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "atelier-core"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "argon2",
  "bip39",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "atelier-desktop"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "ashpd",
  "atelier-core",

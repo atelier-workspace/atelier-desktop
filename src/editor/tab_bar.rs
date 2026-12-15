@@ -575,6 +575,10 @@ impl Editor {
                 .right_0()
                 .h(px(theme::TAB_BAR_HEIGHT))
                 .opacity(self.tab_bar_motion.amount())
+                // Scrolling over the tabs scrolls them, and nothing behind:
+                // not the whiteboard under the bar. The tabs have scrolled
+                // by the time it reaches the bar.
+                .on_scroll(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .flex()
                 .items_start()
                 .pt(px(theme::TAB_BAR_TOP))

@@ -47,6 +47,7 @@ mod reminders;
 mod sample;
 mod startup;
 mod stress_databases;
+mod stress_whiteboard;
 mod system_accent;
 mod tabs;
 mod tabs_file;
@@ -249,6 +250,9 @@ fn open_editor_window_after_update(
                     }
                     editor.start_backups(cx);
                     editor.use_reminder_scheduler(std::rc::Rc::new(reminders::SystemReminders));
+                    if std::env::args().any(|arg| arg == "--stress-whiteboard") {
+                        editor.open_first_whiteboard(cx);
+                    }
                     if std::env::args().any(|arg| arg == "--typing-test") {
                         editor.start_typing_test(cx);
                     }

@@ -20,14 +20,18 @@
 //!   of the chosen view, or a new table, alone
 //!   (`Workspace::change_view_block_source`).
 //!
+//! - **At the end of an arrow** (drawn from an element of a whiteboard and
+//!   released over nothing): choosing a kind of element, or a document,
+//!   places it there, held by the arrow (see `whiteboard_spawn`).
+//!
 //! It takes the keyboard like the other fields: typing filters, Up and Down
 //! move the highlight, Enter chooses, Escape or a click outside closes. The
 //! other purposes look at titles only, through
 //! `Workspace::documents_matching`.
 
 use atelier_core::{
-    BlockId, BlockKind, DocumentId, DocumentKind, EditKind, PagePlace, ViewId, ViewSource,
-    ViewStart,
+    BlockId, BlockKind, DocumentId, DocumentKind, EditKind, ElementId, PagePlace, ViewId,
+    ViewSource, ViewStart,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString, Window, div,
@@ -38,12 +42,13 @@ use super::icon_picker::DisplayedIcon;
 use super::menu;
 use super::omnisearch::{self, Omnisearch};
 use super::text_field::TextField;
+use super::whiteboard_tools::BoardTool;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::commands::{self, COMMANDS};
 use crate::theme;
 
 /// Most pages listed at once: typing narrows the list.
-const PALETTE_LENGTH: usize = 12;
+pub(super) const PALETTE_LENGTH: usize = 12;
 
 /// The name of the top level in "Move to", as in the sidebar.
 const TOP_LEVEL_NAME: &str = "Documents";
@@ -58,6 +63,11 @@ pub(super) enum PalettePurpose {
     /// Moves the documents of the cards selected on the shown whiteboard
     /// into the chosen one (read from the board, not kept here).
     MoveSelectedCards,
+    /// Places a card showing the chosen document on the shown whiteboard,
+    /// where the "Link" tool was clicked.
+    PlaceBoardLink,
+    /// Places the chosen element at the free end of this arrow.
+    SpawnAtArrow(ElementId),
     /// Chooses where a new view block at `block_index` of the open page
     /// takes its data from: a new database, or an existing one.
     DataSource {
@@ -97,6 +107,8 @@ pub(super) enum PalettePurpose {
 pub(super) enum PaletteChoice {
     /// A page or a database.
     Page(DocumentId),
+    /// A new element of a whiteboard, at the end of an arrow.
+    Element(BoardTool),
     /// The top level of the sidebar ("Documents"), for "Move to" only.
     TopLevel,
     /// "New data source": a new database, for a view block.
@@ -273,6 +285,14 @@ impl Editor {
                     .map(PaletteChoice::Page);
                 top_level.into_iter().chain(destinations).collect()
             }
+            PalettePurpose::PlaceBoardLink => {
+                let board = self.pane.whiteboard.as_ref().map(|view| view.id);
+                matching_pages()
+                    .filter(|&document| Some(document) != board)
+                    .map(PaletteChoice::Page)
+                    .collect()
+            }
+            PalettePurpose::SpawnAtArrow(_) => self.spawn_choices(query),
             PalettePurpose::DataSource { .. } => {
                 let new_source = name_matches(NEW_DATA_SOURCE_NAME, query)
                     .then_some(PaletteChoice::NewDataSource);
@@ -450,6 +470,12 @@ impl Editor {
                     self.move_selected_cards_to(place, cx);
                 }
             }
+            (PalettePurpose::PlaceBoardLink, PaletteChoice::Page(document)) => {
+                self.place_board_link(document, cx);
+            }
+            (PalettePurpose::SpawnAtArrow(arrow), choice) => {
+                self.spawn_at_arrow(arrow, choice, cx);
+            }
             (PalettePurpose::DataSource { block_index }, PaletteChoice::NewDataSource) => {
                 self.create_inline_database(
                     block_index,
@@ -599,6 +625,16 @@ impl Editor {
                 };
                 (Some(title), "Search a page", theme::MOVE_PALETTE_WIDTH)
             }
+            PalettePurpose::SpawnAtArrow(_) => (
+                Some("Add at the end of the arrow".to_string()),
+                "Search an element or a document",
+                theme::MOVE_PALETTE_WIDTH,
+            ),
+            PalettePurpose::PlaceBoardLink => (
+                Some("Link to a document".to_string()),
+                "Search a page, a database or a whiteboard",
+                theme::MOVE_PALETTE_WIDTH,
+            ),
         };
         let position = palette.position.unwrap_or_else(|| {
             let window_width = window.viewport_size().width;
@@ -628,7 +664,9 @@ impl Editor {
                     PalettePurpose::Search if palette.omnisearch.lists_commands => {
                         "No commands found"
                     }
-                    PalettePurpose::Search => "No results",
+                    PalettePurpose::Search
+                    | PalettePurpose::PlaceBoardLink
+                    | PalettePurpose::SpawnAtArrow(_) => "No results",
                     PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards => {
                         "No pages found"
                     }
@@ -707,6 +745,10 @@ impl Editor {
                     .map(|ancestor| displayed_title(&ancestor.title))
                     .collect();
                 (displayed_icon(info), title.to_string(), path.join(" / "))
+            }
+            PaletteChoice::Element(tool) => {
+                let (icon, name) = tool.look();
+                (DisplayedIcon::Symbol(icon), name.to_string(), String::new())
             }
             PaletteChoice::TopLevel => (
                 DisplayedIcon::Symbol("icons/folder-input.svg"),
