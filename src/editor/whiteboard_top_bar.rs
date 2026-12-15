@@ -8,8 +8,9 @@
 //!   bar when it is out.
 //! - It moves the window, like the top bar of a page; so does the margin
 //!   above it. The rest of the top belongs to the board.
-//! - Beside a pinned sidebar, it starts at the left edge of the tabs, level
-//!   with the sidebar's search, and as tall.
+//! - It starts at the left edge of the tabs, wherever the sidebar is. With
+//!   tabs, it is under them, level with the sidebar's search and as tall;
+//!   without, it takes their place (ADR 0077).
 
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, Window, div, prelude::*, px};
 
@@ -89,13 +90,9 @@ impl Editor {
                         .flex()
                         .justify_between()
                         .gap(px(theme::FLOATING_SIDEBAR_INSET))
-                        // Beside a pinned sidebar, it starts where the tabs
-                        // do.
-                        .pl(px(if has_navigation {
-                            theme::FLOATING_SIDEBAR_INSET
-                        } else {
-                            theme::PAGE_INSET
-                        }))
+                        // It starts where the tabs do, wherever the sidebar
+                        // is.
+                        .pl(px(theme::PAGE_INSET))
                         .pr(px(theme::FLOATING_SIDEBAR_INSET))
                         .pb(px(8.))
                         .child(capsule)

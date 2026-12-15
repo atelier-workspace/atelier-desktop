@@ -1322,8 +1322,8 @@ fn the_capsule_shows_the_path_and_stays_beside_the_sidebar(cx: &mut TestAppConte
         cx.run_until_parked();
         cx.debug_bounds("whiteboard-capsule").expect("drawn").left()
     };
-    let margin = px(crate::theme::FLOATING_SIDEBAR_INSET);
-    // Beside the sidebar, where the tabs start.
+    // Where the tabs start, with or without the sidebar.
+    let margin = px(crate::theme::PAGE_INSET);
     let beside = px(crate::theme::BOARD_LEFT_BESIDE_SIDEBAR + crate::theme::PAGE_INSET);
     assert_eq!(left(cx), beside);
     cx.simulate_keystrokes("secondary-s");
@@ -1544,7 +1544,30 @@ fn over_a_board_the_sidebar_lifts_pills_without_moving_and_the_capsule_lines_up(
         search.top(),
         "under the tabs, sidebar hidden"
     );
+    let tab = cx.debug_bounds("tab-0").unwrap();
+    let hidden_capsule = cx.debug_bounds("whiteboard-capsule").unwrap();
+    assert_eq!(
+        hidden_capsule.left(),
+        tab.left(),
+        "on the tabs, sidebar hidden"
+    );
     toggle_sidebar(cx);
+
+    // Scrolling the tabs sideways leaves the board where it is.
+    let camera = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            editor.pane.whiteboard.as_ref().unwrap().camera.origin
+        })
+    };
+    let before = camera(cx);
+    let tab = cx.debug_bounds("tab-0").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: tab.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(-60.), px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(camera(cx), before);
     assert!(search.right() < capsule.left(), "a gap, not touching");
 }
 
