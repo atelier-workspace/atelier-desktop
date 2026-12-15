@@ -106,16 +106,33 @@ pub(super) enum PalettePurpose {
     /// Chooses the whiteboard a preview shows (ADR 0078). A board with
     /// scenes goes on to [`PalettePurpose::PreviewScene`].
     PreviewBoard {
-        /// Where the new block goes in the open page.
-        block_index: usize,
+        /// The preview this is for.
+        target: PreviewTarget,
     },
     /// Chooses what of `whiteboard` a preview frames: all of it, or one of
     /// its scenes.
     PreviewScene {
-        /// Where the new block goes in the open page.
-        block_index: usize,
+        /// The preview this is for.
+        target: PreviewTarget,
         /// The board chosen.
         whiteboard: DocumentId,
+    },
+}
+
+/// The whiteboard preview a choice of source is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewTarget {
+    /// A new block at this place of the open page.
+    New {
+        /// Where the block goes.
+        block_index: usize,
+    },
+    /// A block of a page, which changes its source and keeps its frame.
+    Existing {
+        /// The page holding the block.
+        page: DocumentId,
+        /// The preview block.
+        block: BlockId,
     },
 }
 
@@ -400,8 +417,8 @@ impl Editor {
                     database,
                 })
             }
-            PalettePurpose::PreviewScene { block_index, .. } => {
-                Some(PalettePurpose::PreviewBoard { block_index })
+            PalettePurpose::PreviewScene { target, .. } => {
+                Some(PalettePurpose::PreviewBoard { target })
             }
             _ => None,
         }
@@ -604,35 +621,24 @@ impl Editor {
                 },
                 PaletteChoice::NewView,
             ) => self.change_view_block_source(page, block, database, ViewStart::NewView, cx),
-            (PalettePurpose::PreviewBoard { block_index }, PaletteChoice::Page(whiteboard)) => {
+            (PalettePurpose::PreviewBoard { target }, PaletteChoice::Page(whiteboard)) => {
                 let has_scenes = self
                     .workspace
                     .info(whiteboard)
                     .is_some_and(|info| !info.scenes.is_empty());
                 if has_scenes {
-                    let purpose = PalettePurpose::PreviewScene {
-                        block_index,
-                        whiteboard,
-                    };
+                    let purpose = PalettePurpose::PreviewScene { target, whiteboard };
                     self.open_page_palette(purpose, None, cx);
                 } else {
-                    self.show_whiteboard_preview(block_index, whiteboard, None, cx);
+                    self.show_whiteboard_preview(target, whiteboard, None, cx);
                 }
             }
-            (
-                PalettePurpose::PreviewScene {
-                    block_index,
-                    whiteboard,
-                },
-                PaletteChoice::WholeBoard,
-            ) => self.show_whiteboard_preview(block_index, whiteboard, None, cx),
-            (
-                PalettePurpose::PreviewScene {
-                    block_index,
-                    whiteboard,
-                },
-                PaletteChoice::Scene(scene),
-            ) => self.show_whiteboard_preview(block_index, whiteboard, Some(scene), cx),
+            (PalettePurpose::PreviewScene { target, whiteboard }, PaletteChoice::WholeBoard) => {
+                self.show_whiteboard_preview(target, whiteboard, None, cx);
+            }
+            (PalettePurpose::PreviewScene { target, whiteboard }, PaletteChoice::Scene(scene)) => {
+                self.show_whiteboard_preview(target, whiteboard, Some(scene), cx)
+            }
             // Lines that a purpose never lists.
             _ => {}
         }
@@ -658,32 +664,45 @@ impl Editor {
         cx.notify();
     }
 
-    /// A preview's source is chosen: a new block shows it, as one undo
-    /// step. The cursor then waits below it.
+    /// A preview's source is chosen: a new block shows it, or the block
+    /// being changed does and keeps its frame, as one undo step. The cursor
+    /// then waits below a new preview.
     fn show_whiteboard_preview(
         &mut self,
-        block_index: usize,
+        target: PreviewTarget,
         whiteboard: DocumentId,
         scene: Option<SceneId>,
         cx: &mut Context<Self>,
     ) {
         self.start_undo_step(EditKind::Other);
-        let page_id = self.pane.shown_page;
-        let Some(preview_index) =
-            self.workspace
-                .place_whiteboard_embed(page_id, block_index, whiteboard, scene)
-        else {
-            self.show_notice("This whiteboard can't be shown here.");
-            return;
-        };
-        let caret = self.edit_page(|page| match page.blocks.get(preview_index + 1) {
-            Some(next) if next.kind.has_text() => {
-                Some(atelier_core::Caret::new(preview_index + 1, 0))
+        match target {
+            PreviewTarget::New { block_index } => {
+                let page_id = self.pane.shown_page;
+                let Some(preview_index) =
+                    self.workspace
+                        .place_whiteboard_embed(page_id, block_index, whiteboard, scene)
+                else {
+                    self.show_notice("This whiteboard can't be shown here.");
+                    return;
+                };
+                let caret = self.edit_page(|page| match page.blocks.get(preview_index + 1) {
+                    Some(next) if next.kind.has_text() => {
+                        Some(atelier_core::Caret::new(preview_index + 1, 0))
+                    }
+                    _ => page.insert_block_after(preview_index, BlockKind::Paragraph),
+                });
+                if let Some(caret) = caret {
+                    self.set_caret(caret, cx);
+                }
             }
-            _ => page.insert_block_after(preview_index, BlockKind::Paragraph),
-        });
-        if let Some(caret) = caret {
-            self.set_caret(caret, cx);
+            PreviewTarget::Existing { page, block } => {
+                if !self
+                    .workspace
+                    .change_embed_source(page, block, whiteboard, scene)
+                {
+                    self.show_notice("This whiteboard can't be shown here.");
+                }
+            }
         }
         cx.notify();
     }
@@ -1299,7 +1318,13 @@ mod tests {
         workspace.create_page("Sketchbook");
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(1, 0));
         editor.update(cx, |editor, cx| {
-            editor.open_page_palette(PalettePurpose::PreviewBoard { block_index: 1 }, None, cx);
+            editor.open_page_palette(
+                PalettePurpose::PreviewBoard {
+                    target: PreviewTarget::New { block_index: 1 },
+                },
+                None,
+                cx,
+            );
         });
         assert_eq!(
             choices(&editor, cx),

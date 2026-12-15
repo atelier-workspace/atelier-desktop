@@ -602,6 +602,8 @@ pub struct Editor {
     row_range_preview: HashSet<DocumentId>,
     /// The block menu (⋮⋮ click or right-click), when open.
     block_menu: Option<BlockMenu>,
+    /// The menu of a whiteboard preview's pill, while it is open.
+    preview_menu: Option<whiteboard_previews::PreviewMenu>,
     /// The link field of Cmd+K, when open: it then receives the keyboard.
     link_editor: Option<LinkEditor>,
     /// The equation field (Cmd+Shift+E, or a click on an equation), when
@@ -950,6 +952,7 @@ impl Editor {
             hovered_row_box: None,
             row_range_preview: HashSet::new(),
             block_menu: None,
+            preview_menu: None,
             link_editor: None,
             equation_editor: None,
             date_editor: None,
@@ -1903,6 +1906,7 @@ impl Editor {
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
+            || self.preview_menu.take().is_some()
             || self.row_menu.take().is_some()
             || self.table_menu.take().is_some()
             || self.slash_menu.take().is_some()
@@ -2626,7 +2630,8 @@ impl Editor {
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
             SlashMenuItem::NewWhiteboardPreview => {
                 // Which board, and which scene of it, is chosen in the palette.
-                let purpose = page_palette::PalettePurpose::PreviewBoard { block_index };
+                let target = page_palette::PreviewTarget::New { block_index };
+                let purpose = page_palette::PalettePurpose::PreviewBoard { target };
                 return self.open_page_palette(purpose, None, cx);
             }
             SlashMenuItem::Import => {
@@ -5371,6 +5376,7 @@ impl Render for Editor {
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
+            .children(self.render_preview_menu(cx))
             .children(self.render_page_menu(cx))
             .children(self.render_row_menu(cx))
             .children(self.render_table_menu(cx))

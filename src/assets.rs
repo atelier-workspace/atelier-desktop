@@ -146,6 +146,18 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/align-left.svg"),
     ),
     (
+        "icons/align-center.svg",
+        include_bytes!("../assets/icons/align-center.svg"),
+    ),
+    (
+        "icons/align-right.svg",
+        include_bytes!("../assets/icons/align-right.svg"),
+    ),
+    (
+        "icons/align-justify.svg",
+        include_bytes!("../assets/icons/align-justify.svg"),
+    ),
+    (
         "icons/app-window.svg",
         include_bytes!("../assets/icons/app-window.svg"),
     ),

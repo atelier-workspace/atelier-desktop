@@ -458,6 +458,7 @@ impl Editor {
             view.image_address = None;
         }
         self.close_block_menu(cx);
+        self.close_preview_menu(cx);
         self.close_link_editor(cx);
         self.save_equation_field();
         self.close_date_editor(cx);

@@ -8,6 +8,11 @@
 //!   the elements, the strokes and the arrows are drawn by the same code.
 //! - It is always up to date: it reads the board from the workspace on
 //!   every frame, and the view's cache redraws only what changed.
+//! - A small pill at the frame's top-right corner, shown while the pointer is
+//!   over the frame, holds its options: alignment, source (the palette of
+//!   `page_palette`), and a "more" menu (open, copy, duplicate, delete).
+//!   Its buttons never reach the frame under them, so they don't open the
+//!   board.
 //! - What the frame shows when there is nothing to show (a board in the Bin
 //!   or deleted, an empty board) is said in words, never left blank.
 
@@ -17,12 +22,57 @@ use atelier_core::{
     BlockId, CanvasPoint, CanvasRect, DocumentId, EmbedAlign, EmbedFrame, SceneId, Whiteboard,
 };
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, CursorStyle, Window, div, point, prelude::*, px, size,
+    AnyElement, Bounds, ClickEvent, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Window, div, point, prelude::*, px, size, svg,
 };
 
 use super::Editor;
+use super::menu::{self, Shortcut};
+use super::page_palette::{PalettePurpose, PreviewTarget};
 use super::whiteboard_view::{Camera, WhiteboardView, dot_grid};
 use crate::theme;
+
+/// Size of a button of the pill, in pixels.
+const PILL_BUTTON_SIZE: f32 = 28.;
+
+/// Room between the pill and the frame's corner.
+const PILL_INSET: f32 = 8.;
+
+/// The menu of a whiteboard preview while it is open.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PreviewMenu {
+    /// The preview block.
+    block: BlockId,
+    /// Which menu of the pill.
+    kind: PreviewMenuKind,
+    /// Where it opens, in the window.
+    position: Point<Pixels>,
+}
+
+/// The menus of the pill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewMenuKind {
+    /// Where the frame sits in the text.
+    Alignment,
+    /// Open, copy, duplicate, delete.
+    More,
+}
+
+/// The lines of the alignment menu: the value, its name and its icon.
+const ALIGNMENTS: [(EmbedAlign, &str, &str); 4] = [
+    (EmbedAlign::Left, "Left", "icons/align-left.svg"),
+    (EmbedAlign::Centre, "Centre", "icons/align-center.svg"),
+    (EmbedAlign::Right, "Right", "icons/align-right.svg"),
+    (EmbedAlign::Full, "Full width", "icons/align-justify.svg"),
+];
+
+/// The icon of an alignment.
+fn alignment_icon(align: EmbedAlign) -> &'static str {
+    ALIGNMENTS
+        .iter()
+        .find(|(candidate, ..)| *candidate == align)
+        .map_or("icons/align-left.svg", |(.., icon)| icon)
+}
 
 /// Room left around what a preview shows, in pixels of the frame.
 const PREVIEW_PADDING: f32 = 24.;
@@ -117,8 +167,10 @@ impl Editor {
             EmbedAlign::Centre => row.justify_center(),
             EmbedAlign::Right => row.justify_end(),
         };
+        let group = SharedString::from(format!("whiteboard-preview-group-{block_index}"));
         let picture = div()
             .id(("whiteboard-preview", block_index))
+            .group(group.clone())
             .debug_selector(move || format!("whiteboard-preview-{block_index}"))
             .relative()
             .flex_none()
@@ -136,8 +188,251 @@ impl Editor {
                     editor.open_whiteboard_preview(whiteboard, scene, cx);
                 },
             ));
-        row.child(self.fill_preview(picture, block.id, whiteboard, scene, (width, height), cx))
+        let picture = self.fill_preview(picture, block.id, whiteboard, scene, (width, height), cx);
+        let pill = self.render_preview_pill(block_index, block.id, frame.align, group, cx);
+        row.child(picture.child(pill)).into_any_element()
+    }
+
+    /// The pill of options, at the frame's top-right corner: faded out
+    /// until the pointer is over the frame (or one of its menus is open).
+    fn render_preview_pill(
+        &self,
+        block_index: usize,
+        block: BlockId,
+        align: EmbedAlign,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_menu_open = self.preview_menu.is_some_and(|menu| menu.block == block);
+        let button = |id: &'static str, icon: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id((id, block_index))
+                .debug_selector(move || format!("{id}-{block_index}"))
+                .size(px(PILL_BUTTON_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(theme::HOVER_ROW_RADIUS))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|button| button.bg(theme::palette(cx).hover))
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(16.))
+                        .text_color(theme::palette(cx).text),
+                )
+        };
+        let alignment = button("preview-align", alignment_icon(align), cx).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                editor.open_preview_menu(block, PreviewMenuKind::Alignment, event.position, cx);
+            }),
+        );
+        let source = button("preview-source", "icons/arrow-left-right.svg", cx).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |editor, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                editor.open_preview_source_palette(block, cx);
+            }),
+        );
+        let more = button("preview-more", "icons/ellipsis.svg", cx).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                editor.open_preview_menu(block, PreviewMenuKind::More, event.position, cx);
+            }),
+        );
+        let palette = theme::palette(cx);
+        div()
+            .absolute()
+            .top(px(PILL_INSET))
+            .right(px(PILL_INSET))
+            .p(px(2.))
+            .flex()
+            .gap(px(2.))
+            .rounded(px(theme::HOVER_ROW_RADIUS + 2.))
+            .bg(palette.surface)
+            .border_1()
+            .border_color(palette.stroke)
+            .shadow(vec![palette.overlay_shadow(0.5)])
+            .opacity(if is_menu_open { 1. } else { 0. })
+            .group_hover(group, |pill| pill.opacity(1.))
+            .child(alignment)
+            .child(source)
+            .child(more)
             .into_any_element()
+    }
+
+    /// Opens a menu of the pill below the click, closing the others.
+    fn open_preview_menu(
+        &mut self,
+        block: BlockId,
+        kind: PreviewMenuKind,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_fields(cx);
+        self.preview_menu = Some(PreviewMenu {
+            block,
+            kind,
+            position: position + point(px(-PILL_BUTTON_SIZE), px(PILL_BUTTON_SIZE / 2.)),
+        });
+        cx.notify();
+    }
+
+    /// Closes the pill's menu. Returns `false` when none was open.
+    pub(super) fn close_preview_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.preview_menu.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// The source button: the palette that chooses another board, then its
+    /// scene, for the preview `block` of the open page.
+    fn open_preview_source_palette(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        let target = PreviewTarget::Existing {
+            page: self.pane.shown_page,
+            block,
+        };
+        self.open_page_palette(PalettePurpose::PreviewBoard { target }, None, cx);
+    }
+
+    /// What the preview block `block` shows and how it is framed, with its
+    /// index in the open page.
+    fn preview_block(
+        &self,
+        block: BlockId,
+    ) -> Option<(usize, DocumentId, Option<SceneId>, EmbedFrame)> {
+        self.page()
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(index, candidate)| match candidate.kind {
+                atelier_core::BlockKind::WhiteboardEmbed {
+                    whiteboard,
+                    scene,
+                    frame,
+                } if candidate.id == block => Some((index, whiteboard, scene, frame)),
+                _ => None,
+            })
+    }
+
+    /// Where the preview `block` sits from now on, as one undo step.
+    fn align_preview(&mut self, block: BlockId, align: EmbedAlign, cx: &mut Context<Self>) {
+        self.close_preview_menu(cx);
+        let Some((_, _, _, frame)) = self.preview_block(block) else {
+            return;
+        };
+        self.start_undo_step(atelier_core::EditKind::Other);
+        let page = self.pane.shown_page;
+        self.workspace
+            .set_embed_frame(page, block, EmbedFrame { align, ..frame });
+        cx.notify();
+    }
+
+    /// The pill's open menu, below the button that opened it.
+    pub(super) fn render_preview_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.preview_menu?;
+        let (block_index, whiteboard, scene, frame) = self.preview_block(open.block)?;
+        let block = open.block;
+        let lines: Vec<AnyElement> = match open.kind {
+            PreviewMenuKind::Alignment => ALIGNMENTS
+                .iter()
+                .map(|&(align, name, icon)| {
+                    let hint = if align == frame.align {
+                        Shortcut::Hint("✓")
+                    } else {
+                        Shortcut::None
+                    };
+                    menu::button(
+                        ("preview-align-choice", align as usize),
+                        icon,
+                        name,
+                        hint,
+                        cx,
+                    )
+                    .debug_selector(move || format!("preview-align-{name}"))
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.align_preview(block, align, cx);
+                    }))
+                    .into_any_element()
+                })
+                .collect(),
+            PreviewMenuKind::More => {
+                let line = |id: &'static str,
+                            icon: &'static str,
+                            name: &'static str,
+                            cx: &Context<Self>| {
+                    menu::button(id, icon, name, Shortcut::None, cx)
+                        .debug_selector(move || id.to_string())
+                };
+                vec![
+                    line("preview-open", "icons/arrow-right.svg", "Open", cx)
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.close_preview_menu(cx);
+                            editor.open_whiteboard_preview(whiteboard, scene, cx);
+                        }))
+                        .into_any_element(),
+                    line(
+                        "preview-open-in-tab",
+                        "icons/app-window.svg",
+                        "Open in a new tab",
+                        cx,
+                    )
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.close_preview_menu(cx);
+                        match scene {
+                            Some(scene) => editor.follow_scene_link(whiteboard, scene, true, cx),
+                            None => editor.follow_link(whiteboard, true, cx),
+                        }
+                    }))
+                    .into_any_element(),
+                    line("preview-copy", "icons/copy.svg", "Copy", cx)
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.close_preview_menu(cx);
+                            editor.select_blocks(block_index, block_index, cx);
+                            editor.copy_selected_blocks(cx);
+                        }))
+                        .into_any_element(),
+                    line("preview-duplicate", "icons/copy-plus.svg", "Duplicate", cx)
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.close_preview_menu(cx);
+                            editor.select_blocks(block_index, block_index, cx);
+                            editor.duplicate_blocks(cx);
+                        }))
+                        .into_any_element(),
+                    menu::destructive_button(
+                        "preview-delete",
+                        "icons/trash-2.svg",
+                        "Delete",
+                        Shortcut::Delete,
+                        false,
+                        cx,
+                    )
+                    .debug_selector(|| "preview-delete".to_string())
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.close_preview_menu(cx);
+                        editor.select_blocks(block_index, block_index, cx);
+                        editor.delete_selected_blocks(cx);
+                    }))
+                    .into_any_element(),
+                ]
+            }
+        };
+        let panel = menu::panel("preview-menu", cx)
+            .debug_selector(|| "preview-menu".to_string())
+            .child(self.popover_layers(cx))
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                editor.close_preview_menu(cx);
+            }))
+            .child(menu::group().children(lines));
+        Some(
+            menu::at_position(open.position, menu::fade_in("preview-menu-fade", panel))
+                .into_any_element(),
+        )
     }
 
     /// What a preview's frame holds: the board's dots and elements, or a
@@ -372,5 +667,104 @@ mod tests {
     fn a_frame_smaller_than_its_padding_still_gives_a_camera() {
         let camera = fit_camera(rect(0., 0., 300., 300.), 10., 10.);
         assert!(camera.zoom.is_finite() && camera.zoom > 0.);
+    }
+    /// The previews of the open page, in order.
+    fn previews(
+        editor: &gpui::Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(DocumentId, Option<SceneId>, EmbedFrame)> {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .page()
+                .blocks
+                .iter()
+                .filter_map(|block| match block.kind {
+                    atelier_core::BlockKind::WhiteboardEmbed {
+                        whiteboard,
+                        scene,
+                        frame,
+                    } => Some((whiteboard, scene, frame)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_alignment_menu_moves_the_frame_without_opening_the_board(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("preview-align-1", cx);
+        assert!(is_drawn("preview-menu", cx));
+        click("preview-align-Centre", cx);
+        assert_eq!(previews(&editor, cx)[0].2.align, EmbedAlign::Centre);
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.preview_menu.is_none(), "the menu closed");
+            assert!(editor.pane.whiteboard.is_none(), "the board stayed closed");
+        });
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(previews(&editor, cx)[0].2.align, EmbedAlign::Full);
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_pill_menu(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("preview-more-1", cx);
+        assert!(is_drawn("preview-menu", cx));
+        cx.simulate_keystrokes("escape");
+        editor.read_with(cx, |editor, _| assert!(editor.preview_menu.is_none()));
+    }
+
+    #[gpui::test]
+    fn the_source_button_changes_the_board_and_keeps_the_frame(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        let plan = workspace.create_whiteboard("Plan");
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let frame = EmbedFrame {
+            align: EmbedAlign::Right,
+            width: 320,
+            height: 200,
+        };
+        workspace.set_embed_frame(notes, block, frame);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("preview-source-1", cx);
+        cx.simulate_input("pla");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(previews(&editor, cx), [(plan, None, frame)]);
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.whiteboard.is_none(), "the board stayed closed");
+        });
+    }
+
+    #[gpui::test]
+    fn the_more_menu_duplicates_and_deletes_the_preview(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("preview-more-1", cx);
+        click("preview-duplicate", cx);
+        assert_eq!(previews(&editor, cx).len(), 2);
+        click("preview-more-1", cx);
+        click("preview-delete", cx);
+        assert_eq!(previews(&editor, cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn the_more_menu_opens_the_board(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        click("preview-more-1", cx);
+        click("preview-open", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.pane.whiteboard.as_ref().map(|view| view.id),
+                Some(sketch)
+            );
+        });
     }
 }
