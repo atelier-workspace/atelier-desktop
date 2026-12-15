@@ -154,6 +154,7 @@ mod sidebar_drag;
 mod sidebar_folds;
 mod sidebar_keyboard;
 mod sidebar_motion;
+mod sidebar_pills;
 mod tab_bar;
 mod table;
 mod table_blocks;
@@ -623,6 +624,8 @@ pub struct Editor {
     sidebar_selection: Vec<DocumentId>,
     /// The sidebar rows' hover highlights, fading after the mouse leaves.
     sidebar_hover_trail: hover_trail::HoverTrail<DocumentId>,
+    /// The pills under a sidebar pinned over a whiteboard.
+    sidebar_pills: sidebar_pills::SidebarPills,
     /// The hover highlights of the links to sub-pages in the page.
     page_link_hover_trail: hover_trail::HoverTrail<BlockId>,
     /// The hover highlights of menu buttons.
@@ -949,6 +952,7 @@ impl Editor {
             sidebar_keyboard_page: None,
             sidebar_selection: Vec::new(),
             sidebar_hover_trail: hover_trail::HoverTrail::default(),
+            sidebar_pills: sidebar_pills::SidebarPills::default(),
             page_link_hover_trail: hover_trail::HoverTrail::default(),
             menu_hover_trail: hover_trail::HoverTrail::default(),
             cover_images: HashMap::new(),
@@ -4783,6 +4787,14 @@ impl Render for Editor {
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
+        self.sidebar_pills
+            .follow(self.sidebar_is_in_pills(), frame_time);
+        if cx.reduce_motion() {
+            self.sidebar_pills.settle();
+        }
+        if self.sidebar_pills.is_moving(frame_time) {
+            window.request_animation_frame();
+        }
         let sidebar_is_fading = self.sidebar_hover_trail.advance(frame_time);
         let page_links_are_fading = self.page_link_hover_trail.advance(frame_time);
         let menu_buttons_are_fading = self.menu_hover_trail.advance(frame_time);

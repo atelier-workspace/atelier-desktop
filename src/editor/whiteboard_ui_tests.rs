@@ -1468,35 +1468,60 @@ fn the_hand_is_closed_only_while_something_is_dragged(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn over_a_board_the_pinned_sidebar_stands_in_pills_and_the_capsule_lines_up_with_the_tabs(
+fn over_a_board_the_sidebar_lifts_pills_without_moving_and_the_capsule_lines_up(
     cx: &mut TestAppContext,
 ) {
-    let pills = [
-        "sidebar-search-pill",
-        "sidebar-documents-pill",
-        "sidebar-footer-pill",
+    let parts = [
+        "sidebar-search",
+        "favourites-heading",
+        "sidebar-row-0",
+        "new-page",
     ];
     let (editor, cx, [board, ..]) = open_cities(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    for pill in pills {
-        assert!(is_drawn(pill, cx), "{pill}");
-    }
-    editor.update(cx, |editor, cx| editor.open_in_new_tab(board, cx));
-    cx.run_until_parked();
-    let tab = cx.debug_bounds("tab-0").expect("two tabs");
-    let capsule = cx.debug_bounds("whiteboard-capsule").unwrap();
-    assert_eq!(capsule.left(), tab.left());
-    let sidebar_pill = cx.debug_bounds("sidebar-search-pill").unwrap();
-    assert!(sidebar_pill.right() < capsule.left(), "a gap, not touching");
+    let pills = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            editor.sidebar_pills.amount(std::time::Instant::now())
+        })
+    };
+    // Where each part's text or icon starts, and how high it is: over a
+    // board, the rows' highlights keep off the pill's sides, not their text.
+    let places = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let text_inset = editor.read_with(cx, |editor, _| editor.sidebar_text_inset());
+        parts.map(|part| {
+            let bounds = cx.debug_bounds(part).expect(part);
+            let in_tree = part != "sidebar-search" && part != "new-page";
+            let text_left = if in_tree {
+                bounds.left() + px(text_inset)
+            } else {
+                bounds.left()
+            };
+            (text_left, bounds.top(), bounds.size.height)
+        })
+    };
+    assert_eq!(pills(cx), 1., "lifted over a board");
+    let over_the_board = places(cx);
 
-    // A page keeps its sidebar in one piece.
+    // Over a page, flat, with everything exactly where it was.
     editor.update(cx, |editor, cx| {
         let notes = editor.workspace.root_documents()[0];
         editor.open_document(notes, cx);
     });
-    for pill in pills {
-        assert!(!is_drawn(pill, cx), "{pill}");
-    }
+    assert_eq!(pills(cx), 0.);
+    assert_eq!(places(cx), over_the_board);
+
+    // With tabs, the capsule starts where they do, level with the search.
+    editor.update(cx, |editor, cx| editor.open_in_new_tab(board, cx));
+    assert_eq!(pills(cx), 1.);
+    let tab = cx.debug_bounds("tab-0").expect("two tabs");
+    let capsule = cx.debug_bounds("whiteboard-capsule").unwrap();
+    let search = cx.debug_bounds("sidebar-search").unwrap();
+    assert_eq!(capsule.left(), tab.left());
+    assert_eq!(capsule.top(), search.top());
+    assert_eq!(capsule.size.height, search.size.height);
+    assert!(search.right() < capsule.left(), "a gap, not touching");
 }
 
 #[gpui::test]

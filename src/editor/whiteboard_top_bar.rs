@@ -8,9 +8,8 @@
 //!   bar when it is out.
 //! - It moves the window, like the top bar of a page; so does the margin
 //!   above it. The rest of the top belongs to the board.
-//! - Beside a pinned sidebar, it starts at the left edge of the tabs.
-//!   [`board_surface`] is its look, shared with the pills of the sidebar
-//!   (see `render_sidebar`).
+//! - Beside a pinned sidebar, it starts at the left edge of the tabs, level
+//!   with the sidebar's search, and as tall.
 
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, Window, div, prelude::*, px};
 
@@ -83,7 +82,7 @@ impl Editor {
                 .child(
                     window_frame::drag_area("top-edge-drag-area", window, cx)
                         .w_full()
-                        .h(px(theme::FLOATING_SIDEBAR_INSET)),
+                        .h(px(self.board_capsule_top_margin())),
                 )
                 .child(
                     div()
@@ -108,6 +107,20 @@ impl Editor {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The room above the capsule, under the tabs if they show. Beside a
+    /// pinned sidebar, the capsule is level with the sidebar's search.
+    fn board_capsule_top_margin(&self) -> f32 {
+        if self.sidebar_motion.mode() != SidebarMode::Pinned {
+            return theme::FLOATING_SIDEBAR_INSET;
+        }
+        let layout = self.sidebar_motion.layout();
+        let search_top = layout.panel_inset
+            + layout.panel_padding
+            + theme::SIDEBAR_CONTROLS_HEIGHT
+            + theme::SIDEBAR_SEARCH_TOP_GAP;
+        (search_top - self.tab_bar_room()).max(0.)
     }
 
     /// The board's icon and title: a click on the icon opens the icon
@@ -188,10 +201,9 @@ impl Editor {
     }
 }
 
-/// The look of what floats over a board (the capsule, the pills of the
-/// sidebar): opaque, outlined, with the shadow of the toolbar. Whatever
-/// passes under it can't be pressed through it.
-pub(super) fn board_surface<E: Styled + InteractiveElement>(surface: E, cx: &gpui::App) -> E {
+/// The look of what floats over a board: opaque, outlined, with the shadow
+/// of the toolbar. Whatever passes under it can't be pressed through it.
+fn board_surface<E: Styled + InteractiveElement>(surface: E, cx: &gpui::App) -> E {
     surface
         .occlude()
         .rounded(px(theme::BOARD_CAPSULE_RADIUS))

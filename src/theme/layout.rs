@@ -107,10 +107,20 @@ pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (20., 19.);
 pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
 /// How wide the three macOS window buttons are, together.
 pub const WINDOW_BUTTONS_WIDTH: f32 = 60.;
-/// Space between the pills of a sidebar pinned over a whiteboard.
-pub const SIDEBAR_PILL_GAP: f32 = 8.;
-/// Space between a pill of the sidebar and the rows inside it.
-pub const SIDEBAR_PILL_PADDING: f32 = 4.;
+/// Rounding of the sidebar's search field, and of its pill over a
+/// whiteboard.
+pub const SIDEBAR_SEARCH_RADIUS: f32 = 8.;
+/// How far the rows' highlights stay from the sides of their pill over a
+/// whiteboard, and the room above and below the rows in it.
+pub const SIDEBAR_PILL_ROW_INSET: f32 = 4.;
+/// How far a pill of the sidebar rises as it lifts off a whiteboard.
+pub const SIDEBAR_PILL_RISE: f32 = 1.5;
+/// The share of a pill's lift spent cutting its outline, before it rises.
+pub const SIDEBAR_PILL_CUT_SHARE: f32 = 0.4;
+/// How long a pill of the sidebar takes to be cut out and lift.
+pub const SIDEBAR_PILL_LIFT_MILLIS: u64 = 420;
+/// How long a pill of the sidebar takes to flatten back.
+pub const SIDEBAR_PILL_FLATTEN_MILLIS: u64 = 300;
 /// Where the free part of a whiteboard starts, right of a pinned sidebar.
 pub const BOARD_LEFT_BESIDE_SIDEBAR: f32 = PINNED_PAGE_LEFT - PAGE_INSET;
 /// The macOS window buttons of the small windows (unlocking a workspace…).
