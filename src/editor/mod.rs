@@ -553,6 +553,10 @@ pub struct Editor {
     whiteboard_previews: RefCell<HashMap<BlockId, whiteboard_view::WhiteboardView>>,
     /// A preview growing to the edges of its page, before its board opens.
     preview_growth: Option<whiteboard_previews::PreviewGrowth>,
+    /// The preview the open board was opened from, to go back to it.
+    preview_origin: Option<whiteboard_previews::PreviewOrigin>,
+    /// The board shrinking back to its preview (see `whiteboard_previews`).
+    preview_return: Option<whiteboard_previews::PreviewReturn>,
     /// The colours of the whiteboards' pens, kept from one board to the
     /// next.
     board_pens: whiteboard_strokes::BoardPens,
@@ -939,6 +943,8 @@ impl Editor {
             whiteboard_cameras: HashMap::new(),
             whiteboard_previews: RefCell::new(HashMap::new()),
             preview_growth: None,
+            preview_origin: None,
+            preview_return: None,
             board_pens: whiteboard_strokes::BoardPens::default(),
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
@@ -2286,23 +2292,36 @@ impl Editor {
         self.set_caret(Caret::new(0, 0), cx);
     }
 
-    fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+    fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        // A board opened from a preview shrinks back into it first.
+        if self.start_preview_return(window, cx) {
+            return;
+        }
+        self.go_back_now(cx);
+    }
+
+    /// Goes back to the previous document at once.
+    pub(super) fn go_back_now(&mut self, cx: &mut Context<Self>) {
+        self.drop_opening_picture();
         self.close_fields(cx);
         self.close_panel(cx);
         let place_left = self.scroll_place();
         if let Some(step) = self.history.go_back(place_left) {
             self.show_current_document(cx);
             self.pane.pending_scroll_place = step.place;
+            self.restore_place_of_page_kept();
         }
     }
 
     fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.drop_opening_picture();
         self.close_fields(cx);
         self.close_panel(cx);
         let place_left = self.scroll_place();
         if let Some(step) = self.history.go_forward(place_left) {
             self.show_current_document(cx);
             self.pane.pending_scroll_place = step.place;
+            self.restore_place_of_page_kept();
         }
     }
 
@@ -2424,6 +2443,17 @@ impl Editor {
     /// ancestors unfold in the sidebar.
     fn show_current_document(&mut self, cx: &mut Context<Self>) {
         self.pending_timing = Some(("page opened", Instant::now()));
+        // A preview growing or a board shrinking back belongs to the document
+        // being left. (A board opened out of its preview keeps its growth
+        // until it takes over, and a preview shrinking back starts after.)
+        self.preview_return = None;
+        if self
+            .preview_growth
+            .as_ref()
+            .is_some_and(|growth| growth.is_growing())
+        {
+            self.preview_growth = None;
+        }
         // A new document leaves the messages about the previous one.
         self.notice = None;
         self.toast = None;

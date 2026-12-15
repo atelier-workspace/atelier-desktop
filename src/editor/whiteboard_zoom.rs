@@ -54,6 +54,29 @@ impl ZoomMenu {
         self.glide = None;
     }
 
+    /// Whether a glide is going on.
+    pub(super) fn is_gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
+    /// Starts the board going back to its page: `opening` played
+    /// backwards, ending at the framing it starts from, and from
+    /// `current` (the board's framing now).
+    pub(super) fn start_closing(
+        &mut self,
+        current: Camera,
+        focus: Point<Pixels>,
+        opening: ActiveOpening,
+    ) {
+        self.glide = Some(CameraGlide {
+            from: current,
+            to: current,
+            focus,
+            started: None,
+            opening: Some(opening),
+        });
+    }
+
     /// The board opening out of a preview, while the glide that does it
     /// goes on.
     pub(super) fn opening(&self) -> Option<ActiveOpening> {
@@ -158,6 +181,13 @@ impl Camera {
 
 #[cfg(test)]
 impl super::whiteboard_view::WhiteboardView {
+    /// Makes the glide going on reach its end at the next frame.
+    pub(super) fn run_out_the_glide(&mut self) {
+        if let Some(glide) = &mut self.zoom_menu.glide {
+            glide.started = Some(Instant::now() - Duration::from_secs(5));
+        }
+    }
+
     /// Plays the glide going on to its end.
     pub(super) fn finish_glide(&mut self) {
         if let Some(glide) = self.zoom_menu.glide.take() {
@@ -367,22 +397,32 @@ impl Editor {
         let progress =
             now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32();
         view.camera = glide.camera_at(progress);
+        let mut is_closing = false;
         if let Some(opening) = &mut glide.opening {
-            opening.progress = progress.clamp(0., 1.);
+            is_closing = opening.reversed;
+            let share = if is_closing { 1. - progress } else { progress };
+            opening.progress = share.clamp(0., 1.);
             let (container, camera) = opening_at(
                 &opening.start,
                 glide.to,
                 glide.focus,
                 opening.full,
-                ease_out(progress),
+                ease_out(share),
             );
             opening.container = container;
             view.camera = camera;
         }
-        if progress >= 1. {
-            view.zoom_menu.glide = None;
-        } else {
+        if progress < 1. {
             window.request_animation_frame();
+        } else if is_closing {
+            // The board stays as small as the page card for one more frame:
+            // the next one shows the page under the preview that takes over.
+            if let Some(coming_back) = &mut self.preview_return {
+                coming_back.is_ready = true;
+            }
+            window.request_animation_frame();
+        } else {
+            view.zoom_menu.glide = None;
         }
     }
 

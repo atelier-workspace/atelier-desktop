@@ -9,6 +9,7 @@
 //!
 //! Both ends of each move match what was on screen, so nothing jumps.
 //!
+//! - Going back to the page plays both moves backwards (`whiteboard_previews`).
 //! - While the board waits for its first frame (to know how big the window's
 //!   canvas is), the first move's last picture stays over it.
 //! - The floating controls (tools, zoom, scenes) stay hidden until it ends.
@@ -40,6 +41,9 @@ pub(super) struct ActiveOpening {
     pub(super) container: Bounds<Pixels>,
     /// How far it has gone, from 0 to 1 (not eased): what the corners follow.
     pub(super) progress: f32,
+    /// Whether it plays backwards, from the window's edges to the page
+    /// card's: the board going back to its page.
+    pub(super) reversed: bool,
 }
 
 impl ActiveOpening {
@@ -50,6 +54,19 @@ impl ActiveOpening {
             full,
             container: start.frame,
             progress: 0.,
+            reversed: false,
+        }
+    }
+
+    /// The opening played backwards: it starts on `full`, the whole canvas,
+    /// and goes to `start`.
+    pub(super) fn closing(start: BoardOpening, full: Bounds<Pixels>) -> Self {
+        Self {
+            start,
+            full,
+            container: full,
+            progress: 1.,
+            reversed: true,
         }
     }
 

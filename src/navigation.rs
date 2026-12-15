@@ -139,6 +139,11 @@ impl NavigationHistory {
         }
     }
 
+    /// The page Back would show, if there is one.
+    pub fn previous_document(&self) -> Option<DocumentId> {
+        self.back_steps.last().map(|step| step.document)
+    }
+
     /// Whether Back would do something (to grey out the button).
     pub fn can_go_back(&self) -> bool {
         !self.back_steps.is_empty()
@@ -212,6 +217,7 @@ mod tests {
         let mut history = NavigationHistory::new(home);
         history.visit(home, None);
         assert!(!history.can_go_back());
+        assert_eq!(history.previous_document(), None);
     }
 
     #[test]
