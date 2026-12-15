@@ -182,9 +182,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let block = &self.page().blocks[block_index];
-        let text_width = theme::PAGE_WIDTH
-            - 2. * theme::PAGE_SIDE_PADDING
-            - theme::INDENT_WIDTH * block.depth as f32;
+        let text_width = self.preview_room(block_index);
+        // The frame being dragged, if it is this one.
+        let frame = self.frame_being_drawn(block.id, frame);
         let width = match frame.align {
             EmbedAlign::Full => text_width,
             _ => f32::from(frame.width).min(text_width),
@@ -220,7 +220,17 @@ impl Editor {
             ));
         let picture = self.fill_preview(picture, block.id, whiteboard, scene, (width, height), cx);
         let pill = self.render_preview_pill(block_index, block.id, frame.align, group, cx);
-        row.child(picture.child(pill)).into_any_element()
+        let handles = self.render_resize_handles(block_id, block_index, frame.align, cx);
+        row.child(picture.child(pill).children(handles))
+            .into_any_element()
+    }
+
+    /// The width of the text where the preview at `block_index` sits: the
+    /// widest its frame can be.
+    pub(super) fn preview_room(&self, block_index: usize) -> f32 {
+        theme::PAGE_WIDTH
+            - 2. * theme::PAGE_SIDE_PADDING
+            - theme::INDENT_WIDTH * self.page().blocks[block_index].depth as f32
     }
 
     /// The pill of options, at the frame's top-right corner: faded out
@@ -332,7 +342,7 @@ impl Editor {
 
     /// What the preview block `block` shows and how it is framed, with its
     /// index in the open page.
-    fn preview_block(
+    pub(super) fn preview_block(
         &self,
         block: BlockId,
     ) -> Option<(usize, DocumentId, Option<SceneId>, EmbedFrame)> {
@@ -742,7 +752,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{CanvasSize, Caret, DocumentKind, Workspace};
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
@@ -1137,5 +1147,190 @@ mod tests {
             assert!(view.zoom_menu.opening().is_none());
         });
         assert!(is_drawn("whiteboard-zoom-menu", cx));
+    }
+
+    /// The frame saved for the preview at block 1 of `notes`.
+    fn saved_frame(
+        editor: &gpui::Entity<Editor>,
+        notes: DocumentId,
+        cx: &mut VisualTestContext,
+    ) -> EmbedFrame {
+        editor.read_with(cx, |editor, _| {
+            match editor.workspace.page(notes).unwrap().blocks[1].kind {
+                atelier_core::BlockKind::WhiteboardEmbed { frame, .. } => frame,
+                _ => panic!("block 1 is not a preview"),
+            }
+        })
+    }
+
+    /// Drags the handle `handle` of the preview at block 1 by `(dx, dy)`.
+    fn drag_handle(handle: &'static str, (dx, dy): (f32, f32), cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let start = cx.debug_bounds(handle).unwrap().center();
+        let end = point(start.x + px(dx), start.y + px(dy));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dragging_the_bottom_edge_changes_the_height_and_undo_gives_it_back(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        drag_handle("preview-resize-bottom-1", (0., 80.), cx);
+        let frame = saved_frame(&editor, notes, cx);
+        assert_eq!(frame.height, EmbedFrame::DEFAULT_HEIGHT + 80);
+        assert_eq!(frame.align, EmbedAlign::Full, "the width is untouched");
+        let drawn = cx.debug_bounds("whiteboard-preview-1").unwrap();
+        assert_eq!(drawn.size.height, px(f32::from(frame.height)));
+        assert!(editor.read_with(cx, |editor, _| editor.pane.whiteboard.is_none()));
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(saved_frame(&editor, notes, cx), EmbedFrame::default());
+    }
+
+    #[gpui::test]
+    fn dragging_a_side_of_a_full_width_frame_makes_it_a_left_one(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        let text_width = theme::PAGE_WIDTH - 2. * theme::PAGE_SIDE_PADDING;
+        drag_handle("preview-resize-corner-right-1", (-100., 40.), cx);
+        let frame = saved_frame(&editor, notes, cx);
+        assert_eq!(frame.align, EmbedAlign::Left);
+        assert_eq!(frame.width, (text_width - 100.) as u16);
+        assert_eq!(frame.height, EmbedFrame::DEFAULT_HEIGHT + 40);
+    }
+
+    #[gpui::test]
+    fn a_frame_is_never_wider_than_the_text_nor_smaller_than_the_limits(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        // Far enough to hit the limits, near enough to stay in the window.
+        drag_handle("preview-resize-corner-right-1", (-600., -200.), cx);
+        let frame = saved_frame(&editor, notes, cx);
+        assert_eq!(frame.width, EmbedFrame::MIN_WIDTH);
+        assert_eq!(frame.height, EmbedFrame::MIN_HEIGHT);
+        drag_handle("preview-resize-corner-right-1", (700., 0.), cx);
+        let text_width = theme::PAGE_WIDTH - 2. * theme::PAGE_SIDE_PADDING;
+        assert_eq!(saved_frame(&editor, notes, cx).width, text_width as u16);
+    }
+
+    #[gpui::test]
+    fn a_right_aligned_frame_is_resized_by_its_left_edge(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        let block = workspace
+            .place_whiteboard_embed(notes, 1, sketch, None)
+            .map(|index| workspace.page(notes).unwrap().blocks[index].id)
+            .unwrap();
+        workspace.set_embed_frame(
+            notes,
+            block,
+            EmbedFrame {
+                align: EmbedAlign::Right,
+                width: 400,
+                height: 300,
+            },
+        );
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        assert!(!is_drawn("preview-resize-right-1", cx));
+        drag_handle("preview-resize-left-1", (-60., 0.), cx);
+        let frame = saved_frame(&editor, notes, cx);
+        assert_eq!((frame.align, frame.width), (EmbedAlign::Right, 460));
+    }
+
+    #[gpui::test]
+    fn a_centred_frame_changes_twice_as_fast_as_the_pointer(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        let block = workspace
+            .place_whiteboard_embed(notes, 1, sketch, None)
+            .map(|index| workspace.page(notes).unwrap().blocks[index].id)
+            .unwrap();
+        workspace.set_embed_frame(
+            notes,
+            block,
+            EmbedFrame {
+                align: EmbedAlign::Centre,
+                width: 400,
+                height: 300,
+            },
+        );
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        assert!(is_drawn("preview-resize-left-1", cx));
+        drag_handle("preview-resize-right-1", (50., 0.), cx);
+        assert_eq!(saved_frame(&editor, notes, cx).width, 500);
+    }
+
+    #[gpui::test]
+    fn escape_puts_a_dragged_frame_back(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        workspace.place_whiteboard_embed(notes, 1, sketch, None);
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        let start = cx.debug_bounds("preview-resize-bottom-1").unwrap().center();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(start.x, start.y + px(100.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+        let during = cx.debug_bounds("whiteboard-preview-1").unwrap();
+        assert_eq!(during.size.height, px(420.), "it follows the pointer");
+        assert!(is_drawn("preview-resize-cursor", cx));
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(saved_frame(&editor, notes, cx), EmbedFrame::default());
+        let after = cx.debug_bounds("whiteboard-preview-1").unwrap();
+        assert_eq!(after.size.height, px(320.));
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_an_edge_gives_the_default_size_and_keeps_the_alignment(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        let block = workspace
+            .place_whiteboard_embed(notes, 1, sketch, None)
+            .map(|index| workspace.page(notes).unwrap().blocks[index].id)
+            .unwrap();
+        workspace.set_embed_frame(
+            notes,
+            block,
+            EmbedFrame {
+                align: EmbedAlign::Left,
+                width: 300,
+                height: 200,
+            },
+        );
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        let at = cx.debug_bounds("preview-resize-bottom-1").unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+        });
+        cx.run_until_parked();
+        let frame = saved_frame(&editor, notes, cx);
+        assert_eq!(
+            frame,
+            EmbedFrame {
+                align: EmbedAlign::Left,
+                width: EmbedFrame::DEFAULT_WIDTH,
+                height: EmbedFrame::DEFAULT_HEIGHT
+            }
+        );
     }
 }

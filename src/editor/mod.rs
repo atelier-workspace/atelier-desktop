@@ -138,6 +138,7 @@ mod page_palette;
 mod pane;
 mod panel_motion;
 mod panel_resize;
+mod preview_resize;
 mod property_menu;
 mod read_only_banner;
 mod reminders;
@@ -607,6 +608,8 @@ pub struct Editor {
     block_menu: Option<BlockMenu>,
     /// The menu of a whiteboard preview's pill, while it is open.
     preview_menu: Option<whiteboard_previews::PreviewMenu>,
+    /// A preview's edge being dragged (see `preview_resize`).
+    preview_resize: Option<preview_resize::PreviewResize>,
     /// The link field of Cmd+K, when open: it then receives the keyboard.
     link_editor: Option<LinkEditor>,
     /// The equation field (Cmd+Shift+E, or a click on an equation), when
@@ -957,6 +960,7 @@ impl Editor {
             row_range_preview: HashSet::new(),
             block_menu: None,
             preview_menu: None,
+            preview_resize: None,
             link_editor: None,
             equation_editor: None,
             date_editor: None,
@@ -1883,6 +1887,7 @@ impl Editor {
             || self.cancel_row_drag(cx)
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
+            || self.cancel_preview_resize(cx)
             || self.cancel_column_drag(cx)
             || self.cancel_option_drag(cx)
             || self.cancel_tab_drag(cx)
@@ -2848,6 +2853,12 @@ impl Editor {
             }
             return;
         }
+        if self.preview_resize.is_some() {
+            if button_is_held {
+                self.update_preview_resize(event.position, cx);
+            }
+            return;
+        }
         if self.pane.block_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.update_block_drag(event.position, cx);
@@ -2901,6 +2912,7 @@ impl Editor {
         self.finish_row_drag(cx);
         self.finish_card_drag(cx);
         self.finish_column_resize(cx);
+        self.finish_preview_resize(cx);
         self.finish_column_drag(cx);
         self.finish_option_drag(cx);
         self.finish_tab_drag(cx);
@@ -5379,6 +5391,7 @@ impl Render for Editor {
             .children(self.render_board_drag_cursor())
             .children(self.render_tab_drag_cursor())
             .children(self.render_panel_resize_cursor())
+            .children(self.render_preview_resize_cursor())
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
