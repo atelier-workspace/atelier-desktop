@@ -1109,9 +1109,32 @@ fn a_page_links_to_a_scene_and_a_click_glides_to_it(cx: &mut TestAppContext) {
     let page = workspace.create_page("Notes");
     let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 5));
     cx.simulate_keystrokes("enter");
-    cx.simulate_input("/scene");
-    cx.simulate_keystrokes("enter");
-    cx.simulate_input("last");
+    // `/scene` is gone: scenes are in the `@` menu, which `@page` filters
+    // them out of.
+    let menu_has_scene = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .mention_menu_items()
+                .iter()
+                .any(|item| matches!(item, super::mentions::MentionMenuItem::Scene(..)))
+        })
+    };
+    cx.simulate_input("@page");
+    assert!(!menu_has_scene(&editor, cx));
+    cx.simulate_keystrokes("escape");
+    editor.update(cx, |editor, cx| {
+        editor.edit_page(|page| page.blocks[1].text.clear());
+        editor.set_caret(Caret::new(1, 0), cx);
+    });
+    cx.simulate_input("@whiteboard");
+    assert!(menu_has_scene(&editor, cx));
+    cx.simulate_keystrokes("escape");
+    editor.update(cx, |editor, cx| {
+        editor.edit_page(|page| page.blocks[1].text.clear());
+        editor.set_caret(Caret::new(1, 0), cx);
+    });
+    // The scene is found by its board's title and its name.
+    cx.simulate_input("@trip last");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let label = editor.read_with(cx, |editor, _| editor.displayed_text(1).text);
@@ -1300,7 +1323,8 @@ fn the_capsule_shows_the_path_and_stays_beside_the_sidebar(cx: &mut TestAppConte
         cx.debug_bounds("whiteboard-capsule").expect("drawn").left()
     };
     let margin = px(crate::theme::FLOATING_SIDEBAR_INSET);
-    let beside = px(crate::theme::BOARD_LEFT_BESIDE_SIDEBAR) + margin;
+    // Beside the sidebar, where the tabs start.
+    let beside = px(crate::theme::BOARD_LEFT_BESIDE_SIDEBAR + crate::theme::PAGE_INSET);
     assert_eq!(left(cx), beside);
     cx.simulate_keystrokes("secondary-s");
     assert_eq!(left(cx), margin, "in the corner without the sidebar");
@@ -1444,34 +1468,35 @@ fn the_hand_is_closed_only_while_something_is_dragged(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_sidebar_has_a_ground_only_over_something_of_the_board(cx: &mut TestAppContext) {
-    let (editor, cx, _) = open_cities(cx);
+fn over_a_board_the_pinned_sidebar_stands_in_pills_and_the_capsule_lines_up_with_the_tabs(
+    cx: &mut TestAppContext,
+) {
+    let pills = [
+        "sidebar-search-pill",
+        "sidebar-documents-pill",
+        "sidebar-footer-pill",
+    ];
+    let (editor, cx, [board, ..]) = open_cities(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    let shown = |move_to: f32, cx: &mut VisualTestContext| {
-        editor.update(cx, |editor, cx| {
-            let view = editor.pane.whiteboard.as_mut().unwrap();
-            view.camera.origin.x = move_to;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        editor.read_with(cx, |editor, _| {
-            let view = editor.pane.whiteboard.as_ref().unwrap();
-            view.marks.sidebar_ground_amount()
-        })
-    };
-    // The first card starts at 0: right of the sidebar, then under it.
-    assert_eq!(shown(-400., cx), 0.);
-    assert_eq!(shown(-100., cx), 1.);
-    assert_eq!(shown(-400., cx), 0.);
-    // A little before the card reaches it.
-    let edge = crate::theme::PINNED_PAGE_LEFT;
-    let reach = crate::theme::SIDEBAR_GROUND_REACH;
-    assert_eq!(shown(-(edge + reach + 4.), cx), 0.);
-    assert_eq!(shown(-(edge + reach - 4.), cx), 1.);
-    // A press there isn't one on the card underneath.
-    shown(-100., cx);
-    cx.simulate_click(point(px(150.), px(700.)), Modifiers::none());
-    assert!(selection(&editor, cx).is_empty());
+    for pill in pills {
+        assert!(is_drawn(pill, cx), "{pill}");
+    }
+    editor.update(cx, |editor, cx| editor.open_in_new_tab(board, cx));
+    cx.run_until_parked();
+    let tab = cx.debug_bounds("tab-0").expect("two tabs");
+    let capsule = cx.debug_bounds("whiteboard-capsule").unwrap();
+    assert_eq!(capsule.left(), tab.left());
+    let sidebar_pill = cx.debug_bounds("sidebar-search-pill").unwrap();
+    assert!(sidebar_pill.right() < capsule.left(), "a gap, not touching");
+
+    // A page keeps its sidebar in one piece.
+    editor.update(cx, |editor, cx| {
+        let notes = editor.workspace.root_documents()[0];
+        editor.open_document(notes, cx);
+    });
+    for pill in pills {
+        assert!(!is_drawn(pill, cx), "{pill}");
+    }
 }
 
 #[gpui::test]

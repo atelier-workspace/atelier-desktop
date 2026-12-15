@@ -19,6 +19,7 @@ use super::sidebar_drag::{RowDropMark, SidebarRowBounds};
 use super::sidebar_folds::{FoldAmount, FoldTarget};
 use super::sidebar_motion::SidebarMode;
 use super::tooltip;
+use super::whiteboard_top_bar::board_surface;
 use super::{
     EditLink, Editor, GoBack, GoForward, ToggleSidebar, displayed_icon, displayed_title, material,
 };
@@ -243,7 +244,9 @@ impl Editor {
 
     /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
     /// search, the "Favourites" list, the "Documents" pages, and the workspace
-    /// footer. Pinned, every part starts on a line of the dot grid: the
+    /// footer. Pinned over a whiteboard, they stand in three pills on the
+    /// board, like its capsule: search; favourites and documents; the
+    /// footer (ADR 0075). Between them, the board shows and takes presses. Pinned, every part starts on a line of the dot grid: the
     /// rows are one or two grid steps tall (see `theme::DOT_PITCH`).
     /// Pinned, it sits on the app's background, or on a ground of that
     /// colour over a whiteboard (see `render_sidebar_ground`); floating, it is a frosted
@@ -270,6 +273,7 @@ impl Editor {
         } else {
             theme::FLOATING_SIDEBAR_RADIUS
         };
+        let in_pills = self.sidebar_is_in_pills();
         let sidebar_scroll = self.sidebar_scroll.clone();
         let frost = self
             .paper_layers(corner_radius, is_floating, cx)
@@ -306,22 +310,48 @@ impl Editor {
             .text_color(theme::palette(cx).text)
             .child(frost)
             .child(self.render_sidebar_controls(window, cx))
+            .when(in_pills, |sidebar| {
+                sidebar.child(
+                    self.sidebar_pill(div().mt(px(theme::SIDEBAR_SEARCH_TOP_GAP)), cx)
+                        .debug_selector(|| "sidebar-search-pill".to_string())
+                        .flex_none()
+                        .child(self.render_search_field(layout.floating_amount, cx)),
+                )
+            })
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .mt(px(theme::SIDEBAR_SEARCH_TOP_GAP))
+                    .flex()
+                    .flex_col()
+                    .mt(px(if in_pills {
+                        theme::SIDEBAR_PILL_GAP
+                    } else {
+                        theme::SIDEBAR_SEARCH_TOP_GAP
+                    }))
                     .child(
                         div()
                             .id("sidebar-tree")
-                            .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.sidebar_scroll)
                             .flex()
                             .flex_col()
                             .gap(px(theme::SIDEBAR_SECTION_GAP))
-                            .child(self.render_search_field(layout.floating_amount, cx))
+                            .map(|tree| {
+                                if in_pills {
+                                    // As tall as its rows, up to the room
+                                    // the pills leave.
+                                    self.sidebar_pill(tree, cx)
+                                        .debug_selector(|| "sidebar-documents-pill".to_string())
+                                        .flex_shrink(1.)
+                                        .min_h_0()
+                                        .p(px(theme::SIDEBAR_PILL_PADDING))
+                                } else {
+                                    tree.size_full()
+                                        .child(self.render_search_field(layout.floating_amount, cx))
+                                }
+                            })
                             .child(self.render_favourites_section(cx))
                             .child(
                                 div()
@@ -333,60 +363,56 @@ impl Editor {
                             )
                             // The empty space under the pages moves the
                             // window. It shrinks to nothing once the pages
-                            // fill the sidebar.
-                            .child(
-                                window_frame::drag_area("sidebar-empty-space", window, cx)
-                                    .flex_1()
-                                    .w_full(),
-                            ),
+                            // fill the sidebar. Under the pills, the board
+                            // shows.
+                            .when(!in_pills, |tree| {
+                                tree.child(
+                                    window_frame::drag_area("sidebar-empty-space", window, cx)
+                                        .flex_1()
+                                        .w_full(),
+                                )
+                            }),
                     )
-                    .child(material::scroll_fades(
-                        ScrollFade {
-                            color: theme::palette(cx).sidebar_scroll_fade(layout.floating_amount),
-                            side_reach: (layout.panel_padding - 1.).max(0.),
-                            outer_reach: SIDEBAR_FADE_OUTER_REACH,
-                        },
-                        move || {
-                            let offset = sidebar_scroll.offset().y;
-                            let max_offset = sidebar_scroll.max_offset().y;
-                            ((-offset).max(px(0.)), (max_offset + offset).max(px(0.)))
-                        },
-                    )),
+                    .when(!in_pills, |area| {
+                        area.child(material::scroll_fades(
+                            ScrollFade {
+                                color: theme::palette(cx)
+                                    .sidebar_scroll_fade(layout.floating_amount),
+                                side_reach: (layout.panel_padding - 1.).max(0.),
+                                outer_reach: SIDEBAR_FADE_OUTER_REACH,
+                            },
+                            move || {
+                                let offset = sidebar_scroll.offset().y;
+                                let max_offset = sidebar_scroll.max_offset().y;
+                                ((-offset).max(px(0.)), (max_offset + offset).max(px(0.)))
+                            },
+                        ))
+                    }),
             )
-            .child(self.render_sidebar_footer(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .when(in_pills, |footer| {
+                        self.sidebar_pill(footer, cx)
+                            .debug_selector(|| "sidebar-footer-pill".to_string())
+                            .mt(px(theme::SIDEBAR_PILL_GAP))
+                            // Its icons already have their inset.
+                            .py(px(theme::SIDEBAR_PILL_PADDING))
+                    })
+                    .child(self.render_sidebar_footer(cx)),
+            )
     }
 
-    /// Over a whiteboard, what is behind a pinned sidebar: the app's
-    /// background, which appears only while something of the board is under
-    /// it (see `whiteboard_marks`). `width` is the sidebar's, with its
-    /// margins.
-    pub(super) fn render_sidebar_ground(
-        &self,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let view = self
-            .board_in_any_pane()
-            .filter(|_| width > theme::PAGE_INSET + 0.5)?;
-        let shown = view.marks.sidebar_ground_amount();
-        let palette = theme::palette(cx);
-        Some(
-            div()
-                .debug_selector(|| "sidebar-ground".to_string())
-                .absolute()
-                .top_0()
-                .left_0()
-                .bottom_0()
-                .w(px(width))
-                .bg(palette.app_background.opacity(shown))
-                .border_r_1()
-                .border_color(palette.stroke.opacity(shown))
-                // What is hidden there can't be pressed. The moves go on to
-                // the window, as from the floating sidebar.
-                .occlude()
-                .on_mouse_move(cx.listener(Self::on_mouse_move))
-                .into_any_element(),
-        )
+    /// One pill of the sidebar over a whiteboard. Like the floating
+    /// sidebar, it hides the window under it from the mouse, so it passes
+    /// the moves on: a card dragged from the board onto a page still moves.
+    fn sidebar_pill<E: Styled + InteractiveElement>(&self, pill: E, cx: &mut Context<Self>) -> E {
+        board_surface(pill, cx).on_mouse_move(cx.listener(Self::on_mouse_move))
+    }
+
+    /// Whether the sidebar stands in pills: pinned over a whiteboard.
+    fn sidebar_is_in_pills(&self) -> bool {
+        self.shows_whiteboard() && self.sidebar_motion.layout().floating_amount <= 0.01
     }
 
     /// The top row: room for the window buttons (the system's on macOS,
@@ -504,7 +530,7 @@ impl Editor {
             .justify_between()
             .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(8.))
-            .bg(fill)
+            .when(!self.sidebar_is_in_pills(), |field| field.bg(fill))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
             .cursor(CursorStyle::PointingHand)
             .hover(move |style| style.bg(hover_fill))
@@ -561,8 +587,15 @@ impl Editor {
                     .h(px(theme::SIDEBAR_FOOTER_ICONS_HEIGHT))
                     .flex()
                     .items_center()
-                    .gap(px(theme::SIDEBAR_ICON_GAP))
                     .pl(px(theme::SIDEBAR_CONTENT_INSET))
+                    // In a pill, spread with the same inset on both sides.
+                    .map(|icons| {
+                        if self.sidebar_is_in_pills() {
+                            icons.justify_between().pr(px(theme::SIDEBAR_CONTENT_INSET))
+                        } else {
+                            icons.gap(px(theme::SIDEBAR_ICON_GAP))
+                        }
+                    })
                     .child(self.render_settings_entry(cx))
                     .when(!self.is_read_only(), |footer| {
                         footer

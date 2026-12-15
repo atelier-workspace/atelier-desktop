@@ -30,8 +30,8 @@
 //! `Workspace::documents_matching`.
 
 use atelier_core::{
-    BlockId, BlockKind, Caret, DocumentId, DocumentKind, EditKind, ElementId, PagePlace, SceneId,
-    ViewId, ViewSource, ViewStart,
+    BlockId, BlockKind, DocumentId, DocumentKind, EditKind, ElementId, PagePlace, ViewId,
+    ViewSource, ViewStart,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString, Window, div,
@@ -68,12 +68,6 @@ pub(super) enum PalettePurpose {
     PlaceBoardLink,
     /// Places the chosen element at the free end of this arrow.
     SpawnAtArrow(ElementId),
-    /// Writes a link to the chosen scene of a whiteboard at `caret` in the
-    /// open page (`/scene`).
-    Scene {
-        /// Where the link goes.
-        caret: Caret,
-    },
     /// Chooses where a new view block at `block_index` of the open page
     /// takes its data from: a new database, or an existing one.
     DataSource {
@@ -115,8 +109,6 @@ pub(super) enum PaletteChoice {
     Page(DocumentId),
     /// A new element of a whiteboard, at the end of an arrow.
     Element(BoardTool),
-    /// A scene of this whiteboard.
-    Scene(DocumentId, SceneId),
     /// The top level of the sidebar ("Documents"), for "Move to" only.
     TopLevel,
     /// "New data source": a new database, for a view block.
@@ -301,18 +293,6 @@ impl Editor {
                     .collect()
             }
             PalettePurpose::SpawnAtArrow(_) => self.spawn_choices(query),
-            PalettePurpose::Scene { .. } => self
-                .workspace
-                .documents_matching("")
-                .into_iter()
-                .filter_map(|document| Some((document, self.workspace.info(document)?)))
-                .flat_map(|(document, info)| {
-                    info.scenes.iter().map(move |scene| (document, scene.id))
-                })
-                // The board's title is searched as well as the scene's name.
-                .filter(|&(board, scene)| name_matches(&self.scene_title(board, scene), query))
-                .map(|(board, scene)| PaletteChoice::Scene(board, scene))
-                .collect(),
             PalettePurpose::DataSource { .. } => {
                 let new_source = name_matches(NEW_DATA_SOURCE_NAME, query)
                     .then_some(PaletteChoice::NewDataSource);
@@ -496,11 +476,6 @@ impl Editor {
             (PalettePurpose::SpawnAtArrow(arrow), choice) => {
                 self.spawn_at_arrow(arrow, choice, cx);
             }
-            (PalettePurpose::Scene { caret }, PaletteChoice::Scene(board, scene)) => {
-                self.start_undo_step(EditKind::Other);
-                let after = self.edit_page(|page| page.insert_scene(caret, board, scene));
-                self.set_caret(after.unwrap_or(caret), cx);
-            }
             (PalettePurpose::DataSource { block_index }, PaletteChoice::NewDataSource) => {
                 self.create_inline_database(
                     block_index,
@@ -650,11 +625,6 @@ impl Editor {
                 };
                 (Some(title), "Search a page", theme::MOVE_PALETTE_WIDTH)
             }
-            PalettePurpose::Scene { .. } => (
-                Some("Link to a scene".to_string()),
-                "Search a scene or its whiteboard",
-                theme::MOVE_PALETTE_WIDTH,
-            ),
             PalettePurpose::SpawnAtArrow(_) => (
                 Some("Add at the end of the arrow".to_string()),
                 "Search an element or a document",
@@ -690,9 +660,6 @@ impl Editor {
                     PalettePurpose::ChangeSource { .. } => "No other databases found",
                     PalettePurpose::View { .. } | PalettePurpose::SourceView { .. } => {
                         "No views found"
-                    }
-                    PalettePurpose::Scene { .. } => {
-                        "No scenes found. Select elements on a whiteboard, right-click, then “Create a scene”."
                     }
                     PalettePurpose::Search if palette.omnisearch.lists_commands => {
                         "No commands found"
@@ -778,17 +745,6 @@ impl Editor {
                     .map(|ancestor| displayed_title(&ancestor.title))
                     .collect();
                 (displayed_icon(info), title.to_string(), path.join(" / "))
-            }
-            PaletteChoice::Scene(board, scene) => {
-                let name = self.workspace.info(board).and_then(|info| {
-                    let named = info.scenes.iter().find(|named| named.id == scene)?;
-                    Some(named.name.clone())
-                });
-                (
-                    DisplayedIcon::Symbol("icons/scenes.svg"),
-                    name.unwrap_or_default(),
-                    self.mention_title(board),
-                )
             }
             PaletteChoice::Element(tool) => {
                 let (icon, name) = tool.look();

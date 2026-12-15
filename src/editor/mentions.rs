@@ -11,6 +11,10 @@
 //!   Today, Tomorrow and Yesterday, and whatever date the query reads as
 //!   (`@dec 25 at 5pm`); a query that reads as a date lists the dates
 //!   first. Tab on a date writes it out, ready for a time.
+//! - The scenes of the whiteboards are listed too, by their board's title
+//!   and their name (`@trip last day`, or `@whiteboard` for the scenes
+//!   only with the boards): the link opens the board and glides to the
+//!   scene (ADR 0069).
 //! - `@remind` (or `@remind me friday`) offers dates with a reminder. Enter
 //!   takes one, going on to its time in the date panel when the typed words
 //!   gave a day and no time; Cmd+Enter takes it as it is; Tab or "Custom…"
@@ -34,6 +38,12 @@ use crate::theme;
 /// to read at a glance. Typing more narrows the list.
 const MENTION_MENU_LENGTH: usize = 8;
 
+/// Most scenes listed in the `@` menu, after the documents.
+const SCENES_IN_MENU: usize = 4;
+
+/// The icon of the scenes in the `@` menu.
+const SCENE_ICON: &str = "icons/scenes.svg";
+
 /// The icon of the dates in the `@` menu.
 const DATE_ICON: &str = "icons/calendar-1.svg";
 
@@ -42,6 +52,8 @@ const DATE_ICON: &str = "icons/calendar-1.svg";
 pub(super) enum MentionMenuItem {
     /// A mention of this page.
     Page(DocumentId),
+    /// A link to this scene of a whiteboard.
+    Scene(DocumentId, SceneId),
     /// This date.
     Date(CalendarDate),
     /// A date with a reminder.
@@ -130,6 +142,7 @@ const REMINDER_ICON: &str = "icons/bell-plus.svg";
 fn section_of(item: MentionMenuItem) -> &'static str {
     match item {
         MentionMenuItem::Page(_) => "Mention a page",
+        MentionMenuItem::Scene(..) => "Scene of a whiteboard",
         MentionMenuItem::Date(_) => "Date",
         MentionMenuItem::Reminder { .. } | MentionMenuItem::CustomReminder(_) => "Reminder",
     }
@@ -251,7 +264,10 @@ impl Editor {
         }
         let mut pages = self.workspace.documents_matching(query);
         pages.truncate(MENTION_MENU_LENGTH);
-        let pages = pages.into_iter().map(MentionMenuItem::Page);
+        let pages = pages
+            .into_iter()
+            .map(MentionMenuItem::Page)
+            .chain(self.scenes_matching(query));
         let typed_date = CalendarDate::parse(query, self.today);
         let lowercase_query = query.trim().to_lowercase();
         let named_days = NAMED_DAYS
@@ -273,6 +289,31 @@ impl Editor {
         } else {
             pages.chain(dates).chain(reminders).collect()
         }
+    }
+
+    /// The scenes whose board's title and name hold `query` (a board's
+    /// title alone finds all its scenes), the first [`SCENES_IN_MENU`].
+    /// `@page` and `@db` list none; `@whiteboard` lists them with the
+    /// boards.
+    fn scenes_matching(&self, query: &str) -> Vec<MentionMenuItem> {
+        let query = match DocumentKind::named_by(query) {
+            Some((DocumentKind::Whiteboard, rest)) => rest,
+            Some(_) => return Vec::new(),
+            None => query,
+        };
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        self.workspace
+            .documents_matching("")
+            .into_iter()
+            .filter_map(|board| Some((board, self.workspace.info(board)?)))
+            .flat_map(|(board, info)| info.scenes.iter().map(move |scene| (board, scene.id)))
+            .filter(|&(board, scene)| {
+                let title = self.scene_title(board, scene).to_lowercase();
+                words.iter().all(|word| title.contains(word.as_str()))
+            })
+            .take(SCENES_IN_MENU)
+            .map(|(board, scene)| MentionMenuItem::Scene(board, scene))
+            .collect()
     }
 
     /// Closes the `@` menu when it no longer makes sense: the cursor left
@@ -425,6 +466,7 @@ impl Editor {
             page.replace_text(block_index, query_range, "");
             match chosen_item {
                 MentionMenuItem::Page(chosen_page) => page.insert_mention(at_caret, chosen_page),
+                MentionMenuItem::Scene(board, scene) => page.insert_scene(at_caret, board, scene),
                 MentionMenuItem::Date(chosen_date) => page.insert_date(at_caret, chosen_date),
                 MentionMenuItem::Reminder { date, .. } | MentionMenuItem::CustomReminder(date) => {
                     page.insert_date(at_caret, date)
@@ -492,6 +534,10 @@ impl Editor {
                         let title = displayed_title(info.map_or("", |info| info.title.as_str()));
                         (displayed_icon(info), title.to_string())
                     }
+                    MentionMenuItem::Scene(board, scene) => (
+                        DisplayedIcon::Symbol(SCENE_ICON),
+                        self.scene_title(board, scene),
+                    ),
                     MentionMenuItem::Date(date) => {
                         (DisplayedIcon::Symbol(DATE_ICON), date.label(self.today))
                     }

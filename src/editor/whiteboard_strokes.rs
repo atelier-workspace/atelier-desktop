@@ -332,13 +332,6 @@ impl std::fmt::Debug for DrawnBoard {
 }
 
 impl DrawnBoard {
-    /// Whether a line drawn by hand is in `area`, as of the last frame.
-    pub(super) fn has_strokes_in(&self, area: CanvasRect) -> bool {
-        self.parts
-            .iter()
-            .any(|part| matches!(part, DrawnPart::Stroke(stroke) if stroke.covered.touches(area)))
-    }
-
     /// Brings it up to date with `board`, whose `version` changes with it.
     pub(super) fn refresh(&mut self, board: &Whiteboard, version: (u64, u64)) {
         if self.version == Some(version) {

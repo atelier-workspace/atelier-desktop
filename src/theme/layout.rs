@@ -107,9 +107,10 @@ pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (20., 19.);
 pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
 /// How wide the three macOS window buttons are, together.
 pub const WINDOW_BUTTONS_WIDTH: f32 = 60.;
-/// How near a pinned sidebar something of a whiteboard makes its ground
-/// appear, before going under it.
-pub const SIDEBAR_GROUND_REACH: f32 = 48.;
+/// Space between the pills of a sidebar pinned over a whiteboard.
+pub const SIDEBAR_PILL_GAP: f32 = 8.;
+/// Space between a pill of the sidebar and the rows inside it.
+pub const SIDEBAR_PILL_PADDING: f32 = 4.;
 /// Where the free part of a whiteboard starts, right of a pinned sidebar.
 pub const BOARD_LEFT_BESIDE_SIDEBAR: f32 = PINNED_PAGE_LEFT - PAGE_INSET;
 /// The macOS window buttons of the small windows (unlocking a workspace…).

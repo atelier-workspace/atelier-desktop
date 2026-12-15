@@ -8,6 +8,9 @@
 //!   bar when it is out.
 //! - It moves the window, like the top bar of a page; so does the margin
 //!   above it. The rest of the top belongs to the board.
+//! - Beside a pinned sidebar, it starts at the left edge of the tabs.
+//!   [`board_surface`] is its look, shared with the pills of the sidebar
+//!   (see `render_sidebar`).
 
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, Window, div, prelude::*, px};
 
@@ -87,7 +90,14 @@ impl Editor {
                         .flex()
                         .justify_between()
                         .gap(px(theme::FLOATING_SIDEBAR_INSET))
-                        .px(px(theme::FLOATING_SIDEBAR_INSET))
+                        // Beside a pinned sidebar, it starts where the tabs
+                        // do.
+                        .pl(px(if has_navigation {
+                            theme::FLOATING_SIDEBAR_INSET
+                        } else {
+                            theme::PAGE_INSET
+                        }))
+                        .pr(px(theme::FLOATING_SIDEBAR_INSET))
                         .pb(px(8.))
                         .child(capsule)
                         .children(right_buttons.map(|buttons| {
@@ -178,20 +188,27 @@ impl Editor {
     }
 }
 
-/// The look of the bars over a board: opaque, outlined, with the shadow of
-/// the toolbar.
-fn capsule(bar: gpui::Stateful<gpui::Div>, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
-    bar.occlude()
-        .h(px(theme::BOARD_CAPSULE_HEIGHT))
-        .px(px(theme::FLOATING_SIDEBAR_PADDING))
-        .flex()
-        .items_center()
-        .gap(px(2.))
+/// The look of what floats over a board (the capsule, the pills of the
+/// sidebar): opaque, outlined, with the shadow of the toolbar. Whatever
+/// passes under it can't be pressed through it.
+pub(super) fn board_surface<E: Styled + InteractiveElement>(surface: E, cx: &gpui::App) -> E {
+    surface
+        .occlude()
         .rounded(px(theme::BOARD_CAPSULE_RADIUS))
         .bg(theme::palette(cx).surface)
         .border_1()
         .border_color(theme::palette(cx).stroke)
         .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
+}
+
+/// The bars over a board, on a [`board_surface`].
+fn capsule(bar: gpui::Stateful<gpui::Div>, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+    board_surface(bar, cx)
+        .h(px(theme::BOARD_CAPSULE_HEIGHT))
+        .px(px(theme::FLOATING_SIDEBAR_PADDING))
+        .flex()
+        .items_center()
+        .gap(px(2.))
         .text_size(px(14.))
         .line_height(px(20.))
         .text_color(theme::palette(cx).text)

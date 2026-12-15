@@ -399,8 +399,6 @@ enum SlashMenuItem {
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
     NewWhiteboard,
-    /// Choose a scene of a whiteboard, and write a link to it here.
-    Scene,
     /// Open the import window, to bring another app's notes under this page.
     Import,
 }
@@ -419,7 +417,6 @@ impl SlashMenuItem {
         items.insert(5, SlashMenuItem::NewImage);
         items.insert(6, SlashMenuItem::NewFile);
         items.insert(7, SlashMenuItem::NewWhiteboard);
-        items.insert(8, SlashMenuItem::Scene);
         items.push(SlashMenuItem::Import);
         items
     }
@@ -434,7 +431,6 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "Image",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
-            SlashMenuItem::Scene => "Scene of a whiteboard",
             SlashMenuItem::Import => "Import",
         }
     }
@@ -449,7 +445,6 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "image picture photo",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
-            SlashMenuItem::Scene => "scene whiteboard board view link",
             SlashMenuItem::Import => "import zip notion obsidian vault",
         }
     }
@@ -465,7 +460,6 @@ impl SlashMenuItem {
             | SlashMenuItem::NewImage
             | SlashMenuItem::NewFile
             | SlashMenuItem::NewWhiteboard
-            | SlashMenuItem::Scene
             | SlashMenuItem::Import => "",
         }
     }
@@ -2615,11 +2609,6 @@ impl Editor {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
-            SlashMenuItem::Scene => {
-                let caret = Caret::new(block_index, slash_menu.slash_offset);
-                let purpose = page_palette::PalettePurpose::Scene { caret };
-                return self.open_page_palette(purpose, None, cx);
-            }
             SlashMenuItem::Import => {
                 let destination = ImportDestination::Under(self.pane.shown_page);
                 return self.open_import_dialog(destination, cx);
@@ -5330,14 +5319,6 @@ impl Render for Editor {
         let content = content
             .child(self.render_tab_bar_reveal(sidebar_layout.page_left, cx))
             .children(self.render_tab_bar(sidebar_layout.page_left, window, cx))
-            .children(self.render_sidebar_ground(
-                if showing_whiteboard {
-                    sidebar_layout.page_left
-                } else {
-                    0.
-                },
-                cx,
-            ))
             .child(self.render_sidebar(window, cx))
             .children(self.render_board_drag_cursor())
             .children(self.render_tab_drag_cursor())

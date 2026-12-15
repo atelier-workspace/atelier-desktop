@@ -8,7 +8,7 @@
 //!   at a scene outlines it on the board (see `whiteboard_marks`), a click
 //!   glides the view to its elements, wherever they were moved since. The
 //!   pencil renames it, the cross removes it (never its elements).
-//! - A page links to a scene with `/scene` (ADR 0069): the link opens the
+//! - A page links to a scene from its `@` menu (ADR 0069): the link opens the
 //!   board and glides to it.
 //! - The core keeps the scenes up to date when elements go (see
 //!   `Whiteboard::remove`).
