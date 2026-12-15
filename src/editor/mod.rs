@@ -2309,6 +2309,7 @@ impl Editor {
         if let Some(step) = self.history.go_back(place_left) {
             self.show_current_document(cx);
             self.pane.pending_scroll_place = step.place;
+            self.restore_place_of_page_kept();
         }
     }
 
@@ -2320,6 +2321,7 @@ impl Editor {
         if let Some(step) = self.history.go_forward(place_left) {
             self.show_current_document(cx);
             self.pane.pending_scroll_place = step.place;
+            self.restore_place_of_page_kept();
         }
     }
 

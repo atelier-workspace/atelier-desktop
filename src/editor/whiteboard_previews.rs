@@ -1013,6 +1013,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use crate::editor::GoBack;
+    use gpui::ListOffset;
 
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
@@ -1724,5 +1725,52 @@ mod tests {
             assert!(editor.pane.whiteboard.is_none());
             assert!(editor.preview_growth.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn back_shows_the_page_scrolled_to_the_preview_it_came_from(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch) = notes_and_a_sketch();
+        // A long page, with the preview at its end.
+        workspace.edit_page(notes, |page| {
+            for _ in 0..40 {
+                let last = page.blocks.len() - 1;
+                page.insert_block_after(last, atelier_core::BlockKind::Paragraph);
+            }
+            None::<atelier_core::Caret>
+        });
+        let last = workspace.page(notes).unwrap().blocks.len() - 1;
+        let preview = workspace
+            .place_whiteboard_embed(notes, last, sketch, None)
+            .unwrap();
+        let (editor, cx) = open_notes(cx, workspace, notes);
+        editor.update(cx, |editor, cx| {
+            let last_item = editor.pane.listed_items.len() - 1;
+            editor.pane.block_list.scroll_to(ListOffset {
+                item_ix: last_item,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let selector: &'static str =
+            Box::leak(format!("whiteboard-preview-{preview}").into_boxed_str());
+        let before = cx.debug_bounds(selector).expect("the preview is in view");
+        click(selector, cx);
+        finish_growth(&editor, cx);
+        editor.update(cx, |editor, cx| {
+            editor.pane.whiteboard.as_mut().unwrap().finish_glide();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(GoBack);
+        cx.run_until_parked();
+        run_out_the_clock(&editor, cx);
+        editor.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        run_out_the_clock(&editor, cx);
+        let after = cx
+            .debug_bounds(selector)
+            .expect("the page shows the preview again");
+        assert_eq!(after, before, "the page is where it was left");
     }
 }

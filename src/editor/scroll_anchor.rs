@@ -63,6 +63,19 @@ impl Editor {
         self.scroll_to_anchor(place.anchor);
     }
 
+    /// Coming back to the page that stayed in place under a whiteboard:
+    /// its list is not rebuilt, so the place waiting is restored at once,
+    /// not when the list is built. Otherwise the caret put at the title
+    /// would bring the page back to its top.
+    pub(super) fn restore_place_of_page_kept(&mut self) {
+        if self.pane.listed_page != self.pane.shown_page || self.shows_whiteboard() {
+            return;
+        }
+        if let Some(place) = self.pane.pending_scroll_place.take() {
+            self.restore_scroll_place(place);
+        }
+    }
+
     /// What the list's item at `item_index` shows, if it can be named.
     fn anchor_target(&self, item_index: usize) -> Option<AnchorTarget> {
         match *self.pane.listed_items.get(item_index)? {
