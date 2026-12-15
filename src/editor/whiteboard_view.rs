@@ -215,6 +215,10 @@ pub(super) struct WhiteboardView {
     /// What to glide to once the board has been drawn: a link leads to a
     /// place of a board that was just opened.
     pub(super) frame_to_show: Option<CanvasRect>,
+    /// The board opened out of a preview in a page, until its first frame
+    /// tells how big the canvas is and the animation starts (see
+    /// `whiteboard_opening`).
+    pub(super) opening: Option<super::whiteboard_opening::BoardOpening>,
 }
 
 impl WhiteboardView {
@@ -323,7 +327,7 @@ impl WhiteboardView {
             .or(self.image_address.as_mut())
     }
 
-    fn new(id: DocumentId, camera: Camera) -> Self {
+    pub(super) fn new(id: DocumentId, camera: Camera) -> Self {
         Self {
             id,
             camera,
@@ -352,6 +356,7 @@ impl WhiteboardView {
             marks: BoardMarks::default(),
             hovered_element: None,
             frame_to_show: None,
+            opening: None,
         }
     }
 }
@@ -651,13 +656,31 @@ impl Editor {
             BoardTool::Select => CursorStyle::Arrow,
             _ => CursorStyle::Crosshair,
         };
+        // Opening out of a preview in a page: the canvas starts as its
+        // frame and grows (see `whiteboard_opening`). Until then it is
+        // drawn invisible at full size, to learn how big it will be.
+        let growing = view.zoom_menu.opening();
+        let is_opening = growing.is_some() || view.opening.is_some();
         div()
             .id("whiteboard-canvas")
             .debug_selector(|| "whiteboard-canvas".to_string())
             .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
+            .when_some(growing, |canvas, opening| {
+                canvas
+                    .left(opening.container.origin.x - opening.full.origin.x)
+                    .top(opening.container.origin.y - opening.full.origin.y)
+                    .w(opening.container.size.width)
+                    .h(opening.container.size.height)
+                    .rounded(px(opening.corner_radius(theme::PAGE_CORNER_RADIUS)))
+                    .border_1()
+                    .border_color(theme::palette(cx).stroke)
+            })
+            .when(growing.is_none(), |canvas| {
+                canvas.top_0().left_0().size_full()
+            })
+            .when(growing.is_none() && view.opening.is_some(), |canvas| {
+                canvas.opacity(0.)
+            })
             .overflow_hidden()
             .cursor(cursor)
             // Each press and scroll belongs to the board, even while the
@@ -709,13 +732,17 @@ impl Editor {
             .children(self.render_card_drop_outline(view, cx))
             .children(render_marquee(view, cx))
             // Every tool changes the board.
-            .when(!self.is_read_only(), |canvas| {
+            .when(!self.is_read_only() && !is_opening, |canvas| {
                 canvas
                     .children(self.render_style_bar(board, view, cx))
                     .child(self.render_whiteboard_toolbar(free_left, cx))
             })
-            .children(self.render_scenes_button(saved_board, view, cx))
-            .children(self.render_zoom_menu(cx))
+            .children(
+                (!is_opening)
+                    .then(|| self.render_scenes_button(saved_board, view, cx))
+                    .flatten(),
+            )
+            .children((!is_opening).then(|| self.render_zoom_menu(cx)).flatten())
             .into_any_element()
     }
 
@@ -823,7 +850,10 @@ impl DotSpacing {
 /// the canvas's place on screen, kept in `canvas_bounds` for the mouse.
 /// The dots keep about the same spacing on screen (see [`DotSpacing`]). The
 /// grain is the app background's, under the board.
-fn dot_grid(camera: Camera, canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+pub(super) fn dot_grid(
+    camera: Camera,
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+) -> impl IntoElement {
     canvas(
         move |bounds, _, _| canvas_bounds.set(Some(bounds)),
         move |bounds, _, window, cx| {

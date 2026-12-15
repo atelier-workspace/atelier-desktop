@@ -799,6 +799,7 @@ impl Editor {
                 .into_any_element(),
             BlockKind::Page { page: linked_page } => linked(linked_page),
             BlockKind::DatabaseView { database } => linked(database),
+            BlockKind::WhiteboardEmbed { whiteboard, .. } => linked(whiteboard),
             BlockKind::Image { image } => {
                 let (image_width, image_height) = self.read_image_size(image, width);
                 let frame = div()

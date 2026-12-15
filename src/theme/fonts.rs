@@ -92,7 +92,8 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         | BlockKind::DatabaseView { .. }
         | BlockKind::Table
         | BlockKind::Image { .. }
-        | BlockKind::File { .. } => (16., 24., FontWeight::NORMAL, 3.),
+        | BlockKind::File { .. }
+        | BlockKind::WhiteboardEmbed { .. } => (16., 24., FontWeight::NORMAL, 3.),
         BlockKind::Code | BlockKind::Equation => (14., 22., FontWeight::NORMAL, 6.),
     };
     BlockMetrics {

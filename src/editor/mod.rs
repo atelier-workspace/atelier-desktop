@@ -177,7 +177,9 @@ mod whiteboard_elements;
 mod whiteboard_gestures;
 mod whiteboard_marks;
 mod whiteboard_menu;
+mod whiteboard_opening;
 mod whiteboard_options;
+mod whiteboard_previews;
 mod whiteboard_scenes;
 mod whiteboard_spawn;
 mod whiteboard_strokes;
@@ -400,6 +402,8 @@ enum SlashMenuItem {
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
     NewWhiteboard,
+    /// Show a whiteboard, or one of its scenes, here, in a frame.
+    NewWhiteboardPreview,
     /// Open the import window, to bring another app's notes under this page.
     Import,
 }
@@ -418,6 +422,7 @@ impl SlashMenuItem {
         items.insert(5, SlashMenuItem::NewImage);
         items.insert(6, SlashMenuItem::NewFile);
         items.insert(7, SlashMenuItem::NewWhiteboard);
+        items.insert(8, SlashMenuItem::NewWhiteboardPreview);
         items.push(SlashMenuItem::Import);
         items
     }
@@ -432,6 +437,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "Image",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
+            SlashMenuItem::NewWhiteboardPreview => "Whiteboard preview",
             SlashMenuItem::Import => "Import",
         }
     }
@@ -446,6 +452,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "image picture photo",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
+            SlashMenuItem::NewWhiteboardPreview => "whiteboard preview embed scene frame canvas",
             SlashMenuItem::Import => "import zip notion obsidian vault",
         }
     }
@@ -461,6 +468,7 @@ impl SlashMenuItem {
             | SlashMenuItem::NewImage
             | SlashMenuItem::NewFile
             | SlashMenuItem::NewWhiteboard
+            | SlashMenuItem::NewWhiteboardPreview
             | SlashMenuItem::Import => "",
         }
     }
@@ -539,6 +547,11 @@ pub struct Editor {
     swipe_arrow_exit: Option<navigation_gestures::SwipeArrowExit>,
     /// How each board was framed when the user left it, for this session.
     whiteboard_cameras: HashMap<DocumentId, whiteboard_view::Camera>,
+    /// The views of the whiteboard previews of the open page, by block: each
+    /// keeps what its frame drew, so a frame redraws only what changed.
+    whiteboard_previews: RefCell<HashMap<BlockId, whiteboard_view::WhiteboardView>>,
+    /// A preview growing to the edges of its page, before its board opens.
+    preview_growth: Option<whiteboard_previews::PreviewGrowth>,
     /// The colours of the whiteboards' pens, kept from one board to the
     /// next.
     board_pens: whiteboard_strokes::BoardPens,
@@ -592,6 +605,8 @@ pub struct Editor {
     row_range_preview: HashSet<DocumentId>,
     /// The block menu (⋮⋮ click or right-click), when open.
     block_menu: Option<BlockMenu>,
+    /// The menu of a whiteboard preview's pill, while it is open.
+    preview_menu: Option<whiteboard_previews::PreviewMenu>,
     /// The link field of Cmd+K, when open: it then receives the keyboard.
     link_editor: Option<LinkEditor>,
     /// The equation field (Cmd+Shift+E, or a click on an equation), when
@@ -919,6 +934,8 @@ impl Editor {
             scroll_moved_content_sideways: false,
             swipe_arrow_exit: None,
             whiteboard_cameras: HashMap::new(),
+            whiteboard_previews: RefCell::new(HashMap::new()),
+            preview_growth: None,
             board_pens: whiteboard_strokes::BoardPens::default(),
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
@@ -939,6 +956,7 @@ impl Editor {
             hovered_row_box: None,
             row_range_preview: HashSet::new(),
             block_menu: None,
+            preview_menu: None,
             link_editor: None,
             equation_editor: None,
             date_editor: None,
@@ -1892,6 +1910,7 @@ impl Editor {
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
+            || self.preview_menu.take().is_some()
             || self.row_menu.take().is_some()
             || self.table_menu.take().is_some()
             || self.slash_menu.take().is_some()
@@ -2613,6 +2632,12 @@ impl Editor {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
+            SlashMenuItem::NewWhiteboardPreview => {
+                // Which board, and which scene of it, is chosen in the palette.
+                let target = page_palette::PreviewTarget::New { block_index };
+                let purpose = page_palette::PalettePurpose::PreviewBoard { target };
+                return self.open_page_palette(purpose, None, cx);
+            }
             SlashMenuItem::Import => {
                 let destination = ImportDestination::Under(self.pane.shown_page);
                 return self.open_import_dialog(destination, cx);
@@ -2960,12 +2985,19 @@ impl Editor {
         // So does what a board beside the panel shows.
         let other_pane_page = self.parked_pane.as_ref().map(|pane| pane.shown_page);
         let board_documents = self.board_documents_in_view();
+        // The boards the page previews stay in memory like its databases.
+        let previewed_boards = self.previewed_whiteboards();
+        self.forget_removed_previews();
         self.workspace.set_pages_in_view(
             std::iter::once(page_id)
                 .chain(other_pane_page)
                 .chain(board_documents)
+                .chain(previewed_boards.iter().copied())
                 .chain(inline_databases.iter().copied()),
         );
+        for board_id in previewed_boards {
+            self.workspace.open_whiteboard(board_id);
+        }
         for database_id in inline_databases {
             self.workspace.open_database(database_id);
         }
@@ -3548,6 +3580,14 @@ impl Editor {
         if let BlockKind::Image { image } = kind {
             return self.render_image_block(block_index, image, cx);
         }
+        if let BlockKind::WhiteboardEmbed {
+            whiteboard,
+            scene,
+            frame,
+        } = kind
+        {
+            return self.render_whiteboard_preview_block(block_index, whiteboard, scene, frame, cx);
+        }
         if let BlockKind::File { file, size } = kind {
             return self.render_file_block(block_index, file, size, cx);
         }
@@ -4118,6 +4158,7 @@ impl Editor {
             | BlockKind::Table
             | BlockKind::Image { .. }
             | BlockKind::File { .. }
+            | BlockKind::WhiteboardEmbed { .. }
             | BlockKind::Equation
             | BlockKind::Code => None,
         }
@@ -4427,7 +4468,8 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         | BlockKind::DatabaseView { .. }
         | BlockKind::Table
         | BlockKind::Image { .. }
-        | BlockKind::File { .. } => "",
+        | BlockKind::File { .. }
+        | BlockKind::WhiteboardEmbed { .. } => "",
         BlockKind::Equation => r"LaTeX, like \frac{a}{b}",
     }
 }
@@ -4741,6 +4783,7 @@ impl Render for Editor {
         // draws itself with its own (see `side_panel`).
         self.put_in_place(false);
         self.keep_open_documents_valid(cx);
+        self.advance_preview_growth(window, cx);
         let wanted = self.tab_bar_is_wanted();
         if self.tab_bar_motion.advance(wanted, Instant::now()) {
             window.request_animation_frame();
@@ -4753,6 +4796,7 @@ impl Render for Editor {
             self.prepare_whiteboard_for_frame(cx);
             self.fit_typed_board_text(cx);
             self.advance_whiteboard_glide(window, cx);
+            self.finish_preview_growth();
             self.advance_board_marks(window, cx);
             self.forget_last_frame_bounds();
             self.reset_block_layouts();
@@ -5338,6 +5382,8 @@ impl Render for Editor {
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
+            .children(self.render_preview_growth(cx))
+            .children(self.render_preview_menu(cx))
             .children(self.render_page_menu(cx))
             .children(self.render_row_menu(cx))
             .children(self.render_table_menu(cx))

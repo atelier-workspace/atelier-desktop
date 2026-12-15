@@ -25,6 +25,7 @@ use gpui::{
 
 use super::Editor;
 use super::tooltip;
+use super::whiteboard_opening::{ActiveOpening, opening_at};
 use super::whiteboard_view::Camera;
 use crate::theme;
 
@@ -52,6 +53,12 @@ impl ZoomMenu {
     pub(super) fn stop_glide(&mut self) {
         self.glide = None;
     }
+
+    /// The board opening out of a preview, while the glide that does it
+    /// goes on.
+    pub(super) fn opening(&self) -> Option<ActiveOpening> {
+        self.glide.and_then(|glide| glide.opening)
+    }
 }
 
 /// The view moving to another framing, from `from` to `to`.
@@ -64,6 +71,9 @@ struct CameraGlide {
     focus: Point<Pixels>,
     /// When it started; `None` until its first frame.
     started: Option<Instant>,
+    /// Set when the board opens out of a preview in a page: the canvas
+    /// grows from the preview's frame while the camera glides.
+    opening: Option<ActiveOpening>,
 }
 
 impl CameraGlide {
@@ -84,7 +94,7 @@ impl CameraGlide {
 }
 
 /// Starts fast and settles gently.
-fn ease_out(amount: f32) -> f32 {
+pub(super) fn ease_out(amount: f32) -> f32 {
     1. - (1. - amount.clamp(0., 1.)).powi(3)
 }
 
@@ -267,6 +277,36 @@ impl Editor {
         });
     }
 
+    /// The framing that puts `target` in the middle of the free part of a
+    /// view of `view_size`, at the zoom `zoom_for` gives for the size of
+    /// that part, and the middle it uses (from the view's corner).
+    fn framing_for(
+        &self,
+        view_size: Size<Pixels>,
+        target: CanvasPoint,
+        zoom_for: impl FnOnce(CanvasSize) -> f32,
+    ) -> (Camera, Point<Pixels>) {
+        let free_area = self.whiteboard_free_area(view_size);
+        let focus = free_area.center();
+        let free = CanvasSize::new(
+            f32::from(free_area.size.width),
+            f32::from(free_area.size.height),
+        );
+        (Camera::centred_on(target, zoom_for(free), focus), focus)
+    }
+
+    /// The framing a board ends with when it shows `frame` whole (what
+    /// `glide_to_frame` goes to), for a view of `view_size`, and its middle.
+    pub(super) fn framing_of_frame(
+        &self,
+        view_size: Size<Pixels>,
+        frame: CanvasRect,
+    ) -> (Camera, Point<Pixels>) {
+        self.framing_for(view_size, frame.centre(), |free| {
+            zoom_showing(frame, free, 1.)
+        })
+    }
+
     /// Glides the view until `target` is in the middle of its free part, at
     /// the zoom `zoom_for` gives for the size of that part, in pixels.
     fn glide_to(
@@ -284,20 +324,24 @@ impl Editor {
         else {
             return;
         };
-        let free_area = self.whiteboard_free_area(view_size);
-        let focus = free_area.center();
-        let free = CanvasSize::new(
-            f32::from(free_area.size.width),
-            f32::from(free_area.size.height),
-        );
+        let (to, focus) = self.framing_for(view_size, target, zoom_for);
+        // Reduced motion opens the board without the growing frame.
+        let reduce_motion = cx.reduce_motion();
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
+        let opening = view
+            .opening
+            .take()
+            .filter(|_| !reduce_motion)
+            .zip(view.canvas_bounds())
+            .map(|(start, full)| ActiveOpening::new(start, full));
         view.zoom_menu.glide = Some(CameraGlide {
             from: view.camera,
-            to: Camera::centred_on(target, zoom_for(free), focus),
+            to,
             focus,
             started: None,
+            opening,
         });
         cx.notify();
     }
@@ -314,10 +358,27 @@ impl Editor {
         };
         let now = Instant::now();
         let started = *glide.started.get_or_insert(now);
-        let duration = Duration::from_millis(theme::WHITEBOARD_CENTRE_GLIDE_MILLIS);
+        let millis = if glide.opening.is_some() {
+            theme::WHITEBOARD_OPENING_MILLIS
+        } else {
+            theme::WHITEBOARD_CENTRE_GLIDE_MILLIS
+        };
+        let duration = Duration::from_millis(millis);
         let progress =
             now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32();
         view.camera = glide.camera_at(progress);
+        if let Some(opening) = &mut glide.opening {
+            opening.progress = progress.clamp(0., 1.);
+            let (container, camera) = opening_at(
+                &opening.start,
+                glide.to,
+                glide.focus,
+                opening.full,
+                ease_out(progress),
+            );
+            opening.container = container;
+            view.camera = camera;
+        }
         if progress >= 1. {
             view.zoom_menu.glide = None;
         } else {
@@ -605,6 +666,7 @@ mod tests {
             to: Camera::centred_on(CanvasPoint::new(120., 40.), 1., focus),
             focus,
             started: None,
+            opening: None,
         };
         assert_eq!(glide.camera_at(0.), glide.from);
         let arrived = glide.camera_at(1.);

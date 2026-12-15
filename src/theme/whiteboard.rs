@@ -25,6 +25,11 @@ pub const WHITEBOARD_ZOOM_KNOB_SIZE: f32 = 12.;
 pub const WHITEBOARD_ZOOM_SNAP: f32 = 0.03;
 /// How long the view takes to glide back to the board centre.
 pub const WHITEBOARD_CENTRE_GLIDE_MILLIS: u64 = 280;
+/// How long a preview takes to grow to the edges of its page.
+pub const WHITEBOARD_PREVIEW_GROWTH_MILLIS: u64 = 320;
+/// How long the board then takes to open from the page's edges to the
+/// window's: the page flattens away.
+pub const WHITEBOARD_OPENING_MILLIS: u64 = 300;
 /// Size of the cross marking the board centre, on screen whatever the zoom.
 pub const WHITEBOARD_CENTRE_CROSS_SIZE: f32 = 9.;
 

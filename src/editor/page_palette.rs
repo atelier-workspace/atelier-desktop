@@ -19,6 +19,9 @@
 //!   on to its views; the block then shows that database through a copy
 //!   of the chosen view, or a new table, alone
 //!   (`Workspace::change_view_block_source`).
+//! - **Whiteboard preview** (`/` "Whiteboard preview", ADR 0078): choosing a
+//!   whiteboard goes on to its scenes ("Whole whiteboard", or one scene),
+//!   unless it has none; the block then shows what was chosen.
 //!
 //! - **At the end of an arrow** (drawn from an element of a whiteboard and
 //!   released over nothing): choosing a kind of element, or a document,
@@ -30,7 +33,7 @@
 //! `Workspace::documents_matching`.
 
 use atelier_core::{
-    BlockId, BlockKind, DocumentId, DocumentKind, EditKind, ElementId, PagePlace, ViewId,
+    BlockId, BlockKind, DocumentId, DocumentKind, EditKind, ElementId, PagePlace, SceneId, ViewId,
     ViewSource, ViewStart,
 };
 use gpui::{
@@ -100,6 +103,37 @@ pub(super) enum PalettePurpose {
         /// The database the block shows.
         database: DocumentId,
     },
+    /// Chooses the whiteboard a preview shows (ADR 0078). A board with
+    /// scenes goes on to [`PalettePurpose::PreviewScene`].
+    PreviewBoard {
+        /// The preview this is for.
+        target: PreviewTarget,
+    },
+    /// Chooses what of `whiteboard` a preview frames: all of it, or one of
+    /// its scenes.
+    PreviewScene {
+        /// The preview this is for.
+        target: PreviewTarget,
+        /// The board chosen.
+        whiteboard: DocumentId,
+    },
+}
+
+/// The whiteboard preview a choice of source is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewTarget {
+    /// A new block at this place of the open page.
+    New {
+        /// Where the block goes.
+        block_index: usize,
+    },
+    /// A block of a page, which changes its source and keeps its frame.
+    Existing {
+        /// The page holding the block.
+        page: DocumentId,
+        /// The preview block.
+        block: BlockId,
+    },
 }
 
 /// One line of the palette.
@@ -117,6 +151,10 @@ pub(super) enum PaletteChoice {
     View(ViewId),
     /// "New view": a new table, for a view block.
     NewView,
+    /// Everything on the chosen whiteboard, for a preview.
+    WholeBoard,
+    /// One scene of the chosen whiteboard, for a preview.
+    Scene(SceneId),
     /// A command of the registry, at this index of `commands::COMMANDS`
     /// (the omnisearch's "Commands" filter).
     Command(usize),
@@ -127,6 +165,9 @@ const NEW_DATA_SOURCE_NAME: &str = "New data source";
 
 /// The name of the last line when choosing a view.
 const NEW_VIEW_NAME: &str = "New view";
+
+/// The name of the first line when choosing what a preview frames.
+const WHOLE_BOARD_NAME: &str = "Whole whiteboard";
 
 /// Whether a fixed line of the palette ("New data source", "New view")
 /// matches what is typed: always when nothing is.
@@ -315,6 +356,27 @@ impl Editor {
                 })
                 .map(PaletteChoice::Page)
                 .collect(),
+            PalettePurpose::PreviewBoard { .. } => matching_pages()
+                .filter(|&document| {
+                    self.workspace
+                        .info(document)
+                        .is_some_and(|info| info.kind == DocumentKind::Whiteboard)
+                })
+                .map(PaletteChoice::Page)
+                .collect(),
+            PalettePurpose::PreviewScene { whiteboard, .. } => {
+                let whole_board =
+                    name_matches(WHOLE_BOARD_NAME, query).then_some(PaletteChoice::WholeBoard);
+                let scenes = self
+                    .workspace
+                    .info(whiteboard)
+                    .map(|info| info.scenes.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|scene| name_matches(&scene.name, query))
+                    .map(|scene| PaletteChoice::Scene(scene.id));
+                whole_board.into_iter().chain(scenes).collect()
+            }
             PalettePurpose::View { database, .. } | PalettePurpose::SourceView { database, .. } => {
                 let views = self
                     .workspace
@@ -355,6 +417,17 @@ impl Editor {
                     database,
                 })
             }
+            PalettePurpose::PreviewScene { target, .. } => {
+                Some(PalettePurpose::PreviewBoard { target })
+            }
+            _ => None,
+        }
+    }
+
+    /// The whiteboard whose scenes the palette lists, when choosing one.
+    fn palette_whiteboard(&self) -> Option<DocumentId> {
+        match self.page_palette.as_ref()?.purpose {
+            PalettePurpose::PreviewScene { whiteboard, .. } => Some(whiteboard),
             _ => None,
         }
     }
@@ -548,6 +621,24 @@ impl Editor {
                 },
                 PaletteChoice::NewView,
             ) => self.change_view_block_source(page, block, database, ViewStart::NewView, cx),
+            (PalettePurpose::PreviewBoard { target }, PaletteChoice::Page(whiteboard)) => {
+                let has_scenes = self
+                    .workspace
+                    .info(whiteboard)
+                    .is_some_and(|info| !info.scenes.is_empty());
+                if has_scenes {
+                    let purpose = PalettePurpose::PreviewScene { target, whiteboard };
+                    self.open_page_palette(purpose, None, cx);
+                } else {
+                    self.show_whiteboard_preview(target, whiteboard, None, cx);
+                }
+            }
+            (PalettePurpose::PreviewScene { target, whiteboard }, PaletteChoice::WholeBoard) => {
+                self.show_whiteboard_preview(target, whiteboard, None, cx);
+            }
+            (PalettePurpose::PreviewScene { target, whiteboard }, PaletteChoice::Scene(scene)) => {
+                self.show_whiteboard_preview(target, whiteboard, Some(scene), cx)
+            }
             // Lines that a purpose never lists.
             _ => {}
         }
@@ -569,6 +660,49 @@ impl Editor {
             .change_view_block_source(page, block, database, start)
         {
             self.show_notice(error.to_string());
+        }
+        cx.notify();
+    }
+
+    /// A preview's source is chosen: a new block shows it, or the block
+    /// being changed does and keeps its frame, as one undo step. The cursor
+    /// then waits below a new preview.
+    fn show_whiteboard_preview(
+        &mut self,
+        target: PreviewTarget,
+        whiteboard: DocumentId,
+        scene: Option<SceneId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_undo_step(EditKind::Other);
+        match target {
+            PreviewTarget::New { block_index } => {
+                let page_id = self.pane.shown_page;
+                let Some(preview_index) =
+                    self.workspace
+                        .place_whiteboard_embed(page_id, block_index, whiteboard, scene)
+                else {
+                    self.show_notice("This whiteboard can't be shown here.");
+                    return;
+                };
+                let caret = self.edit_page(|page| match page.blocks.get(preview_index + 1) {
+                    Some(next) if next.kind.has_text() => {
+                        Some(atelier_core::Caret::new(preview_index + 1, 0))
+                    }
+                    _ => page.insert_block_after(preview_index, BlockKind::Paragraph),
+                });
+                if let Some(caret) = caret {
+                    self.set_caret(caret, cx);
+                }
+            }
+            PreviewTarget::Existing { page, block } => {
+                if !self
+                    .workspace
+                    .change_embed_source(page, block, whiteboard, scene)
+                {
+                    self.show_notice("This whiteboard can't be shown here.");
+                }
+            }
         }
         cx.notify();
     }
@@ -604,6 +738,22 @@ impl Editor {
                         displayed_title(database_title)
                     )),
                     "Search a view",
+                    theme::MOVE_PALETTE_WIDTH,
+                )
+            }
+            PalettePurpose::PreviewBoard { .. } => (
+                Some("Show a whiteboard".to_string()),
+                "Search a whiteboard",
+                theme::MOVE_PALETTE_WIDTH,
+            ),
+            PalettePurpose::PreviewScene { whiteboard, .. } => {
+                let board_title = self
+                    .workspace
+                    .info(whiteboard)
+                    .map_or("", |info| info.title.as_str());
+                (
+                    Some(format!("Show of “{}”", displayed_title(board_title))),
+                    "Search a scene",
                     theme::MOVE_PALETTE_WIDTH,
                 )
             }
@@ -658,6 +808,8 @@ impl Editor {
                 .child(match palette.purpose {
                     PalettePurpose::DataSource { .. } => "No databases found",
                     PalettePurpose::ChangeSource { .. } => "No other databases found",
+                    PalettePurpose::PreviewBoard { .. } => "No whiteboards found",
+                    PalettePurpose::PreviewScene { .. } => "No scenes found",
                     PalettePurpose::View { .. } | PalettePurpose::SourceView { .. } => {
                         "No views found"
                     }
@@ -777,6 +929,23 @@ impl Editor {
                 NEW_VIEW_NAME.to_string(),
                 "A new table".to_string(),
             ),
+            PaletteChoice::WholeBoard => (
+                DisplayedIcon::Symbol("icons/layout-grid.svg"),
+                WHOLE_BOARD_NAME.to_string(),
+                "Everything on it".to_string(),
+            ),
+            PaletteChoice::Scene(scene_id) => {
+                let name = self
+                    .palette_whiteboard()
+                    .and_then(|board| self.workspace.info(board))
+                    .and_then(|info| info.scenes.iter().find(|scene| scene.id == scene_id))
+                    .map_or(String::new(), |scene| scene.name.clone());
+                (
+                    DisplayedIcon::Symbol("icons/locate-fixed.svg"),
+                    name,
+                    "Scene".to_string(),
+                )
+            }
             PaletteChoice::Command(index) => {
                 let command = &COMMANDS[index];
                 shortcut = commands::shortcut_label((command.action)().as_ref(), cx);
@@ -863,6 +1032,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::editor::SlashMenuItem;
     use crate::editor::test_support::open_editor_on;
 
     /// "Today" and "Trip" at the top level, "Tokyo" inside "Trip".
@@ -1023,5 +1193,142 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.workspace.root_documents(), [today, trip, tokyo]);
         });
+    }
+    /// A page "Notes" with an empty paragraph, a whiteboard "Sketch" with a
+    /// card and one scene, and a whiteboard "Plain" with no scene.
+    fn notes_and_two_boards() -> (Workspace, DocumentId, DocumentId, SceneId, DocumentId) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let sketch = workspace.create_whiteboard("Sketch");
+        workspace
+            .create_on_whiteboard(
+                sketch,
+                DocumentKind::Page,
+                "Kyoto",
+                atelier_core::CanvasPoint::default(),
+            )
+            .unwrap();
+        let scene = workspace
+            .edit_whiteboard(sketch, |board| {
+                let card = board.elements[0].id;
+                board.create_scene(&[card])
+            })
+            .flatten()
+            .unwrap();
+        let plain = workspace.create_whiteboard("Plain");
+        (workspace, notes, sketch, scene, plain)
+    }
+
+    fn the_preview_of(editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext) -> BlockKind {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .page()
+                .blocks
+                .iter()
+                .map(|block| block.kind)
+                .find(|kind| matches!(kind, BlockKind::WhiteboardEmbed { .. }))
+                .expect("the page has a preview")
+        })
+    }
+
+    #[gpui::test]
+    fn the_slash_menu_offers_a_whiteboard_preview(cx: &mut TestAppContext) {
+        let (workspace, notes, ..) = notes_and_two_boards();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(1, 0));
+        cx.simulate_input("/whiteboard prev");
+        editor.read_with(cx, |editor, _| {
+            let labels: Vec<&str> = editor
+                .slash_menu_items()
+                .into_iter()
+                .map(SlashMenuItem::label)
+                .collect();
+            assert_eq!(labels, ["Whiteboard preview"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_board_with_scenes_goes_on_to_its_scenes_and_a_scene_is_shown(cx: &mut TestAppContext) {
+        let (workspace, notes, sketch, scene, plain) = notes_and_two_boards();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(1, 0));
+        cx.simulate_input("/whiteboard prev");
+        cx.simulate_keystrokes("enter");
+        // Both boards are listed, by title.
+        assert_eq!(
+            choices(&editor, cx),
+            [PaletteChoice::Page(plain), PaletteChoice::Page(sketch)]
+        );
+        cx.simulate_input("sket");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            choices(&editor, cx),
+            [PaletteChoice::WholeBoard, PaletteChoice::Scene(scene)]
+        );
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.previous_palette_step().is_some(), "Back is offered");
+        });
+        cx.simulate_keystrokes("down enter");
+        let BlockKind::WhiteboardEmbed {
+            whiteboard,
+            scene: framed,
+            ..
+        } = the_preview_of(&editor, cx)
+        else {
+            unreachable!()
+        };
+        assert_eq!((whiteboard, framed), (sketch, Some(scene)));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.page_palette.is_none());
+            // The cursor waits in a new paragraph below the preview.
+            assert_eq!(editor.pane.caret, Caret::new(2, 0));
+            assert_eq!(editor.page().blocks[2].kind, BlockKind::Paragraph);
+        });
+    }
+
+    #[gpui::test]
+    fn a_board_without_scenes_is_shown_at_once_and_undo_takes_it_back(cx: &mut TestAppContext) {
+        let (workspace, notes, _, _, plain) = notes_and_two_boards();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(1, 0));
+        cx.simulate_input("/whiteboard prev");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("plai");
+        cx.simulate_keystrokes("enter");
+        let BlockKind::WhiteboardEmbed {
+            whiteboard, scene, ..
+        } = the_preview_of(&editor, cx)
+        else {
+            unreachable!()
+        };
+        assert_eq!((whiteboard, scene), (plain, None));
+        cx.simulate_keystrokes("secondary-z");
+        editor.read_with(cx, |editor, _| {
+            assert!(
+                editor
+                    .page()
+                    .blocks
+                    .iter()
+                    .all(|block| !matches!(block.kind, BlockKind::WhiteboardEmbed { .. })),
+                "one undo step"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn only_whiteboards_are_listed(cx: &mut TestAppContext) {
+        let (mut workspace, notes, sketch, _, plain) = notes_and_two_boards();
+        workspace.create_page("Sketchbook");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| {
+            editor.open_page_palette(
+                PalettePurpose::PreviewBoard {
+                    target: PreviewTarget::New { block_index: 1 },
+                },
+                None,
+                cx,
+            );
+        });
+        assert_eq!(
+            choices(&editor, cx),
+            [PaletteChoice::Page(plain), PaletteChoice::Page(sketch)]
+        );
     }
 }

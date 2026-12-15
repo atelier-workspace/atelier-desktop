@@ -260,6 +260,7 @@ pub(super) fn kind_icon(kind: BlockKind) -> &'static str {
         BlockKind::Image { .. } => "icons/file.svg",
         BlockKind::File { .. } => "icons/paperclip.svg",
         BlockKind::Equation => "icons/radical.svg",
+        BlockKind::WhiteboardEmbed { .. } => "icons/layout-grid.svg",
     }
 }
 
