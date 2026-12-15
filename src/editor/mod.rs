@@ -3707,11 +3707,13 @@ impl Editor {
         // text has been laid out: the layout is ready to use when it paints.
         let text_layout = styled_text.layout().clone();
         let block_layouts = self.pane.block_layouts.clone();
-        // Selected blocks hide the cursor: keys act on the blocks.
+        // Selected blocks hide the cursor: keys act on the blocks. So do a
+        // typed cell of a table and its menu.
         let draws_caret = has_caret
             && self.selected_range().is_empty()
             && self.pane.block_selection.is_none()
-            && self.table_cell_editing.is_none();
+            && self.table_cell_editing.is_none()
+            && self.table_menu.is_none();
         let reveals_caret = has_caret && self.pane.reveal_caret_in_frame;
         let caret_offset = block_text.displayed_offset(self.pane.caret.offset);
         let caret_look = self.pane.caret_look;

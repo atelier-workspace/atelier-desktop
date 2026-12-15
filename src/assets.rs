@@ -269,6 +269,10 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/ellipsis.svg",
         include_bytes!("../assets/icons/ellipsis.svg"),
     ),
+    (
+        "icons/ellipsis-vertical.svg",
+        include_bytes!("../assets/icons/ellipsis-vertical.svg"),
+    ),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
     (
         "icons/eye-off.svg",

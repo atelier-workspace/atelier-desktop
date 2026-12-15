@@ -18,4 +18,4 @@ The whiteboard's tools mix Lucide's shapes with a few drawn for Atelier in
 the same style (24 px, strokes of 2): `shape-triangle-up`,
 `shape-triangle-down`, `shape-pill`, `arrow-elbow`, `arrow-curved`,
 `arrow-start`, `arrow-end`, `table-header`, `row-add`, `row-remove`,
-`column-add`, `column-remove` and `scenes`.
+`column-add`, `column-remove` and `scenes`. `ellipsis-vertical` is Lucide's, from a later version.

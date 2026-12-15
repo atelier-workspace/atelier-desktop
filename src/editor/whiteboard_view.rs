@@ -592,7 +592,9 @@ impl Editor {
             .filter(|element| view.selected == [*element]);
         if event.modifiers.platform {
             let factor = (delta.y * SCROLL_ZOOM_SPEED).exp();
+            let pitch_before = DotSpacing::at_zoom(view.camera.zoom).pitch;
             view.camera.zoom_around(factor, event.position, bounds);
+            tick_on_new_dot_spacing(pitch_before, view.camera.zoom, cx);
         } else {
             let scrolled = content_under_pointer.is_some_and(|element| {
                 view.scroll_content(element, point(delta.x / zoom, delta.y / zoom))
@@ -618,8 +620,10 @@ impl Editor {
             return;
         };
         view.zoom_menu.stop_glide();
+        let pitch_before = DotSpacing::at_zoom(view.camera.zoom).pitch;
         view.camera
             .zoom_around(1. + event.delta, event.position, bounds);
+        tick_on_new_dot_spacing(pitch_before, view.camera.zoom, cx);
         cx.notify();
     }
 
@@ -769,6 +773,15 @@ fn render_marquee(view: &WhiteboardView, cx: &gpui::App) -> Option<AnyElement> {
             .rounded(px(2.))
             .into_any_element(),
     )
+}
+
+/// Plays a light click under the fingers when zooming to `zoom` changed
+/// the spacing of the dots from `pitch_before`: the grid stepped to a finer
+/// or a coarser one. Only the trackpad's gestures zoom through here.
+fn tick_on_new_dot_spacing(pitch_before: f32, zoom: f32, cx: &gpui::App) {
+    if DotSpacing::at_zoom(zoom).pitch != pitch_before {
+        crate::haptics::perform(crate::haptics::HapticFeedback::GridStep, cx);
+    }
 }
 
 /// How the board's dots are spread at a zoom: the canvas distance between
@@ -1004,6 +1017,39 @@ pub(super) mod tests {
         editor.update(cx, |editor, cx| editor.open_document(board, cx));
         cx.run_until_parked();
         (editor, cx, [board, cities[0], cities[1], cities[2]])
+    }
+
+    #[gpui::test]
+    fn pinching_clicks_lightly_each_time_the_dots_change_spacing(cx: &mut TestAppContext) {
+        let haptics = crate::haptics::HapticRecorder::install(cx);
+        let (editor, cx, _) = open_cities(cx);
+        let middle = cx.debug_bounds("whiteboard-canvas").unwrap().center();
+        let pinch = |delta: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(PinchEvent {
+                position: middle,
+                delta,
+                modifiers: Modifiers::none(),
+                phase: gpui::TouchPhase::Moved,
+            });
+            cx.run_until_parked();
+        };
+        let pitch = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                DotSpacing::at_zoom(editor.board_in_any_pane().unwrap().camera.zoom).pitch
+            })
+        };
+        // Small steps out, then back in: one click per change of spacing.
+        let mut changes = 0;
+        for delta in [-0.05; 40].into_iter().chain([0.05; 40]) {
+            let before = pitch(cx);
+            pinch(delta, cx);
+            changes += usize::from(pitch(cx) != before);
+        }
+        assert!(changes >= 2, "{changes}");
+        assert_eq!(
+            haptics.played(),
+            vec![crate::haptics::HapticFeedback::GridStep; changes]
+        );
     }
 
     pub(in crate::editor) fn center_of_card(

@@ -137,7 +137,7 @@ pub const TABLE_BLOCK_MIN_COLUMN_WIDTH: f32 = 96.;
 pub const TABLE_BLOCK_CELL_PADDING_X: f32 = 10.;
 /// Space above and below a table cell's text.
 pub const TABLE_BLOCK_CELL_PADDING_Y: f32 = 6.;
-/// Space above a table, and under its bar that adds a row.
+/// Space under a table's bar that adds a row.
 pub const TABLE_BLOCK_MARGIN: f32 = 6.;
 /// Room for a bar that adds a row or a column, along an edge of a table.
 pub const TABLE_BLOCK_BAR_SIZE: f32 = 20.;
@@ -147,9 +147,14 @@ pub const TABLE_BLOCK_BAR_GAP: f32 = 4.;
 pub const TABLE_BLOCK_BAR_RADIUS: f32 = 4.;
 /// Size of the "+" of such a bar, and of the dots of the typed cell's tab.
 pub const TABLE_BLOCK_BAR_ICON_SIZE: f32 = 12.;
-/// The tab on top of the typed cell, which opens its menu.
+/// The handles of the typed cell, on its top and left edges, which
+/// select its column or its row. Long side.
 pub const TABLE_BLOCK_TAB_WIDTH: f32 = 26.;
-/// See [`TABLE_BLOCK_TAB_WIDTH`].
+/// Short side of those handles. See [`TABLE_BLOCK_TAB_WIDTH`].
 pub const TABLE_BLOCK_TAB_HEIGHT: f32 = 14.;
 /// Width of the cursor in a text.
 pub const TEXT_CARET_WIDTH: f32 = 1.5;
+/// Room kept above and left of a table's cells for the handles of the
+/// typed cell, which stick out of it: what scrolls sideways is clipped
+/// around it.
+pub const TABLE_BLOCK_HANDLE_ROOM: f32 = 8.;

@@ -12,9 +12,10 @@
 //!   Shift+Enter is a new line in the cell. Up and Down move between the
 //!   lines of the cell, then between cells, then out of the table.
 //! - The bars along the right and bottom edges, shown under the mouse, add
-//!   a column or a row at the end. The menu of a cell (a right-click, or
-//!   the tab on top of the typed cell) adds and removes the rows and
-//!   columns around it, and turns the header row on and off.
+//!   a column or a row at the end. The typed cell has two handles: the one
+//!   on its top edge selects its column, the one on its left edge its row,
+//!   and opens what can be done to them (insert, delete, the header row).
+//!   A right-click on a cell opens all of it at once.
 //! - The columns share the width of the page. Once they would be too
 //!   narrow to read, the table scrolls sideways instead.
 
@@ -85,10 +86,22 @@ impl TableCellEditing {
     }
 }
 
+/// What the menu of a table acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TableMenuTarget {
+    /// A cell (a right-click): its row and its column.
+    Cell,
+    /// The row of the cell, selected by its handle.
+    Row,
+    /// The column of the cell, selected by its handle.
+    Column,
+}
+
 /// The menu of a cell, while open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TableMenu {
     place: TableCellPlace,
+    target: TableMenuTarget,
     /// Where it opens, in the window.
     position: Point<Pixels>,
 }
@@ -430,6 +443,7 @@ impl Editor {
     fn open_table_menu(
         &mut self,
         place: TableCellPlace,
+        target: TableMenuTarget,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
@@ -437,7 +451,11 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        self.table_menu = Some(TableMenu { place, position });
+        self.table_menu = Some(TableMenu {
+            place,
+            target,
+            position,
+        });
         cx.notify();
     }
 
@@ -528,6 +546,9 @@ impl Editor {
                     line.bg(theme::palette(cx).hover)
                         .font_weight(FontWeight::SEMIBOLD)
                 })
+                .when(self.is_selected_by_handle(table_id, row, None), |line| {
+                    line.bg(theme::palette(cx).selection)
+                })
                 .children((0..column_count).map(|column| {
                     let place = TableCellPlace {
                         block: table_id,
@@ -544,7 +565,9 @@ impl Editor {
         let widths = self.pane.table_block_widths.clone();
         let width_probe = canvas(
             move |bounds, _, _| {
-                widths.borrow_mut().insert(table_id, bounds.size.width);
+                // Without the room left for the handles.
+                let width = bounds.size.width - px(theme::TABLE_BLOCK_HANDLE_ROOM);
+                widths.borrow_mut().insert(table_id, width);
             },
             |_, _, _, _| {},
         )
@@ -557,7 +580,6 @@ impl Editor {
             .debug_selector(move || format!("table-block-{block_index}"))
             .group(group.clone())
             .relative()
-            .pt(px(theme::TABLE_BLOCK_MARGIN))
             // Room for the bars: one under the table, the other in the
             // page's margin.
             .pb(px(bar + theme::TABLE_BLOCK_MARGIN))
@@ -570,7 +592,11 @@ impl Editor {
                 div()
                     .id(("table-block-rows", block_index))
                     .relative()
-                    .w_full()
+                    // It clips what goes past it: room for the handles of
+                    // the typed cell, over its top and left edges.
+                    .pt(px(theme::TABLE_BLOCK_HANDLE_ROOM))
+                    .pl(px(theme::TABLE_BLOCK_HANDLE_ROOM))
+                    .ml(px(-theme::TABLE_BLOCK_HANDLE_ROOM))
                     .overflow_x_hidden()
                     .on_scroll(cx.listener(move |editor, event, _, cx| {
                         editor.scroll_table_block(table_id, event, cx);
@@ -591,7 +617,7 @@ impl Editor {
                 block
                     .child(
                         self.render_table_bar("add-table-column", block_index, &group, cx)
-                            .top(px(theme::TABLE_BLOCK_MARGIN))
+                            .top(px(theme::TABLE_BLOCK_HANDLE_ROOM))
                             .bottom(px(bar + theme::TABLE_BLOCK_MARGIN))
                             .right_0()
                             .w(px(bar - theme::TABLE_BLOCK_BAR_GAP))
@@ -708,6 +734,10 @@ impl Editor {
             .border_r_1()
             .border_color(stroke)
             .when(column == 0, |cell| cell.border_l_1())
+            .when(
+                self.is_selected_by_handle(place.block, row, Some(column)),
+                |cell| cell.bg(selection_color),
+            )
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(
                 MouseButton::Left,
@@ -721,7 +751,7 @@ impl Editor {
                 MouseButton::Right,
                 cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    editor.open_table_menu(place, event.position, cx);
+                    editor.open_table_menu(place, TableMenuTarget::Cell, event.position, cx);
                 }),
             )
             .child(styled);
@@ -770,50 +800,85 @@ impl Editor {
         }))
         .child(caret_overlay)
         .child(frame)
-        .child(self.render_table_cell_tab(place, cx))
+        .child(self.render_table_handle(place, TableMenuTarget::Column, cx))
+        .child(self.render_table_handle(place, TableMenuTarget::Row, cx))
         .into_any_element()
     }
 
-    /// The small tab on top of the typed cell, which opens its menu.
-    fn render_table_cell_tab(&self, place: TableCellPlace, cx: &mut Context<Self>) -> AnyElement {
+    /// Whether a handle selected this row (`column` `None`: the whole
+    /// row), or this cell's column, of `table`: its menu is open.
+    fn is_selected_by_handle(&self, table: BlockId, row: usize, column: Option<usize>) -> bool {
+        let Some(menu) = self.table_menu else {
+            return false;
+        };
+        if menu.place.block != table {
+            return false;
+        }
+        match (menu.target, column) {
+            (TableMenuTarget::Row, None) => menu.place.row == row,
+            (TableMenuTarget::Column, Some(column)) => menu.place.column == column,
+            _ => false,
+        }
+    }
+
+    /// A handle of the typed cell: on its top edge for its column, on its
+    /// left edge for its row. A click selects them and opens their menu.
+    fn render_table_handle(
+        &self,
+        place: TableCellPlace,
+        target: TableMenuTarget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = theme::palette(cx);
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top(px(-theme::TABLE_BLOCK_TAB_HEIGHT / 2.))
+        let (long, short) = (theme::TABLE_BLOCK_TAB_WIDTH, theme::TABLE_BLOCK_TAB_HEIGHT);
+        let (name, icon, width, height) = match target {
+            TableMenuTarget::Row => (
+                "table-row-handle",
+                "icons/ellipsis-vertical.svg",
+                short,
+                long,
+            ),
+            _ => ("table-column-handle", "icons/ellipsis.svg", long, short),
+        };
+        let handle = div()
+            .id(name)
+            .debug_selector(move || name.to_string())
+            .w(px(width))
+            .h(px(height))
             .flex()
+            .items_center()
             .justify_center()
-            .child(
-                div()
-                    .id("table-cell-menu")
-                    .debug_selector(|| "table-cell-menu".to_string())
-                    .w(px(theme::TABLE_BLOCK_TAB_WIDTH))
-                    .h(px(theme::TABLE_BLOCK_TAB_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(theme::TABLE_BLOCK_TAB_HEIGHT / 2.))
-                    .bg(palette.surface)
-                    .border_1()
-                    .border_color(palette.accent)
-                    .cursor(CursorStyle::PointingHand)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |editor, click: &gpui::ClickEvent, _, cx| {
-                        editor.open_table_menu(place, click.position(), cx);
-                    }))
-                    .child(menu::icon(
-                        "icons/ellipsis.svg",
-                        theme::TABLE_BLOCK_BAR_ICON_SIZE,
-                        cx,
-                    )),
-            )
-            .into_any_element()
+            .rounded(px(short / 2.))
+            .bg(palette.surface)
+            .border_1()
+            .border_color(palette.accent)
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |editor, click: &gpui::ClickEvent, _, cx| {
+                editor.open_table_menu(place, target, click.position(), cx);
+            }))
+            .child(menu::icon(icon, theme::TABLE_BLOCK_BAR_ICON_SIZE, cx));
+        // Centred on the edge, half outside the cell.
+        let line = div().absolute().flex().items_center().justify_center();
+        match target {
+            TableMenuTarget::Row => line.top_0().bottom_0().left(px(-short / 2.)).w(px(short)),
+            _ => line.left_0().right_0().top(px(-short / 2.)).h(px(short)),
+        }
+        .child(handle)
+        .into_any_element()
     }
 
     /// The menu of a cell, when open, above everything else.
     pub(super) fn render_table_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let TableMenu { place, position } = self.table_menu?;
+        let TableMenu {
+            place,
+            target,
+            position,
+        } = self.table_menu?;
+        let (shows_row, shows_column) = (
+            target != TableMenuTarget::Column,
+            target != TableMenuTarget::Row,
+        );
         let table = self.page().table(place.block)?;
         let TableCellPlace { row, column, .. } = place;
         let has_header = table.has_header;
@@ -894,12 +959,23 @@ impl Editor {
                 editor.table_menu = None;
                 cx.notify();
             }))
-            .child(menu::title("Table", cx))
-            .child(row_lines)
-            .child(menu::separator(cx))
-            .child(column_lines)
-            .child(menu::separator(cx))
-            .child(header_line);
+            .child(menu::title(
+                match target {
+                    TableMenuTarget::Cell => "Table",
+                    TableMenuTarget::Row => "Row",
+                    TableMenuTarget::Column => "Column",
+                },
+                cx,
+            ))
+            .when(shows_row, |panel| panel.child(row_lines))
+            .when(shows_row && shows_column, |panel| {
+                panel.child(menu::separator(cx))
+            })
+            .when(shows_column, |panel| panel.child(column_lines))
+            // The header is a row: a column has none.
+            .when(shows_row, |panel| {
+                panel.child(menu::separator(cx)).child(header_line)
+            });
         Some(
             menu::at_position(position, menu::fade_in("table-menu-fade", panel)).into_any_element(),
         )
@@ -1114,11 +1190,39 @@ mod tests {
         let (editor, cx) = page_with_a_table(cx);
         click("table-cell-2-1-1", cx);
         cx.simulate_input(" nights");
-        click("table-cell-menu", cx);
+        click("table-column-handle", cx);
         assert!(is_drawn("table-menu", cx));
         assert_eq!(cells(&editor, cx)[1][1], "4 nights");
         cx.simulate_keystrokes("escape");
         assert!(!is_drawn("table-menu", cx));
+    }
+
+    #[gpui::test]
+    fn a_handle_selects_its_row_or_column_and_shows_only_their_actions(cx: &mut TestAppContext) {
+        let (editor, cx) = page_with_a_table(cx);
+        click("table-cell-2-1-1", cx);
+        click("table-row-handle", cx);
+        assert!(is_drawn("table-menu-2", cx), "Delete row");
+        assert!(!is_drawn("table-menu-5", cx), "no Delete column");
+        let selected = |row: usize, column: usize, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let table = editor.page().blocks[2].id;
+                editor.is_selected_by_handle(table, row, None)
+                    || editor.is_selected_by_handle(table, row, Some(column))
+            })
+        };
+        assert!(selected(1, 0, cx) && selected(1, 1, cx));
+        assert!(!selected(0, 1, cx));
+        click("table-menu-2", cx);
+        assert_eq!(cells(&editor, cx), [["City", "Days"]]);
+        click("table-cell-2-0-0", cx);
+        click("table-column-handle", cx);
+        assert!(is_drawn("table-menu-5", cx), "Delete column");
+        assert!(!is_drawn("table-menu-2", cx), "no Delete row");
+        assert!(!is_drawn("table-menu-6", cx), "no header row");
+        assert!(selected(0, 0, cx) && !selected(0, 1, cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!selected(0, 0, cx));
     }
 
     #[gpui::test]
