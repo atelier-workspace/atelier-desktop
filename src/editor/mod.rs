@@ -401,6 +401,8 @@ enum SlashMenuItem {
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
     NewWhiteboard,
+    /// Show a whiteboard, or one of its scenes, here, in a frame.
+    NewWhiteboardPreview,
     /// Open the import window, to bring another app's notes under this page.
     Import,
 }
@@ -419,6 +421,7 @@ impl SlashMenuItem {
         items.insert(5, SlashMenuItem::NewImage);
         items.insert(6, SlashMenuItem::NewFile);
         items.insert(7, SlashMenuItem::NewWhiteboard);
+        items.insert(8, SlashMenuItem::NewWhiteboardPreview);
         items.push(SlashMenuItem::Import);
         items
     }
@@ -433,6 +436,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "Image",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
+            SlashMenuItem::NewWhiteboardPreview => "Whiteboard preview",
             SlashMenuItem::Import => "Import",
         }
     }
@@ -447,6 +451,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "image picture photo",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
+            SlashMenuItem::NewWhiteboardPreview => "whiteboard preview embed scene frame canvas",
             SlashMenuItem::Import => "import zip notion obsidian vault",
         }
     }
@@ -462,6 +467,7 @@ impl SlashMenuItem {
             | SlashMenuItem::NewImage
             | SlashMenuItem::NewFile
             | SlashMenuItem::NewWhiteboard
+            | SlashMenuItem::NewWhiteboardPreview
             | SlashMenuItem::Import => "",
         }
     }
@@ -2618,6 +2624,11 @@ impl Editor {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
+            SlashMenuItem::NewWhiteboardPreview => {
+                // Which board, and which scene of it, is chosen in the palette.
+                let purpose = page_palette::PalettePurpose::PreviewBoard { block_index };
+                return self.open_page_palette(purpose, None, cx);
+            }
             SlashMenuItem::Import => {
                 let destination = ImportDestination::Under(self.pane.shown_page);
                 return self.open_import_dialog(destination, cx);
