@@ -1503,6 +1503,23 @@ fn over_a_board_the_sidebar_lifts_pills_without_moving_and_the_capsule_lines_up(
     };
     assert_eq!(pills(cx), 1., "lifted over a board");
     let over_the_board = places(cx);
+    // Without tabs, the capsule takes their place, sidebar pinned or not.
+    let tab_top = px(crate::theme::TAB_BAR_TOP);
+    let toggle_sidebar = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("secondary-s");
+        editor.update(cx, |editor, cx| {
+            editor.sidebar_motion.finish();
+            cx.notify();
+        });
+    };
+    let capsule_top = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("whiteboard-capsule").unwrap().top()
+    };
+    assert_eq!(capsule_top(cx), tab_top);
+    toggle_sidebar(cx);
+    assert_eq!(capsule_top(cx), tab_top, "sidebar hidden");
+    toggle_sidebar(cx);
 
     // Over a page, flat, with everything exactly where it was.
     editor.update(cx, |editor, cx| {
@@ -1521,6 +1538,13 @@ fn over_a_board_the_sidebar_lifts_pills_without_moving_and_the_capsule_lines_up(
     assert_eq!(capsule.left(), tab.left());
     assert_eq!(capsule.top(), search.top());
     assert_eq!(capsule.size.height, search.size.height);
+    toggle_sidebar(cx);
+    assert_eq!(
+        capsule_top(cx),
+        search.top(),
+        "under the tabs, sidebar hidden"
+    );
+    toggle_sidebar(cx);
     assert!(search.right() < capsule.left(), "a gap, not touching");
 }
 

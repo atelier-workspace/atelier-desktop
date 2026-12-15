@@ -196,7 +196,7 @@ impl Editor {
             .items_center()
             .gap(px(6.))
             .px(px(self.sidebar_text_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.sidebar_row_radius(4.)))
             .text_size(px(theme::SIDEBAR_HEADING_TEXT_SIZE))
             .line_height(px(theme::SIDEBAR_HEADING_HEIGHT))
             .text_color(theme::palette(cx).text_muted)
@@ -243,7 +243,7 @@ impl Editor {
             .pl(px(self.sidebar_text_inset()))
             .pr(px(4.))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .rounded(px(theme::HOVER_ROW_RADIUS))
+            .rounded(px(self.sidebar_row_radius(theme::HOVER_ROW_RADIUS)))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::palette(cx).hover))
             .when(is_open_document, |row| {

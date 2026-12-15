@@ -410,6 +410,14 @@ impl Editor {
         theme::SIDEBAR_CONTENT_INSET - self.sidebar_pills.row_inset(Instant::now())
     }
 
+    /// The rounding of a row's highlight, `flat` over a page. On a pill, it
+    /// grows to follow the pill's corner: the pill's radius less the room
+    /// between them, so the two curves run side by side.
+    pub(super) fn sidebar_row_radius(&self, flat: f32) -> f32 {
+        let on_pill = theme::BOARD_CAPSULE_RADIUS - theme::SIDEBAR_PILL_ROW_INSET;
+        flat + (on_pill - flat) * self.sidebar_pills.opacity(Instant::now())
+    }
+
     /// Whether the sidebar stands in pills: pinned over a whiteboard.
     pub(super) fn sidebar_is_in_pills(&self) -> bool {
         self.shows_whiteboard() && self.sidebar_motion.mode() == SidebarMode::Pinned
@@ -562,7 +570,7 @@ impl Editor {
             .items_center()
             .gap(px(6.))
             .px(px(self.sidebar_text_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.sidebar_row_radius(4.)))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::palette(cx).hover))
             .text_size(px(theme::SIDEBAR_HEADING_TEXT_SIZE))
@@ -758,7 +766,7 @@ impl Editor {
             .pl(px(self.sidebar_text_inset() + 16. * row.depth as f32))
             .pr(px(4.))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .rounded(px(theme::HOVER_ROW_RADIUS))
+            .rounded(px(self.sidebar_row_radius(theme::HOVER_ROW_RADIUS)))
             .cursor(CursorStyle::PointingHand)
             .when(hover_amount > 0., |row_element| {
                 row_element.bg(theme::palette(cx).hover.opacity(hover_amount))
@@ -873,7 +881,7 @@ impl Editor {
                         .left_0()
                         .right_0()
                         .h(px(theme::SIDEBAR_ROW_HEIGHT))
-                        .rounded(px(6.))
+                        .rounded(px(self.sidebar_row_radius(theme::HOVER_ROW_RADIUS)))
                         .border_1()
                         .border_color(theme::palette(cx).keyboard_outline()),
                 )
@@ -924,7 +932,7 @@ impl Editor {
             .pl(px(self.sidebar_text_inset() + 16. * row.depth as f32))
             .pr(px(4.))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .rounded(px(theme::HOVER_ROW_RADIUS))
+            .rounded(px(self.sidebar_row_radius(theme::HOVER_ROW_RADIUS)))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::palette(cx).hover))
             .child(

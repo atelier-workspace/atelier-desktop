@@ -109,18 +109,12 @@ impl Editor {
         )
     }
 
-    /// The room above the capsule, under the tabs if they show. Beside a
-    /// pinned sidebar, the capsule is level with the sidebar's search.
+    /// The room above the capsule, under the tabs. With tabs, it sits right
+    /// under them, level with the sidebar's search (whose top is the tab
+    /// bar's height); without, it takes their place, wherever the sidebar
+    /// is. Between the two, it follows the tab bar as it comes and goes.
     fn board_capsule_top_margin(&self) -> f32 {
-        if self.sidebar_motion.mode() != SidebarMode::Pinned {
-            return theme::FLOATING_SIDEBAR_INSET;
-        }
-        let layout = self.sidebar_motion.layout();
-        let search_top = layout.panel_inset
-            + layout.panel_padding
-            + theme::SIDEBAR_CONTROLS_HEIGHT
-            + theme::SIDEBAR_SEARCH_TOP_GAP;
-        (search_top - self.tab_bar_room()).max(0.)
+        theme::TAB_BAR_TOP * (1. - self.tab_bar_motion.amount())
     }
 
     /// The board's icon and title: a click on the icon opens the icon

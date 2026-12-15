@@ -111,9 +111,15 @@ pub const WINDOW_BUTTONS_WIDTH: f32 = 60.;
 /// whiteboard.
 pub const SIDEBAR_SEARCH_RADIUS: f32 = 8.;
 /// How far the rows' highlights stay from the sides of their pill over a
-/// whiteboard, and the room above and below the rows in it.
+/// whiteboard.
 pub const SIDEBAR_PILL_ROW_INSET: f32 = 4.;
-/// How far a pill of the sidebar rises as it lifts off a whiteboard.
+/// The room above the first row of the sidebar's pill of documents: it
+/// reaches up towards the search.
+pub const SIDEBAR_PILL_TOP_ROOM: f32 = 10.;
+/// The room under the last row of the sidebar's pill of documents.
+pub const SIDEBAR_PILL_BOTTOM_ROOM: f32 = 8.;
+/// How far a pill of the sidebar rises halfway through its lift, before it
+/// settles.
 pub const SIDEBAR_PILL_RISE: f32 = 1.5;
 /// The share of a pill's lift spent cutting its outline, before it rises.
 pub const SIDEBAR_PILL_CUT_SHARE: f32 = 0.4;

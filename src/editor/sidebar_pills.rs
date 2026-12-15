@@ -117,7 +117,9 @@ impl SidebarPills {
         let fill = palette.surface.opacity(lift);
         let outline = palette.stroke.opacity(cut);
         let shadow = palette.overlay_shadow(lift);
-        let rise = theme::SIDEBAR_PILL_RISE * lift;
+        // It rises as it comes off the board, then settles back in line
+        // with what is beside it (the capsule, at rest).
+        let rise = theme::SIDEBAR_PILL_RISE * (lift * std::f32::consts::PI).sin();
         Some(
             canvas(
                 |_, _, _| {},
@@ -161,11 +163,12 @@ impl SidebarPills {
             pills.push((search, theme::SIDEBAR_SEARCH_RADIUS));
         }
         if let (Some(tree), Some(area)) = (self.tree.get(), self.tree_area.get()) {
-            // A little room above and below the rows, inside the room the
-            // tree has: scrolled, the pill fills it.
-            let padding = px(theme::SIDEBAR_PILL_ROW_INSET);
-            let top = (tree.top() - padding).max(area.top());
-            let bottom = (tree.bottom() + padding).min(area.bottom());
+            // Some room above and below the rows, the pill reaching up
+            // towards the search: scrolled, the pill fills the tree's room
+            // and that space above it.
+            let top = (tree.top() - px(theme::SIDEBAR_PILL_TOP_ROOM))
+                .max(area.top() - px(theme::SIDEBAR_PILL_TOP_ROOM));
+            let bottom = (tree.bottom() + px(theme::SIDEBAR_PILL_BOTTOM_ROOM)).min(area.bottom());
             if bottom > top {
                 let bounds =
                     Bounds::from_corners(point(area.left(), top), point(area.right(), bottom));
