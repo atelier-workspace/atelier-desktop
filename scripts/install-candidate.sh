@@ -109,7 +109,10 @@ fi
 # and its updater might install something over the candidate when it quits.
 executable="${installed}"
 [[ "${system}" == "Darwin" ]] && executable="${installed}/Contents/MacOS/atelier"
-if pgrep -f "${executable}" > /dev/null; then
+# Only a command line that starts with the executable: the path also
+# appears in this script's own arguments (--appimage <file>).
+running_pattern="^$(printf '%s' "${executable}" | sed 's/[][\.*^$+?(){}|/]/\\&/g')( |$)"
+if pgrep -f "${running_pattern}" > /dev/null; then
     fail "Atelier is running from ${installed}: quit it first."
 fi
 
