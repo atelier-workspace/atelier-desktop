@@ -175,7 +175,7 @@ impl Editor {
         }));
         let new_tab = menu::button(
             "page-menu-new-tab",
-            "icons/plus.svg",
+            "icons/square-plus.svg",
             "Open in new tab",
             Shortcut::None,
             cx,

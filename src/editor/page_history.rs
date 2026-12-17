@@ -25,6 +25,10 @@ use super::trash::{seconds_since_1970, time_ago};
 use super::{Editor, displayed_title};
 use crate::theme;
 
+/// The room kept between the top bar's page menu and the window's right
+/// edge.
+const MENU_GAP_TO_EDGE: f32 = 24.;
+
 /// What the history window shows.
 pub(super) struct PageHistory {
     /// The page whose history it is.
@@ -106,7 +110,13 @@ impl Editor {
             .on_click(
                 cx.listener(move |editor, event: &gpui::ClickEvent, window, cx| {
                     window.focus(&editor.focus_handle, cx);
-                    editor.open_page_menu(page, event.position(), cx);
+                    // Opens a little left of the window's edge instead of
+                    // being pressed against it.
+                    let mut position = event.position();
+                    let furthest_right =
+                        window.viewport_size().width - px(theme::MENU_WIDTH + MENU_GAP_TO_EDGE);
+                    position.x = position.x.min(furthest_right);
+                    editor.open_page_menu(page, position, cx);
                 }),
             )
             .into_any_element()
