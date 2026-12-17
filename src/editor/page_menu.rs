@@ -14,6 +14,8 @@
 //! - "Import" turns the menu into the list of services to import from
 //!   (Notion for now), in the same panel: the list slides in from the
 //!   right, and its back line brings the first page back from the left.
+//! - "Page history" opens the window of the page's versions (see
+//!   `page_history`, ADR 0079).
 //! - "Move to Bin" moves it to the trash (ADR 0011); it turns red under
 //!   the mouse.
 //!
@@ -173,7 +175,7 @@ impl Editor {
         }));
         let new_tab = menu::button(
             "page-menu-new-tab",
-            "icons/plus.svg",
+            "icons/square-plus.svg",
             "Open in new tab",
             Shortcut::None,
             cx,
@@ -262,6 +264,19 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.open_export_dialog_for_document(page, cx);
         }));
+        let page_history = menu::button(
+            "page-menu-history",
+            "icons/history.svg",
+            "Page history",
+            Shortcut::None,
+            cx,
+        )
+        .debug_selector(|| "page-menu-history".to_string())
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.close_page_menu(cx);
+            editor.open_page_history_of(page, cx);
+        }));
         let back_line = self.with_menu_hover(
             menu::button(
                 "page-menu-back",
@@ -346,6 +361,7 @@ impl Editor {
             cx,
         );
         let export = self.with_menu_hover(export, ("page-menu", 6), cx);
+        let page_history = self.with_menu_hover(page_history, ("page-menu", 12), cx);
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
         let new_tab = self.with_menu_hover(new_tab, ("page-menu", 9), cx);
         let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
@@ -373,6 +389,10 @@ impl Editor {
                                 .when(kind != DocumentKind::Database, |group| {
                                     group.child(import_here)
                                 })
+                        })
+                        // Only ordinary pages have a history for now (ADR 0079).
+                        .when(kind == DocumentKind::Page, |group| {
+                            group.child(page_history)
                         })
                         .child(export),
                 )
