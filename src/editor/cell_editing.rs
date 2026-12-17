@@ -120,6 +120,8 @@ impl Editor {
             || self.property_menu.is_some()
             || self.view_menu.is_some()
             || self.link_editor.is_some()
+            || self.image_link_editor.is_some()
+            || self.cover_link_is_open()
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
             || self.settings_panel.is_some()
@@ -159,6 +161,16 @@ impl Editor {
         }
         if let Some(link_editor) = &self.link_editor {
             return Some(&link_editor.field);
+        }
+        if let Some(image_link_editor) = &self.image_link_editor {
+            return Some(&image_link_editor.field);
+        }
+        if let Some(picker) = self
+            .cover_picker
+            .as_ref()
+            .filter(|picker| picker.tab == super::cover_picker::CoverPickerTab::Link)
+        {
+            return Some(&picker.link_field);
         }
         if let Some(equation_editor) = &self.equation_editor {
             return Some(&equation_editor.field);
@@ -212,6 +224,16 @@ impl Editor {
         }
         if let Some(link_editor) = &mut self.link_editor {
             return Some(&mut link_editor.field);
+        }
+        if let Some(image_link_editor) = &mut self.image_link_editor {
+            return Some(&mut image_link_editor.field);
+        }
+        if let Some(picker) = self
+            .cover_picker
+            .as_mut()
+            .filter(|picker| picker.tab == super::cover_picker::CoverPickerTab::Link)
+        {
+            return Some(&mut picker.link_field);
         }
         if let Some(equation_editor) = &mut self.equation_editor {
             return Some(&mut equation_editor.field);
@@ -297,6 +319,12 @@ impl Editor {
         }
         if self.link_editor.is_some() {
             return self.apply_link(cx);
+        }
+        if self.image_link_editor.is_some() {
+            return self.apply_image_link(cx);
+        }
+        if self.cover_link_is_open() {
+            return self.apply_cover_link(cx);
         }
         if self.equation_editor.is_some() {
             return self.apply_equation(cx);
@@ -459,7 +487,9 @@ impl Editor {
         }
         self.close_block_menu(cx);
         self.close_preview_menu(cx);
+        self.close_media_menu(cx);
         self.close_link_editor(cx);
+        self.close_image_link_editor(cx);
         self.save_equation_field();
         self.close_date_editor(cx);
         self.close_settings(cx);

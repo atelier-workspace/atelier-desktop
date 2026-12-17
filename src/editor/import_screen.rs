@@ -197,7 +197,9 @@ impl Editor {
         self.workspace
             .start_undo_step_as(Actor::Import, caret, EditKind::Other);
         let report = run.job.finish(&mut self.workspace);
+        let web_covers = report.web_covers.clone();
         self.import_report = Some(report);
+        self.fetch_imported_covers(web_covers, cx);
         true
     }
 

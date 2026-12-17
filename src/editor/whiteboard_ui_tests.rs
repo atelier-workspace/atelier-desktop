@@ -458,7 +458,7 @@ fn a_file_placed_on_the_board_shows_an_image_or_a_name(cx: &mut TestAppContext) 
     let (editor, cx, [board, ..]) = open_cities(cx);
     editor.update(cx, |editor, cx| {
         let files = vec![
-            Ok(ReadFile::Image(small_image())),
+            Ok(ReadFile::image(small_image())),
             Ok(ReadFile::Other {
                 name: "plan.txt".to_string(),
                 bytes: b"hello".to_vec(),

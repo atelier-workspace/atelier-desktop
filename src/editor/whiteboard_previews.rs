@@ -121,7 +121,7 @@ enum PreviewMenuKind {
 }
 
 /// The lines of the alignment menu: the value, its name and its icon.
-const ALIGNMENTS: [(EmbedAlign, &str, &str); 4] = [
+pub(super) const ALIGNMENTS: [(EmbedAlign, &str, &str); 4] = [
     (EmbedAlign::Left, "Left", "icons/align-left.svg"),
     (EmbedAlign::Centre, "Centre", "icons/align-center.svg"),
     (EmbedAlign::Right, "Right", "icons/align-right.svg"),
@@ -129,7 +129,7 @@ const ALIGNMENTS: [(EmbedAlign, &str, &str); 4] = [
 ];
 
 /// The icon of an alignment.
-fn alignment_icon(align: EmbedAlign) -> &'static str {
+pub(super) fn alignment_icon(align: EmbedAlign) -> &'static str {
     ALIGNMENTS
         .iter()
         .find(|(candidate, ..)| *candidate == align)
@@ -481,7 +481,7 @@ impl Editor {
                         .into_any_element(),
                     line(
                         "preview-open-in-tab",
-                        "icons/app-window.svg",
+                        "icons/square-plus.svg",
                         "Open in a new tab",
                         cx,
                     )

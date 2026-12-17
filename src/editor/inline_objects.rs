@@ -264,6 +264,40 @@ impl Editor {
         block_index: usize,
         position: Point<Pixels>,
     ) -> Option<String> {
+        self.link_mark_at_point(block_index, position)
+            .map(|(_, url)| url)
+    }
+
+    /// Whether a point is over the text of a URL block holding an address
+    /// the app may open (not the empty room after it).
+    pub(super) fn url_block_text_at_point(
+        &self,
+        block_index: usize,
+        position: Point<Pixels>,
+    ) -> bool {
+        if self.url_block_address(block_index).is_none() {
+            return false;
+        }
+        let block = &self.page().blocks[block_index];
+        let Some(layout) = self.block_layout(block_index) else {
+            return false;
+        };
+        let displayed_text = self.displayed_text(block_index);
+        range_contains(
+            &layout,
+            layout.line_height(),
+            &displayed_text.displayed_range(&(0..block.text.len())),
+            position,
+        )
+    }
+
+    /// The link drawn under a point of a block: its bytes in the block's
+    /// text, and its address.
+    pub(super) fn link_mark_at_point(
+        &self,
+        block_index: usize,
+        position: Point<Pixels>,
+    ) -> Option<(std::ops::Range<usize>, String)> {
         let layout = self.block_layout(block_index)?;
         let displayed_text = self.displayed_text(block_index);
         self.page().blocks[block_index]
@@ -278,7 +312,7 @@ impl Editor {
                         position,
                     ) =>
                 {
-                    Some(url.clone())
+                    Some((mark.range.clone(), url.clone()))
                 }
                 _ => None,
             })

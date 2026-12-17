@@ -28,6 +28,8 @@ const ARROWS_SNAP_NAME: &str = "whiteboard_auto_snap";
 const BOARD_PAGES_OPEN_NAME: &str = "whiteboard_pages_open";
 const BOARD_ARROW_ROUTE_NAME: &str = "whiteboard_new_arrows";
 const SIDE_PANEL_WIDTH_NAME: &str = "side_panel_width";
+const LINKED_IMAGES_FROM_WEB_NAME: &str = "linked_images_from_web";
+const KEEP_FULL_SIZE_IMAGES_NAME: &str = "keep_full_size_images";
 
 /// What the user chose for this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,13 @@ pub struct DevicePreferences {
     pub side_panel_width: Option<u32>,
     /// What every whiteboard does unless told otherwise.
     pub board_options: BoardOptions,
+    /// Whether a linked image is loaded from the web when its page is
+    /// shown (on by default, ADR 0079). Off, only the saved copies show,
+    /// and no request is made.
+    pub linked_images_from_web: bool,
+    /// Whether a linked image keeps its full-size copy as soon as it is
+    /// loaded (off by default, ADR 0079).
+    pub keep_full_size_images: bool,
 }
 
 /// The options of the whiteboards (ADR 0071).
@@ -111,6 +120,8 @@ impl Default for DevicePreferences {
             automatic_updates: true,
             side_panel_width: None,
             board_options: BoardOptions::default(),
+            linked_images_from_web: true,
+            keep_full_size_images: false,
         }
     }
 }
@@ -160,6 +171,16 @@ impl DevicePreferences {
                         preferences.board_options.arrow_route = choice;
                     }
                 }
+                LINKED_IMAGES_FROM_WEB_NAME => match value.trim() {
+                    "on" => preferences.linked_images_from_web = true,
+                    "off" => preferences.linked_images_from_web = false,
+                    _ => {}
+                },
+                KEEP_FULL_SIZE_IMAGES_NAME => match value.trim() {
+                    "on" => preferences.keep_full_size_images = true,
+                    "off" => preferences.keep_full_size_images = false,
+                    _ => {}
+                },
                 SIDE_PANEL_WIDTH_NAME => {
                     if let Ok(width) = value.trim().parse() {
                         preferences.side_panel_width = Some(width);
@@ -175,7 +196,8 @@ impl DevicePreferences {
         let mut text = format!(
             "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
              {AUTOMATIC_UPDATES_NAME} = {}\n{ARROWS_SNAP_NAME} = {}\n\
-             {BOARD_PAGES_OPEN_NAME} = {}\n{BOARD_ARROW_ROUTE_NAME} = {}\n",
+             {BOARD_PAGES_OPEN_NAME} = {}\n{BOARD_ARROW_ROUTE_NAME} = {}\n\
+             {LINKED_IMAGES_FROM_WEB_NAME} = {}\n{KEEP_FULL_SIZE_IMAGES_NAME} = {}\n",
             self.tint.storage_key(),
             self.appearance.storage_key(),
             self.window_buttons_side.storage_key(),
@@ -187,6 +209,16 @@ impl DevicePreferences {
             },
             key_of(&PAGE_OPENING_KEYS, self.board_options.pages_open),
             key_of(&ARROW_ROUTE_KEYS, self.board_options.arrow_route),
+            if self.linked_images_from_web {
+                "on"
+            } else {
+                "off"
+            },
+            if self.keep_full_size_images {
+                "on"
+            } else {
+                "off"
+            },
         );
         if let Some(width) = self.side_panel_width {
             text.push_str(&format!("{SIDE_PANEL_WIDTH_NAME} = {width}\n"));
@@ -420,5 +452,30 @@ mod tests {
         let file = PreferencesFile::at(folder.path().join("preferences.txt"));
         file.save(sage()).unwrap();
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn linked_images_load_from_the_web_and_keep_light_copies_by_default() {
+        let preferences = DevicePreferences::default();
+        assert!(preferences.linked_images_from_web);
+        assert!(!preferences.keep_full_size_images);
+    }
+
+    #[test]
+    fn the_choices_about_linked_images_are_saved_and_read_back() {
+        let preferences = DevicePreferences {
+            linked_images_from_web: false,
+            keep_full_size_images: true,
+            ..DevicePreferences::default()
+        };
+        assert_eq!(
+            DevicePreferences::from_text(&preferences.to_text()),
+            preferences
+        );
+        let unreadable = DevicePreferences::from_text("linked_images_from_web = maybe\n");
+        assert!(
+            unreadable.linked_images_from_web,
+            "an unknown word keeps the default"
+        );
     }
 }

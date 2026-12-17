@@ -108,6 +108,13 @@ impl BlockSubmenu {
 pub(super) enum BlockMenuEntry {
     /// Only on a single sub-page: opens the icon picker for it.
     ChangeIcon,
+    /// Only on a single linked image without a full-size copy: keeps the
+    /// original in the workspace (ADR 0079).
+    KeepFullSize,
+    /// Only on a single linked image with a full-size copy: lets it go.
+    UseLightCopy,
+    /// Only on a single URL block holding an address the app may open.
+    OpenLink,
     TurnInto,
     /// Not available yet: colors come later.
     Color,
@@ -144,6 +151,9 @@ impl BlockMenuEntry {
     fn label(self) -> &'static str {
         match self {
             BlockMenuEntry::ChangeIcon => "Change icon",
+            BlockMenuEntry::KeepFullSize => "Keep full-size copy",
+            BlockMenuEntry::UseLightCopy => "Use light copy only",
+            BlockMenuEntry::OpenLink => "Open link",
             BlockMenuEntry::TurnInto => "Turn into",
             BlockMenuEntry::Color => "Colour",
             BlockMenuEntry::Font => "Font",
@@ -160,6 +170,9 @@ impl BlockMenuEntry {
     fn icon(self) -> &'static str {
         match self {
             BlockMenuEntry::ChangeIcon => "icons/file-text.svg",
+            BlockMenuEntry::KeepFullSize => "icons/copy-plus.svg",
+            BlockMenuEntry::UseLightCopy => "icons/minus.svg",
+            BlockMenuEntry::OpenLink => "icons/link.svg",
             BlockMenuEntry::TurnInto => "icons/repeat-2.svg",
             BlockMenuEntry::Color => "icons/palette.svg",
             BlockMenuEntry::Font | BlockMenuEntry::FontChoice(_) => "icons/type.svg",
@@ -215,6 +228,9 @@ impl BlockMenuEntry {
     fn selector(self) -> String {
         match self {
             BlockMenuEntry::ChangeIcon => "block-menu-change-icon".to_string(),
+            BlockMenuEntry::KeepFullSize => "block-menu-keep-full-size".to_string(),
+            BlockMenuEntry::UseLightCopy => "block-menu-use-light-copy".to_string(),
+            BlockMenuEntry::OpenLink => "block-menu-open-link".to_string(),
             BlockMenuEntry::TurnInto => "block-menu-turn-into".to_string(),
             BlockMenuEntry::Color => "block-menu-color".to_string(),
             BlockMenuEntry::Font => "block-menu-font".to_string(),
@@ -257,7 +273,8 @@ pub(super) fn kind_icon(kind: BlockKind) -> &'static str {
         BlockKind::Divider => "icons/minus.svg",
         BlockKind::Page { .. } => "icons/file-text.svg",
         BlockKind::DatabaseView { .. } | BlockKind::Table => "icons/table.svg",
-        BlockKind::Image { .. } => "icons/file.svg",
+        BlockKind::Image { .. } | BlockKind::LinkedImage { .. } => "icons/file.svg",
+        BlockKind::Url => "icons/link.svg",
         BlockKind::File { .. } => "icons/paperclip.svg",
         BlockKind::Equation => "icons/radical.svg",
         BlockKind::WhiteboardEmbed { .. } => "icons/layout-grid.svg",
@@ -505,15 +522,29 @@ impl Editor {
     /// The main list: "Change icon" on a single sub-page, then both groups.
     /// A single sub-page has no "Font": its block shows only a title, in
     /// the app's font.
-    fn main_block_menu_entries(&self) -> Vec<BlockMenuEntry> {
+    pub(super) fn main_block_menu_entries(&self) -> Vec<BlockMenuEntry> {
         let is_one_sub_page = self.selected_sub_page().is_some();
         is_one_sub_page
             .then_some(BlockMenuEntry::ChangeIcon)
             .into_iter()
+            .chain(self.linked_image_entry())
+            .chain(self.selected_url_block().map(|_| BlockMenuEntry::OpenLink))
             .chain(BlockMenuEntry::FIRST_GROUP)
             .filter(|&entry| !(is_one_sub_page && entry == BlockMenuEntry::Font))
             .chain(BlockMenuEntry::SECOND_GROUP)
             .collect()
+    }
+
+    /// The line about the full-size copy, when the selection is exactly
+    /// one linked image.
+    pub(super) fn linked_image_entry(&self) -> Option<BlockMenuEntry> {
+        self.selected_linked_image().map(|(_, full)| {
+            if full.is_some() {
+                BlockMenuEntry::UseLightCopy
+            } else {
+                BlockMenuEntry::KeepFullSize
+            }
+        })
     }
 
     /// What was typed in "Search actions", in lower case.
@@ -540,6 +571,7 @@ impl Editor {
         is_one_sub_page
             .then_some(BlockMenuEntry::ChangeIcon)
             .into_iter()
+            .chain(self.linked_image_entry())
             .chain(BlockMenuEntry::SECOND_GROUP)
             .chain(BlockSubmenu::TurnInto.entries())
             .chain(fonts)
@@ -762,6 +794,24 @@ impl Editor {
                 self.close_block_menu(cx);
                 if let (Some(sub_page), Some(position)) = (sub_page, position) {
                     self.open_icon_picker(sub_page, position, cx);
+                }
+            }
+            BlockMenuEntry::KeepFullSize | BlockMenuEntry::UseLightCopy => {
+                let image = self.selected_linked_image();
+                self.close_block_menu(cx);
+                if let Some((block_index, _)) = image {
+                    if entry == BlockMenuEntry::KeepFullSize {
+                        self.keep_full_size_copy(block_index, cx);
+                    } else {
+                        self.release_full_size_copy(block_index, cx);
+                    }
+                }
+            }
+            BlockMenuEntry::OpenLink => {
+                let block_index = self.selected_url_block();
+                self.close_block_menu(cx);
+                if let Some(block_index) = block_index {
+                    self.open_url_block(block_index, cx);
                 }
             }
             BlockMenuEntry::Copy => {
@@ -1099,9 +1149,10 @@ mod placement_tests {
     #[test]
     fn a_tall_submenu_moves_up_to_stay_in_the_window() {
         let height = px(submenu_height(turn_into_kinds().len()));
-        let (top, cut) = menu::fit_in_window_height(px(300.), height, px(600.));
+        let (top, cut) = menu::fit_in_window_height(px(300.), height, px(700.));
         assert_eq!(cut, None);
-        assert_eq!(top + height, px(600. - theme::MENU_WINDOW_MARGIN));
+        assert!(top < px(300.), "it moved up");
+        assert_eq!(top + height, px(700. - theme::MENU_WINDOW_MARGIN));
     }
 
     #[test]

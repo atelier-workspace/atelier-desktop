@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use atelier_core::{
     BlockFont, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize,
-    DocumentId, ElementId, ElementKind, FILE_CARD_SIZE, GRID_STEP, ImageKind, MAX_FILE_BYTES,
+    DocumentId, ElementId, ElementKind, FILE_CARD_SIZE, GRID_STEP, ImageKind, MAX_IMAGE_BYTES,
     OptionColor, WhiteboardElement, decode_board_clip, encode_board_clip, image_size,
 };
 use gpui::{
@@ -213,7 +213,7 @@ impl Editor {
             .entries()
             .iter()
             .filter_map(|entry| match entry {
-                ClipboardEntry::Image(image) => Some(Ok(ReadFile::Image(image.bytes().to_vec()))),
+                ClipboardEntry::Image(image) => Some(Ok(ReadFile::image(image.bytes().to_vec()))),
                 _ => None,
             })
             .collect();
@@ -379,7 +379,7 @@ impl Editor {
         let mut corner = corner.on_grid();
         for file in files {
             let kept = file.and_then(|file| match file {
-                ReadFile::Image(bytes) => {
+                ReadFile::Image { bytes, .. } => {
                     let size = image_size_on_board(image_size(&bytes));
                     self.workspace
                         .add_image(bytes)
@@ -446,12 +446,12 @@ impl Editor {
         };
         let download = cx.background_executor().spawn(async move {
             let bytes = NetworkClient::new()
-                .get_bytes(&address, MAX_FILE_BYTES as u64)
+                .fetch_image(&address, MAX_IMAGE_BYTES as u64)
                 .map_err(|error| error.to_string())?;
             if ImageKind::of(&bytes).is_none() {
                 return Err("there is no image at this address".to_string());
             }
-            Ok(ReadFile::Image(bytes))
+            Ok(ReadFile::image(bytes))
         });
         cx.spawn(async move |editor, cx| {
             let downloaded = download.await;

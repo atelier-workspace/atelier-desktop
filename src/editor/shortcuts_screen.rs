@@ -371,6 +371,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_search_can_be_edited_and_emptied(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| editor.open_shortcuts_list(cx));
+        cx.run_until_parked();
+        cx.simulate_input("abc");
+        cx.simulate_keystrokes("backspace");
+        editor.read_with(cx, |editor, _| {
+            let query = editor.shortcuts_list.as_ref().unwrap().search_field.text();
+            assert_eq!(query, "ab");
+        });
+        cx.simulate_keystrokes("backspace backspace backspace");
+        editor.read_with(cx, |editor, _| {
+            let query = editor.shortcuts_list.as_ref().unwrap().search_field.text();
+            assert_eq!(query, "");
+        });
+    }
+
+    #[gpui::test]
     fn done_closes_the_list(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         editor.update(cx, |editor, cx| editor.open_shortcuts_list(cx));
