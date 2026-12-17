@@ -655,6 +655,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_palette_command_opens_the_history_of_the_page(cx: &mut TestAppContext) {
+        let (workspace, page) = page_with_a_named_version();
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-k");
+        cx.simulate_input("cmd");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("history");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.page_palette.is_none(), "the palette closed");
+            assert!(editor.page_history.is_some(), "the history opened");
+        });
+    }
+
+    #[gpui::test]
     fn a_database_has_no_history_window_yet(cx: &mut TestAppContext) {
         let mut workspace = Workspace::new();
         let database = workspace.create_database("Tasks");
