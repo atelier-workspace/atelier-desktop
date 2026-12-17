@@ -818,6 +818,13 @@ pub(crate) static COMMANDS: &[Command] = &[
     .in_palette(),
     editor(
         AppGroup,
+        "Page history",
+        || Box::new(editor::OpenPageHistory),
+        &[],
+    )
+    .in_palette(),
+    editor(
+        AppGroup,
         "Keyboard shortcuts",
         || Box::new(editor::ShowKeyboardShortcuts),
         &[],

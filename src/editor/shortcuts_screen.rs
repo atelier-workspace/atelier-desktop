@@ -152,16 +152,20 @@ impl Editor {
         cx.notify();
     }
 
-    /// Whether a screen covers the page: the list of shortcuts or the
-    /// export window (later the Settings page too). The page then takes no
+    /// Whether a screen covers the page: the list of shortcuts, the
+    /// history window or the export window (later the Settings page too). The page then takes no
     /// typing and no shortcut; Escape closes the screen.
     pub(super) fn screen_covers_the_page(&self) -> bool {
-        self.shortcuts_list.is_some() || self.export_dialog.is_some()
+        self.shortcuts_list.is_some()
+            || self.export_dialog.is_some()
+            // While a version is being named, its field takes the keys
+            // like any field (Backspace, Enter, Escape).
+            || (self.page_history.is_some() && self.page_history_name_field().is_none())
     }
 
     /// Escape on a screen covering the page: closes it.
     pub(super) fn close_covering_screen(&mut self, cx: &mut Context<Self>) {
-        if !self.close_shortcuts_list(cx) {
+        if !self.close_shortcuts_list(cx) && !self.close_page_history(cx) {
             self.close_export_dialog(cx);
         }
     }

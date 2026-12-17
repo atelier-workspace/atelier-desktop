@@ -36,6 +36,7 @@
 //!   new ("Atelier was updated", with "What's new");
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
+//! - `page_history`: the history window of a page (ADR 0079);
 //! - `page_palette`: the search of pages (Cmd+K) and "Move to";
 //! - `omnisearch`: what Cmd+K searches: titles and content, with filters;
 //! - `inline_objects`: how mentions and equations are drawn in the text,
@@ -133,6 +134,7 @@ mod notification_card;
 mod omnisearch;
 mod option_drag;
 mod page_cover;
+mod page_history;
 mod page_menu;
 mod page_palette;
 mod pane;
@@ -320,6 +322,7 @@ actions!(
         ToggleEquation,
         ToggleSettings,
         ToggleSidebar,
+        OpenPageHistory,
         ShowKeyboardShortcuts,
         ReportBug,
         SuggestIdea,
@@ -786,6 +789,8 @@ pub struct Editor {
     text_system: std::sync::Arc<gpui::TextSystem>,
     /// The page palette (search, "Move to"), while it is open.
     page_palette: Option<PagePalette>,
+    /// The history window of a page (ADR 0079), while it is open.
+    page_history: Option<page_history::PageHistory>,
     /// The field of the workspace's name, while it is being renamed.
     workspace_name_field: Option<TextField>,
     /// The small menu opened from the text menu (block types, "Date"), if
@@ -1043,6 +1048,7 @@ impl Editor {
             asked_row_copy: None,
             text_system: cx.text_system().clone(),
             page_palette: None,
+            page_history: None,
             workspace_name_field: None,
             text_menu_popup: None,
             text_menu_place: Rc::default(),
@@ -1901,6 +1907,7 @@ impl Editor {
             || self.cancel_option_drag(cx)
             || self.cancel_tab_drag(cx)
             || self.close_cover_picker(cx)
+            || self.close_page_history(cx)
             || self.close_import_dialog(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
@@ -5182,6 +5189,9 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
                 editor.toggle_settings(cx);
             }))
+            .on_action(cx.listener(|editor, _: &OpenPageHistory, _, cx| {
+                editor.open_page_history(cx);
+            }))
             .on_action(cx.listener(|editor, _: &ToggleSidebar, _, cx| {
                 editor.sidebar_motion.toggle_pinned();
                 cx.notify();
@@ -5435,6 +5445,7 @@ impl Render for Editor {
             .children(self.render_table_menu(cx))
             .children(self.render_card_menu(cx))
             .children(self.render_page_palette(window, cx))
+            .children(self.render_page_history(cx))
             .children(self.render_text_menu(window, cx))
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
