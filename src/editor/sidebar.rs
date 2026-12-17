@@ -1034,6 +1034,7 @@ impl Editor {
             .child(self.render_breadcrumb(breadcrumb, cx))
             .child(div().flex_1().h_full())
             .children(self.render_lock_button(cx))
+            .child(self.render_page_menu_button(cx))
             .children(
                 (!self.tab_bar_is_wanted())
                     .then(|| {

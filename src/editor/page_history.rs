@@ -15,7 +15,10 @@ use atelier_core::{
     Actor, Block, BlockKind, Caret, DocumentId, DocumentKind, HistoryError, Page, VersionId,
     VersionSummary,
 };
-use gpui::{AnyElement, Context, CursorStyle, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, CursorStyle, FontWeight, MouseButton, SharedString, div, prelude::*, px,
+    svg,
+};
 
 use super::text_field::TextField;
 use super::trash::{seconds_since_1970, time_ago};
@@ -62,6 +65,51 @@ impl Editor {
     /// The name being typed in the history window, if it asks for one.
     pub(super) fn page_history_name_field(&self) -> Option<&TextField> {
         self.page_history.as_ref()?.name_field()
+    }
+
+    /// "Page history" in the page menu: shows `page` if it isn't the page
+    /// being shown (the menu may come from the sidebar), then opens its
+    /// history.
+    pub(super) fn open_page_history_of(&mut self, page: DocumentId, cx: &mut Context<Self>) {
+        if self.pane.shown_page != page || self.shows_whiteboard() {
+            self.open_document(page, cx);
+        }
+        self.open_page_history(cx);
+    }
+
+    /// The "…" at the right of the top bar: opens the page menu of the page
+    /// being shown, where "Page history" is.
+    pub(super) fn render_page_menu_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let page = self.history.current_document();
+        div()
+            .id("page-menu-button")
+            .debug_selector(|| "page-menu-button".to_string())
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::palette(cx).hover))
+            .when(
+                self.page_menu.is_some_and(|menu| menu.page == page),
+                |button| button.bg(theme::palette(cx).selected_row),
+            )
+            // The bar behind moves the window.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                svg()
+                    .path("icons/ellipsis.svg")
+                    .size(px(16.))
+                    .text_color(theme::palette(cx).text_muted),
+            )
+            .on_click(
+                cx.listener(move |editor, event: &gpui::ClickEvent, window, cx| {
+                    window.focus(&editor.focus_handle, cx);
+                    editor.open_page_menu(page, event.position(), cx);
+                }),
+            )
+            .into_any_element()
     }
 
     /// Opens the history window of the page being shown: what the page
@@ -575,6 +623,24 @@ mod tests {
             let history = editor.page_history.as_ref().expect("the window stays");
             assert!(history.name_field().is_none());
             assert_eq!(history.versions.len(), 1, "nothing was saved");
+        });
+    }
+
+    #[gpui::test]
+    fn the_top_bar_menu_opens_the_history_of_the_page(cx: &mut TestAppContext) {
+        let (workspace, page) = page_with_a_named_version();
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(1, 0));
+        cx.run_until_parked();
+        click("page-menu-button", cx);
+        cx.run_until_parked();
+        assert!(is_drawn("page-menu-history", cx));
+        click("page-menu-history", cx);
+        cx.run_until_parked();
+
+        assert!(is_drawn("page-history", cx));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.page_menu.is_none(), "the menu closed");
+            assert_eq!(editor.page_history.as_ref().unwrap().page, page);
         });
     }
 
