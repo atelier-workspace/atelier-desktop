@@ -34,11 +34,12 @@
 //! **for scripts and automated tests only**, never for real notes.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use atelier_core::{
-    DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, NewWorkspace,
-    NewerWorkspace, OpenedFolder, PAGE_FORMAT_VERSION, PageFormatError, PendingUpgrade, StoreError,
-    SystemKeyVault, Workspace, open_workspace_folder,
+    DevicePeerId, DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase,
+    NewWorkspace, NewerWorkspace, OpenedFolder, PAGE_FORMAT_VERSION, PageFormatError,
+    PendingUpgrade, StoreError, SystemKeyVault, Workspace, open_workspace_folder,
 };
 
 use crate::build_kind::BUILD_KIND;
@@ -158,12 +159,11 @@ pub fn open_from_args() -> Startup {
             Err(message) => return Startup::Failed(message.into()),
         },
     };
-    let vault: Box<dyn KeyVault> = if insecure_dev_keys {
-        Box::new(InsecureFileKeyVault::new(folder.join("insecure-dev-keys")))
-    } else {
-        Box::new(SystemKeyVault)
-    };
-    let startup = open_folder(&folder, vault);
+    if insecure_dev_keys {
+        // Set once, at launch: the editor window reads it later.
+        let _ = INSECURE_KEYS_FOLDER.set(folder.join("insecure-dev-keys"));
+    }
+    let startup = open_folder(&folder, this_device_vault());
     // A development build opening a folder of its own choosing goes
     // straight to the editor: the onboarding is for real workspaces.
     let startup = match startup {
@@ -188,6 +188,43 @@ pub fn open_from_args() -> Startup {
             }
         }
         (startup, _) => startup,
+    }
+}
+
+/// The folder of the plain key files `--insecure-dev-keys` asked for;
+/// unset, this device's keys are in the system keychain.
+static INSECURE_KEYS_FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where this device keeps its keys: the system keychain, or the plain
+/// files of `--insecure-dev-keys`.
+pub fn this_device_vault() -> Box<dyn KeyVault> {
+    match INSECURE_KEYS_FOLDER.get() {
+        Some(folder) => Box::new(InsecureFileKeyVault::new(folder)),
+        None => Box::new(SystemKeyVault),
+    }
+}
+
+/// Makes `workspace` write its sync copies with this device's peer id,
+/// kept in `vault` (ADR 0083 §3). Called as the editor opens, before the
+/// first change is saved.
+///
+/// If the vault doesn't answer (an unsigned build whose keychain access
+/// was refused, a damaged entry), the workspace keeps the peer id drawn
+/// for this opening, which is as safe: the error is only logged. Returns
+/// the peer id used, `None` in that case or for a workspace in memory.
+pub fn use_this_device_peer_id(
+    workspace: &mut Workspace,
+    vault: &mut dyn KeyVault,
+) -> Option<DevicePeerId> {
+    match workspace.use_this_device_peer_id(vault) {
+        Ok(peer_id) => peer_id,
+        Err(error) => {
+            log::warn!(
+                "this device's peer id couldn't be read or kept ({error}): \
+                 the sync copies use one drawn for this opening"
+            );
+            None
+        }
     }
 }
 
@@ -576,6 +613,51 @@ mod tests {
             }
             _ => panic!("this computer has the key now"),
         }
+    }
+
+    /// The workspace in `folder`, opened with the keys of the test folder.
+    fn open_ready(folder: &Path, root: &Path) -> Workspace {
+        match open_folder(folder, test_vault(root)) {
+            Startup::Ready(workspace, _) => *workspace,
+            _ => panic!("this computer has the key"),
+        }
+    }
+
+    #[test]
+    fn the_workspace_keeps_this_devices_peer_id_across_openings() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        create_workspace(&folder, root.path());
+        let first = use_this_device_peer_id(
+            &mut open_ready(&folder, root.path()),
+            test_vault(root.path()).as_mut(),
+        );
+        assert!(first.is_some());
+        let second = use_this_device_peer_id(
+            &mut open_ready(&folder, root.path()),
+            test_vault(root.path()).as_mut(),
+        );
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn without_a_keychain_the_workspace_opens_and_saves_all_the_same() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        create_workspace(&folder, root.path());
+        let mut workspace = open_ready(&folder, root.path());
+        // A vault that can't write: its folder is a file.
+        let not_a_folder = root.path().join("not-a-folder");
+        std::fs::write(&not_a_folder, b"").unwrap();
+        let mut broken_vault = InsecureFileKeyVault::new(&not_a_folder);
+        assert_eq!(
+            use_this_device_peer_id(&mut workspace, &mut broken_vault),
+            None
+        );
+        let page = workspace.create_page("Written all the same");
+        workspace.save_changes().unwrap();
+        drop(workspace);
+        assert!(open_ready(&folder, root.path()).info(page).is_some());
     }
 
     #[test]
