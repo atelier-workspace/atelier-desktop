@@ -45,7 +45,7 @@ pub(super) fn forget_opened_files() {
 /// Reads `pending` and writes it at `path` (creating its folder): what
 /// "Open" and "Save a copy…" do off the interface's thread, since a large
 /// file takes a moment to read from the encrypted workspace.
-fn write_file_copy(pending: PendingAsset, path: &Path) -> Result<(), String> {
+pub(super) fn write_file_copy(pending: PendingAsset, path: &Path) -> Result<(), String> {
     let bytes = pending
         .read()
         .map_err(|error| error.to_string())?
@@ -70,7 +70,7 @@ pub(super) fn readable_size(size: u64) -> String {
 }
 
 /// A file name safe to write: no folder separators, never empty.
-fn safe_file_name(name: &str) -> String {
+pub(super) fn safe_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|character| match character {
@@ -116,26 +116,35 @@ impl Editor {
 
     /// "Save a copy…": asks where, then reads the file and writes it there,
     /// off the interface's thread.
-    fn save_block_file_copy(&mut self, file: AssetId, name: String, cx: &mut Context<Self>) {
+    pub(super) fn save_block_file_copy(
+        &mut self,
+        file: AssetId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
         let pending = self.workspace.pending_asset(file);
         let downloads = std::env::var_os("HOME")
             .map(|home| Path::new(&home).join("Downloads"))
             .unwrap_or_else(std::env::temp_dir);
         let chosen = cx.prompt_for_new_path(&downloads, Some(&safe_file_name(&name)));
+        let saved_name = name;
         cx.spawn(async move |editor, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
+            let transfer = super::media_pill::begin_saving(&editor, &saved_name, cx);
             let result = cx
                 .background_executor()
                 .spawn(async move { write_file_copy(pending, &path) })
                 .await;
             editor
                 .update(cx, |editor, cx| {
-                    if let Err(error) = result {
-                        editor.show_notice(format!("The copy wasn't saved: {error}"));
-                        cx.notify();
+                    editor.end_transfer(transfer);
+                    match result {
+                        Ok(()) => editor.show_toast(format!("Saved {saved_name}"), None, cx),
+                        Err(error) => editor.show_notice(format!("The copy wasn't saved: {error}")),
                     }
+                    cx.notify();
                 })
                 .ok();
         })
@@ -172,56 +181,50 @@ impl Editor {
         };
         let open_name = name.clone();
         let save_name = name.clone();
-        div()
-            .py(px(4.))
+        let layout = self.media_layout(block_index, None);
+        let row = div()
+            .id(("file-block", block_index))
+            .debug_selector(move || format!("file-block-{block_index}"))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme::palette(cx).stroke)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(ui_icon("icons/paperclip.svg", 16.).text_color(theme::palette(cx).text_muted))
             .child(
                 div()
-                    .id(("file-block", block_index))
-                    .debug_selector(move || format!("file-block-{block_index}"))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(theme::palette(cx).stroke)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        ui_icon("icons/paperclip.svg", 16.)
-                            .text_color(theme::palette(cx).text_muted),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(13.))
-                            .text_color(theme::palette(cx).text_muted)
-                            .child(readable_size(size)),
-                    )
-                    .child(action("file-open", "Open").on_click(cx.listener(
-                        move |editor, _, _, cx| {
-                            if editor.history.current_document() == page {
-                                editor.open_block_file(file, open_name.clone(), cx);
-                            }
-                        },
-                    )))
-                    .child(action("file-save", "Save a copy…").on_click(cx.listener(
-                        move |editor, _, _, cx| {
-                            editor.save_block_file_copy(file, save_name.clone(), cx);
-                        },
-                    ))),
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
             )
-            .into_any_element()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(13.))
+                    .text_color(theme::palette(cx).text_muted)
+                    .child(readable_size(size)),
+            )
+            .child(
+                action("file-open", "Open").on_click(cx.listener(move |editor, _, _, cx| {
+                    if editor.history.current_document() == page {
+                        editor.open_block_file(file, open_name.clone(), cx);
+                    }
+                })),
+            )
+            .child(action("file-save", "Save a copy…").on_click(cx.listener(
+                move |editor, _, _, cx| {
+                    editor.save_block_file_copy(file, save_name.clone(), cx);
+                },
+            )));
+        self.media_row(block_index, row, layout, true, cx)
     }
 }
 

@@ -380,6 +380,29 @@ impl Editor {
         .into_any_element()
     }
 
+    /// Whether all the selected text has the style of `tool`: its button
+    /// is then lit up.
+    fn text_tool_is_on(
+        &self,
+        tool: TextTool,
+        block_index: usize,
+        selected_range: &Range<usize>,
+    ) -> bool {
+        match tool {
+            // A link holds an address, so it has no one style to compare:
+            // on when one link covers all the selected text.
+            TextTool::Link => self
+                .page()
+                .link_at(block_index, selected_range.start)
+                .is_some_and(|(link_range, _)| {
+                    link_range.start <= selected_range.start && selected_range.end <= link_range.end
+                }),
+            _ => tool
+                .style()
+                .is_some_and(|style| self.page().has_style(block_index, selected_range, &style)),
+        }
+    }
+
     /// One button of the grid. Lit up when all the selected text has its
     /// style, or while its small menu is open.
     fn text_tool_button(
@@ -390,9 +413,7 @@ impl Editor {
         open_popup: Option<TextMenuPopupKind>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let has_style = tool
-            .style()
-            .is_some_and(|style| self.page().has_style(block_index, selected_range, &style));
+        let has_style = self.text_tool_is_on(tool, block_index, selected_range);
         let is_open = tool == TextTool::More && open_popup == Some(TextMenuPopupKind::More);
         let icon_color = if has_style {
             theme::palette(cx).accent
@@ -611,6 +632,25 @@ mod tests {
             !hello_has(TextStyle::Bold, &editor, cx),
             "a second click takes it off"
         );
+    }
+
+    #[gpui::test]
+    fn the_link_button_lights_up_on_linked_text(cx: &mut TestAppContext) {
+        let (editor, cx) = hello_selected(cx);
+        editor.update(cx, |editor, _| {
+            assert!(!editor.text_tool_is_on(TextTool::Link, 1, &(0..5)));
+            editor.edit_page(|page| page.set_link(1, 0..11, Some("https://a.test/".into())));
+            assert!(
+                editor.text_tool_is_on(TextTool::Link, 1, &(0..5)),
+                "inside the link"
+            );
+            editor.edit_page(|page| page.set_link(1, 0..3, Some("https://a.test/".into())));
+            editor.edit_page(|page| page.set_link(1, 3..11, None));
+            assert!(
+                !editor.text_tool_is_on(TextTool::Link, 1, &(0..5)),
+                "only part of it linked"
+            );
+        });
     }
 
     #[gpui::test]

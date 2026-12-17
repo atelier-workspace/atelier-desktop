@@ -121,9 +121,12 @@ pub(crate) use import_screen::{ImportSource, PendingImport};
 mod inline_database;
 mod inline_objects;
 mod link_editor;
+mod linked_images;
 mod linked_pages;
 mod material;
 pub(crate) use material::full_background;
+mod link_card;
+mod media_pill;
 mod mentions;
 mod menu;
 mod motion;
@@ -140,6 +143,7 @@ mod page_palette;
 mod pane;
 mod panel_motion;
 mod panel_resize;
+mod placed_reveal;
 mod preview_resize;
 mod property_menu;
 mod read_only_banner;
@@ -168,6 +172,7 @@ mod text_menu;
 mod text_styles;
 mod toast;
 mod tooltip;
+mod transfer_status;
 mod trash;
 mod updates_settings;
 mod view_cache;
@@ -402,6 +407,8 @@ enum SlashMenuItem {
     NewInlineDatabase,
     /// Ask for an image file and show it here.
     NewImage,
+    /// Ask for the address of an image and show it here (ADR 0080).
+    NewLinkedImage,
     /// Ask for any file and attach it here.
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
@@ -415,8 +422,11 @@ enum SlashMenuItem {
 impl SlashMenuItem {
     /// Every item, in menu order: "Page" comes right after "Text".
     fn all() -> Vec<SlashMenuItem> {
+        // A web address is pasted as a link, inside any text: the URL
+        // block is only reached by "Turn into".
         let mut items: Vec<SlashMenuItem> = BlockKind::MENU
             .into_iter()
+            .filter(|kind| *kind != BlockKind::Url)
             .map(SlashMenuItem::Block)
             .collect();
         items.insert(1, SlashMenuItem::NewPage);
@@ -424,9 +434,10 @@ impl SlashMenuItem {
         items.insert(3, SlashMenuItem::NewInlineDatabase);
         items.insert(4, SlashMenuItem::NewDatabase);
         items.insert(5, SlashMenuItem::NewImage);
-        items.insert(6, SlashMenuItem::NewFile);
-        items.insert(7, SlashMenuItem::NewWhiteboard);
-        items.insert(8, SlashMenuItem::NewWhiteboardPreview);
+        items.insert(6, SlashMenuItem::NewLinkedImage);
+        items.insert(7, SlashMenuItem::NewFile);
+        items.insert(8, SlashMenuItem::NewWhiteboard);
+        items.insert(9, SlashMenuItem::NewWhiteboardPreview);
         items.push(SlashMenuItem::Import);
         items
     }
@@ -439,6 +450,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewDatabase => "Database – Full page",
             SlashMenuItem::NewInlineDatabase => "Database – Inline",
             SlashMenuItem::NewImage => "Image",
+            SlashMenuItem::NewLinkedImage => "Image from link",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
             SlashMenuItem::NewWhiteboardPreview => "Whiteboard preview",
@@ -454,6 +466,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewDatabase => "database table collection page",
             SlashMenuItem::NewInlineDatabase => "database table collection inline",
             SlashMenuItem::NewImage => "image picture photo",
+            SlashMenuItem::NewLinkedImage => "image picture photo link url web address paste",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
             SlashMenuItem::NewWhiteboardPreview => "whiteboard preview embed scene frame canvas",
@@ -470,6 +483,7 @@ impl SlashMenuItem {
             | SlashMenuItem::NewDatabase
             | SlashMenuItem::NewInlineDatabase
             | SlashMenuItem::NewImage
+            | SlashMenuItem::NewLinkedImage
             | SlashMenuItem::NewFile
             | SlashMenuItem::NewWhiteboard
             | SlashMenuItem::NewWhiteboardPreview
@@ -617,10 +631,25 @@ pub struct Editor {
     block_menu: Option<BlockMenu>,
     /// The menu of a whiteboard preview's pill, while it is open.
     preview_menu: Option<whiteboard_previews::PreviewMenu>,
+    /// The menu of an image's or a file's pill (see `media_pill`).
+    /// The card of the link under the mouse (see `link_card`).
+    link_card: Option<link_card::LinkCard>,
+    media_menu: Option<media_pill::MediaMenu>,
+    /// An image's or a file's edge being dragged (see `media_pill`).
+    media_resize: Option<media_pill::MediaResize>,
     /// A preview's edge being dragged (see `preview_resize`).
     preview_resize: Option<preview_resize::PreviewResize>,
     /// The link field of Cmd+K, when open: it then receives the keyboard.
     link_editor: Option<LinkEditor>,
+    /// The field to paste an image's address in (`/image from link`), when
+    /// open: it then receives the keyboard.
+    image_link_editor: Option<linked_images::ImageLinkEditor>,
+    /// The pictures fetched from the web for linked images (ADR 0080).
+    web_images: linked_images::WebImages,
+    /// The device's preference: linked images are loaded from the web.
+    linked_images_from_web: bool,
+    /// The device's preference: linked images keep their full size.
+    keep_full_size_images: bool,
     /// The equation field (Cmd+Shift+E, or a click on an equation), when
     /// open: it then receives the keyboard.
     equation_editor: Option<EquationEditor>,
@@ -688,6 +717,13 @@ pub struct Editor {
     notice: Option<SharedString>,
     /// What was just done, said for a few seconds.
     toast: Option<toast::Toast>,
+    /// Fetching or writing in progress, shown in the status bar.
+    transfers: Vec<transfer_status::Transfer>,
+    /// The number of the last transfer begun.
+    next_transfer: u64,
+    /// The page whose cover is being fetched from an address: its cover
+    /// frame shows a placeholder.
+    cover_loading: Option<DocumentId>,
     /// The window's tabs; the shown one's state is the editor's own fields.
     tabs: tab_bar::EditorTabs,
     /// Hidden by its shortcut, though there are several tabs.
@@ -974,8 +1010,15 @@ impl Editor {
             row_range_preview: HashSet::new(),
             block_menu: None,
             preview_menu: None,
+            link_card: None,
+            media_menu: None,
+            media_resize: None,
             preview_resize: None,
             link_editor: None,
+            image_link_editor: None,
+            web_images: linked_images::WebImages::default(),
+            linked_images_from_web: true,
+            keep_full_size_images: false,
             equation_editor: None,
             date_editor: None,
             settings_panel: None,
@@ -1004,6 +1047,9 @@ impl Editor {
             today: CalendarDate::today(),
             notice: None,
             toast: None,
+            transfers: Vec::new(),
+            next_transfer: 0,
+            cover_loading: None,
             tabs: crate::tabs::Tabs::new(None),
             tab_bar_hidden: false,
             tab_bar_revealed: false,
@@ -1903,6 +1949,7 @@ impl Editor {
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
             || self.cancel_preview_resize(cx)
+            || self.cancel_media_resize(cx)
             || self.cancel_column_drag(cx)
             || self.cancel_option_drag(cx)
             || self.cancel_tab_drag(cx)
@@ -1932,6 +1979,7 @@ impl Editor {
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
             || self.preview_menu.take().is_some()
+            || self.media_menu.take().is_some()
             || self.row_menu.take().is_some()
             || self.table_menu.take().is_some()
             || self.slash_menu.take().is_some()
@@ -2009,10 +2057,29 @@ impl Editor {
         let Some(clipboard) = cx.read_from_clipboard() else {
             return;
         };
+        // An image (copied from a browser) or files (copied in the Finder)
+        // go below the cursor's block, as when dropped.
+        if self.paste_media(&clipboard, cx) {
+            return;
+        }
         // An address pasted over selected text makes it a link.
         if clipboard.metadata().is_none()
             && let Some(pasted_text) = clipboard.text()
             && self.paste_link_over_selection(&pasted_text, cx)
+        {
+            return;
+        }
+        // The address of an image, pasted in an empty paragraph, shows it.
+        if clipboard.metadata().is_none()
+            && let Some(pasted_text) = clipboard.text()
+            && self.paste_image_address(&pasted_text, cx)
+        {
+            return;
+        }
+        // Any other web address is pasted as a link.
+        if clipboard.metadata().is_none()
+            && let Some(pasted_text) = clipboard.text()
+            && self.paste_address_as_link(&pasted_text, cx)
         {
             return;
         }
@@ -2673,6 +2740,9 @@ impl Editor {
             SlashMenuItem::NewImage => {
                 return self.choose_block_file(block_index, "Choose an image", cx);
             }
+            SlashMenuItem::NewLinkedImage => {
+                return self.open_image_link_editor(block_index, cx);
+            }
             SlashMenuItem::NewFile => {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
@@ -2777,8 +2847,20 @@ impl Editor {
         {
             return self.open_link(&url, cx);
         }
+        // So does a click on a URL block's address.
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && self.url_block_text_at_point(block_index, event.position)
+            && self.open_url_block(block_index, cx)
+        {
+            return;
+        }
         // Cmd+click (Ctrl+click) on a link opens it.
         if event.modifiers.secondary(cx) && self.open_link_at(block_index, clicked_offset, cx) {
+            return;
+        }
+        // On a URL block it opens the address (a plain click edits it).
+        if event.modifiers.secondary(cx) && self.open_url_block(block_index, cx) {
             return;
         }
         self.pane.is_selecting = true;
@@ -2899,6 +2981,12 @@ impl Editor {
             }
             return;
         }
+        if self.media_resize.is_some() {
+            if button_is_held {
+                self.update_media_resize(event.position, cx);
+            }
+            return;
+        }
         if self.pane.block_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.update_block_drag(event.position, cx);
@@ -2913,6 +3001,9 @@ impl Editor {
         }
         if self.pane.is_selecting && event.pressed_button == Some(MouseButton::Left) {
             self.extend_text_selection(event.position, cx);
+        }
+        if event.pressed_button.is_none() {
+            self.follow_link_hover(event.position, cx);
         }
     }
 
@@ -2953,6 +3044,7 @@ impl Editor {
         self.finish_card_drag(cx);
         self.finish_column_resize(cx);
         self.finish_preview_resize(cx);
+        self.finish_media_resize(cx);
         self.finish_column_drag(cx);
         self.finish_option_drag(cx);
         self.finish_tab_drag(cx);
@@ -3283,6 +3375,14 @@ impl Editor {
         {
             self.keep_image_decoded(image, decoded_images::ImageUse::Block, cx);
         }
+        if item_index < block_count
+            && matches!(
+                self.page().blocks[item_index].kind,
+                BlockKind::LinkedImage { .. }
+            )
+        {
+            self.keep_linked_image_ready(item_index, cx);
+        }
         self.keep_gallery_covers_decoded(item_index, cx);
         let item_content = if item_index < block_count {
             let editor_focused =
@@ -3451,18 +3551,21 @@ impl Editor {
                 .into_any_element();
         }
         // The line where dragged blocks would land, above this item.
-        let drop_line = self.drop_line_depth(item_index).map(|depth| {
-            div()
-                .absolute()
-                .top(px(-2.))
-                .left(px(
-                    theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * depth as f32
-                ))
-                .right(px(theme::PAGE_SIDE_PADDING))
-                .h(px(3.))
-                .rounded(px(2.))
-                .bg(theme::palette(cx).accent)
-        });
+        let drop_line = self
+            .drop_line_depth(item_index)
+            .or_else(|| self.file_drop_line_depth(item_index, cx))
+            .map(|depth| {
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .left(px(
+                        theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * depth as f32
+                    ))
+                    .right(px(theme::PAGE_SIDE_PADDING))
+                    .h(px(3.))
+                    .rounded(px(2.))
+                    .bg(theme::palette(cx).accent)
+            });
         div()
             .w_full()
             .flex()
@@ -3493,18 +3596,6 @@ impl Editor {
                     // Hovering anywhere on the row, margin included, shows
                     // its drag handle.
                     .group(DRAG_HANDLE_GROUP)
-                    // Image files dropped on a block go below it (the
-                    // title's area makes them the cover instead).
-                    .when(
-                        item_index > 0 && item_index < block_count && !self.is_read_only(),
-                        |column| {
-                            column.on_drop(cx.listener(
-                                move |editor, paths: &gpui::ExternalPaths, _, cx| {
-                                    editor.drop_files(item_index, paths, cx);
-                                },
-                            ))
-                        },
-                    )
                     .w(px(theme::PAGE_WIDTH))
                     .max_w_full()
                     .px(px(theme::PAGE_SIDE_PADDING))
@@ -3632,6 +3723,9 @@ impl Editor {
         if let BlockKind::Image { image } = kind {
             return self.render_image_block(block_index, image, cx);
         }
+        if let BlockKind::LinkedImage { preview, full } = kind {
+            return self.render_linked_image_block(block_index, preview, full, cx);
+        }
         if let BlockKind::WhiteboardEmbed {
             whiteboard,
             scene,
@@ -3751,6 +3845,7 @@ impl Editor {
                     CalendarDate::now(),
                     self.workspace.settings().default_reminder_time,
                 )),
+                whole_link: kind == BlockKind::Url && !block.text.is_empty(),
             },
             is_ticked_todo,
             theme::palette(cx),
@@ -3974,7 +4069,12 @@ impl Editor {
             .id(("block", block_index))
             .pt(metrics.space_above + px(1.))
             .pb(px(1.))
-            .cursor(CursorStyle::IBeam)
+            // Over a link (its card shown), a click opens it.
+            .cursor(if self.hovers_link_of(block_index) {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, event, window, cx| {
@@ -4209,8 +4309,10 @@ impl Editor {
             | BlockKind::DatabaseView { .. }
             | BlockKind::Table
             | BlockKind::Image { .. }
+            | BlockKind::LinkedImage { .. }
             | BlockKind::File { .. }
             | BlockKind::WhiteboardEmbed { .. }
+            | BlockKind::Url
             | BlockKind::Equation
             | BlockKind::Code => None,
         }
@@ -4344,6 +4446,8 @@ struct TextHighlights<'rooms> {
     /// Now, and the time a date without one rings: what tells a reminder
     /// still to come from one that has passed.
     reminder_clock: Option<(CalendarDate, TimeOfDay)>,
+    /// The whole text is a link (a URL block).
+    whole_link: bool,
 }
 
 /// The pieces of a block's text that are drawn the same way: cut wherever
@@ -4363,6 +4467,7 @@ fn text_runs(
         marked: marked_range,
         equation_rooms,
         reminder_clock,
+        whole_link,
     } = highlights;
     let mut style_changes = vec![0, text_length];
     for range in selected_range.iter().chain(marked_range.iter()) {
@@ -4391,9 +4496,10 @@ fn text_runs(
                     .any(|mark| mark.style == style && mark.range.contains(&run_start))
             };
             let is_code = has_style(TextStyle::Code);
-            let is_link = marks
-                .iter()
-                .any(|mark| mark.style.is_link() && mark.range.contains(&run_start));
+            let is_link = whole_link
+                || marks
+                    .iter()
+                    .any(|mark| mark.style.is_link() && mark.range.contains(&run_start));
             let is_mention = marks.iter().any(|mark| {
                 mark.style.mentioned_page().is_some() && mark.range.contains(&run_start)
             });
@@ -4514,12 +4620,14 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Toggle { .. } => "Toggle",
         BlockKind::Quote => "Quote",
         BlockKind::Callout => "Type something…",
+        BlockKind::Url => "Paste or type a web address…",
         BlockKind::Code => "Code",
         BlockKind::Divider
         | BlockKind::Page { .. }
         | BlockKind::DatabaseView { .. }
         | BlockKind::Table
         | BlockKind::Image { .. }
+        | BlockKind::LinkedImage { .. }
         | BlockKind::File { .. }
         | BlockKind::WhiteboardEmbed { .. } => "",
         BlockKind::Equation => r"LaTeX, like \frac{a}{b}",
@@ -4761,6 +4869,7 @@ impl Editor {
         self.pane.page_scroll_top = self.pane.block_list.logical_scroll_top();
         self.sync_block_list();
         self.prepare_caret_reveal();
+        self.advance_placed_block_reveal(window);
         self.advance_block_flash(window);
         self.reset_block_layouts();
         self.pane.caret_look = self.advance_caret_motion(Instant::now(), window, cx);
@@ -4971,6 +5080,15 @@ impl Render for Editor {
                     let is_escape = event.keystroke.key == "escape";
                     if is_escape {
                         editor.close_covering_screen(cx);
+                    }
+                    // The editor's own shortcuts are off under a screen, so
+                    // the field's editing keys are read here.
+                    if editor.typing_goes_to_field()
+                        && let Some(key) = text_field::field_key_of(&event.keystroke)
+                    {
+                        editor.field_key(key, cx);
+                        cx.stop_propagation();
+                        return;
                     }
                     // A screen with a field (the shortcuts' search) lets
                     // the typing through to it.
@@ -5395,6 +5513,37 @@ impl Render for Editor {
                                     // the side panel grows into the page.
                                     .opacity(self.panel_motion.page_content_opacity())
                                     .on_scroll(cx.listener(Self::scroll_table_sideways))
+                                    // Files dropped anywhere on the page
+                                    // (margins and the room below the last
+                                    // block included) go where the drop line
+                                    // is; on the title's area or the cover,
+                                    // an image becomes the cover instead.
+                                    .when(self.takes_dropped_files(), |page_area| {
+                                        page_area
+                                            .on_drag_move(cx.listener(
+                                                |editor,
+                                                 event: &gpui::DragMoveEvent<
+                                                    gpui::ExternalPaths,
+                                                >,
+                                                 _,
+                                                 cx| {
+                                                    let inside = event
+                                                        .bounds
+                                                        .contains(&event.event.position);
+                                                    let paths = event.drag(cx).clone();
+                                                    editor.follow_file_drag(
+                                                        inside.then_some(event.event.position),
+                                                        &paths,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .on_drop(cx.listener(
+                                                |editor, paths: &gpui::ExternalPaths, _, cx| {
+                                                    editor.drop_files_at_line(paths, cx);
+                                                },
+                                            ))
+                                    })
                                     .child(
                                         list(
                                             self.pane.block_list.clone(),
@@ -5435,11 +5584,14 @@ impl Render for Editor {
             .children(self.render_tab_drag_cursor())
             .children(self.render_panel_resize_cursor())
             .children(self.render_preview_resize_cursor())
+            .children(self.render_media_resize_cursor())
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
             .children(self.render_preview_growth(cx))
             .children(self.render_preview_menu(cx))
+            .children(self.render_media_menu(cx))
+            .children(self.render_link_card(cx))
             .children(self.render_page_menu(cx))
             .children(self.render_row_menu(cx))
             .children(self.render_table_menu(cx))
@@ -5448,9 +5600,11 @@ impl Render for Editor {
             .children(self.render_page_history(cx))
             .children(self.render_text_menu(window, cx))
             .children(self.render_link_editor(cx))
+            .children(self.render_image_link_editor(cx))
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))
             .children(self.render_toast(window.viewport_size(), cx))
+            .children(self.render_transfer_status(window.viewport_size(), cx))
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
             .children(self.render_document_drag_label(cx))
@@ -5682,6 +5836,14 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.pane.caret, Caret::new(1, 4))
         });
+    }
+
+    #[test]
+    fn the_slash_menu_offers_no_url_block_which_turn_into_still_does() {
+        assert!(
+            !super::SlashMenuItem::all().contains(&super::SlashMenuItem::Block(BlockKind::Url))
+        );
+        assert!(super::block_menu::turn_into_kinds().contains(&BlockKind::Url));
     }
 
     #[gpui::test]

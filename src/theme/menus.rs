@@ -141,10 +141,10 @@ pub const TEXT_MENU_GAP: f32 = 8.;
 pub const TEXT_MENU_GRID_COLUMNS: usize = 5;
 pub const TEXT_MENU_GRID_ROW_HEIGHT: f32 = 40.;
 pub const TEXT_MENU_GRID_ROW_GAP: f32 = 1.;
-pub const TEXT_MENU_GRID_ICON_SIZE: f32 = 20.;
+pub const TEXT_MENU_GRID_ICON_SIZE: f32 = 16.;
 pub const TEXT_MENU_GRID_BUTTON_RADIUS: f32 = 8.;
 /// The framed "A" of the color button.
-pub const TEXT_MENU_COLOR_BOX_SIZE: f32 = 24.;
+pub const TEXT_MENU_COLOR_BOX_SIZE: f32 = 20.;
 pub const TEXT_MENU_COLOR_BOX_RADIUS: f32 = 6.;
 /// Space between the text menu and the selected text.
 pub const TEXT_MENU_OFFSET: f32 = 8.;

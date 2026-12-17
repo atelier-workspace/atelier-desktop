@@ -127,6 +127,12 @@ impl DecodedImages {
         self.images.get(&(image, image_use))
     }
 
+    /// Gives copies the editor no longer keeps (a picture fetched from the
+    /// web) to the window, to be removed from its textures.
+    pub(super) fn forget_copies(&mut self, copies: Vec<Arc<RenderImage>>) {
+        self.forgotten.extend(copies);
+    }
+
     /// The natural width and height of `image` in pixels, once it was read.
     pub(super) fn natural_size(&self, image: AssetId) -> Option<(u32, u32)> {
         self.natural_sizes.get(&image).copied()

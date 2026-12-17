@@ -51,7 +51,7 @@ impl Editor {
 }
 
 /// A setting with a few choices side by side, the current one marked.
-fn choice_row<Value: Copy + PartialEq + 'static>(
+pub(super) fn choice_row<Value: Copy + PartialEq + 'static>(
     title: &'static str,
     description: &'static str,
     choices: [(&'static str, Value); 2],

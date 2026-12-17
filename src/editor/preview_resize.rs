@@ -22,7 +22,7 @@ use super::Editor;
 use crate::theme;
 
 /// Thickness of an edge's strip, in pixels.
-const EDGE_THICKNESS: f32 = 8.;
+pub(super) const EDGE_THICKNESS: f32 = 8.;
 
 /// Size of a corner's square, in pixels.
 const CORNER_SIZE: f32 = 16.;
@@ -84,7 +84,7 @@ impl ResizeHandle {
 }
 
 /// The sides that get a handle, for a frame aligned as `align`.
-fn handle_sides(align: EmbedAlign) -> &'static [Side] {
+pub(super) fn handle_sides(align: EmbedAlign) -> &'static [Side] {
     match align {
         EmbedAlign::Left | EmbedAlign::Full => &[Side::Right],
         EmbedAlign::Right => &[Side::Left],

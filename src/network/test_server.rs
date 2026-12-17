@@ -16,6 +16,8 @@ pub struct TestResponse {
     /// How many bytes of the body are sent before the connection is
     /// closed; the announced length stays the full body's.
     bytes_sent: usize,
+    /// Where a redirection sends the client (`Location`), if it is one.
+    location: Option<String>,
 }
 
 impl TestResponse {
@@ -26,6 +28,17 @@ impl TestResponse {
             status: 200,
             body,
             bytes_sent,
+            location: None,
+        }
+    }
+
+    /// A `302 Found` sending the client to `location`.
+    pub fn redirect(location: &str) -> Self {
+        Self {
+            status: 302,
+            body: Vec::new(),
+            bytes_sent: 0,
+            location: Some(location.to_string()),
         }
     }
 
@@ -35,6 +48,7 @@ impl TestResponse {
             status: 200,
             body,
             bytes_sent,
+            location: None,
         }
     }
 }
@@ -108,6 +122,7 @@ fn answer(stream: TcpStream, routes: &[(String, TestResponse)], requests: &Mutex
         status: 404,
         body: b"not found".to_vec(),
         bytes_sent: 9,
+        location: None,
     };
     let response = routes
         .iter()
@@ -119,10 +134,15 @@ fn answer(stream: TcpStream, routes: &[(String, TestResponse)], requests: &Mutex
     } else {
         "Error"
     };
+    let location = response
+        .location
+        .as_ref()
+        .map(|location| format!("Location: {location}\r\n"))
+        .unwrap_or_default();
     let mut stream = stream;
     let _ = write!(
         stream,
-        "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
         response.status,
         response.body.len()
     );

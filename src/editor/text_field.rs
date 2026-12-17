@@ -38,6 +38,41 @@ pub(super) enum FieldKey {
     DeleteToStart,
 }
 
+/// The editing key a keystroke is for a text field, if it is one: the
+/// arrows, Home and End, Backspace and Delete (with Option for words and
+/// Cmd for the line), and select all. Used where the editor's own shortcuts
+/// are off, under a screen with a search field.
+pub(super) fn field_key_of(keystroke: &gpui::Keystroke) -> Option<FieldKey> {
+    let modifiers = &keystroke.modifiers;
+    if modifiers.control && !modifiers.platform && !modifiers.alt {
+        return None;
+    }
+    let (word, line, shift) = (modifiers.alt, modifiers.platform, modifiers.shift);
+    Some(match keystroke.key.as_str() {
+        "a" if line && !word && !shift => FieldKey::SelectAll,
+        "backspace" if line => FieldKey::DeleteToStart,
+        "backspace" if word => FieldKey::DeleteWordBackward,
+        "backspace" => FieldKey::Backspace,
+        "delete" if word => FieldKey::DeleteWordForward,
+        "delete" => FieldKey::Delete,
+        "left" if line && shift => FieldKey::SelectToStart,
+        "left" if line => FieldKey::Start,
+        "left" if word && shift => FieldKey::SelectWordLeft,
+        "left" if word => FieldKey::WordLeft,
+        "left" if shift => FieldKey::SelectLeft,
+        "left" => FieldKey::Left,
+        "right" if line && shift => FieldKey::SelectToEnd,
+        "right" if line => FieldKey::End,
+        "right" if word && shift => FieldKey::SelectWordRight,
+        "right" if word => FieldKey::WordRight,
+        "right" if shift => FieldKey::SelectRight,
+        "right" => FieldKey::Right,
+        "home" => FieldKey::Start,
+        "end" => FieldKey::End,
+        _ => return None,
+    })
+}
+
 /// The text of a field, its cursor and its selection.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct TextField {

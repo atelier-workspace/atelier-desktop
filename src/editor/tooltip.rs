@@ -62,6 +62,18 @@ pub(super) fn for_command(
     }
 }
 
+/// A tooltip builder for a text only known at run time (a cropped line
+/// read in full).
+pub(super) fn text(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        cx.new(|_| Tooltip {
+            name: text.clone().into(),
+            shortcut: None,
+        })
+        .into()
+    }
+}
+
 /// A tooltip builder for a button without a shortcut: only its name.
 pub(super) fn plain(name: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |_, cx| {

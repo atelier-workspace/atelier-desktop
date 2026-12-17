@@ -47,6 +47,7 @@ enum SettingsSection {
     Shortcuts,
     Export,
     Backups,
+    LinkedImages,
     Updates,
     About,
 }
@@ -64,6 +65,9 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "Keyboard shortcuts keys hotkeys commands",
             SettingsSection::Export => "Export workspace Markdown HTML",
             SettingsSection::Backups => "Backups backup restore encrypted folder",
+            SettingsSection::LinkedImages => {
+                "Linked images web load keep full size copies original"
+            }
             SettingsSection::Updates => "Updates update version automatic release",
             SettingsSection::About => "About version Atelier workspace format",
         }
@@ -121,6 +125,8 @@ impl Editor {
         let preferences = preferences_file.load();
         self.use_saved_panel_width(&preferences);
         self.use_saved_board_options(&preferences);
+        self.linked_images_from_web = preferences.linked_images_from_web;
+        self.keep_full_size_images = preferences.keep_full_size_images;
         self.preferences_file = Some(preferences_file);
     }
 
@@ -284,6 +290,7 @@ impl Editor {
             SettingsSection::Shortcuts,
             SettingsSection::Export,
             SettingsSection::Backups,
+            SettingsSection::LinkedImages,
             SettingsSection::Updates,
             SettingsSection::About,
         ]
@@ -355,6 +362,9 @@ impl Editor {
             })
             .when(show(SettingsSection::Backups), |rows| {
                 rows.children(self.render_backups_rows(cx))
+            })
+            .when(show(SettingsSection::LinkedImages), |rows| {
+                rows.child(self.render_linked_image_rows(cx))
             })
             .when(show(SettingsSection::Updates), |rows| {
                 rows.children(self.render_updates_rows(cx))

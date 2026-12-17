@@ -704,7 +704,9 @@ impl Editor {
             BlockKind::Title | BlockKind::Paragraph if block.text.is_empty() => {
                 row.child("\u{00A0}").into_any_element()
             }
-            BlockKind::Title | BlockKind::Paragraph => row.child(text()).into_any_element(),
+            BlockKind::Title | BlockKind::Paragraph | BlockKind::Url => {
+                row.child(text()).into_any_element()
+            }
             BlockKind::Heading1 => heading(1.6).into_any_element(),
             BlockKind::Heading2 => heading(1.35).into_any_element(),
             BlockKind::Heading3 => heading(1.15).into_any_element(),
@@ -815,6 +817,17 @@ impl Editor {
                     None => frame.bg(hover).into_any_element(),
                 }
             }
+            // Until a page can load linked images (ADR 0080, step 2), a
+            // linked image is shown as its address.
+            BlockKind::LinkedImage { .. } => row_of_document(
+                svg()
+                    .path("icons/file.svg")
+                    .size(px(text_size * zoom))
+                    .text_color(muted)
+                    .into_any_element(),
+                block.text.clone(),
+                zoom,
+            ),
             BlockKind::File { .. } => row_of_document(
                 svg()
                     .path("icons/paperclip.svg")
