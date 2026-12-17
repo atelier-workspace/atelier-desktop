@@ -554,6 +554,9 @@ pub struct Editor {
     /// Every page. The open page is changed through
     /// [`Workspace::edit_page`] only (see [`Editor::edit_page`]).
     workspace: Workspace,
+    /// The closing steps have run (quitting, or closing the window): they
+    /// never run twice.
+    closing_steps_done: bool,
     /// Documents visited in this window; its current document is the one
     /// shown: a page (or a database), or a whiteboard.
     history: NavigationHistory,
@@ -944,12 +947,18 @@ const SCROLL_TEST_WARMUP_FRAMES: usize = 30;
 
 impl Editor {
     /// Creates an editor showing `start_page` of `workspace`, with the cursor
-    /// at the end of its title.
+    /// at the end of its title, in `window`: closing that window closes the
+    /// workspace.
     ///
     /// # Panics
     ///
     /// If `start_page` is not a page of `workspace`.
-    pub fn new(mut workspace: Workspace, start_page: DocumentId, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        mut workspace: Workspace,
+        start_page: DocumentId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Decrypted copies of opened files go when the app quits; only a
         // crash leaves some behind.
         file_blocks::forget_opened_files();
@@ -960,12 +969,23 @@ impl Editor {
             .len();
         let caret = Caret::new(0, title_length);
         let seen_revision = workspace.revision();
-        // Quitting (Cmd+Q, or closing the last window) saves, then tidies the
-        // workspace up.
+        // Quitting saves, then tidies the workspace up.
         cx.on_app_quit(|editor, cx| {
-            editor.save_tabs();
-            editor.close_workspace(cx);
+            editor.run_closing_steps(cx);
             async {}
+        })
+        .detach();
+        // Closing the window does too. The window holds the editor: it goes
+        // with the window, before the app quits, so quitting would find it
+        // gone. This runs while the window is still in memory.
+        let editor_window = window.window_handle().window_id();
+        let editor = cx.weak_entity();
+        cx.on_window_closed(move |cx, closed_window| {
+            if closed_window == editor_window {
+                editor
+                    .update(cx, |editor, cx| editor.run_closing_steps(cx))
+                    .ok();
+            }
         })
         .detach();
         // Settings shows what the updater does as it happens, and a card
@@ -982,6 +1002,7 @@ impl Editor {
         }
         Self {
             workspace,
+            closing_steps_done: false,
             history: NavigationHistory::new(start_page),
             swipe: navigation_gestures::SwipeTracker::new(
                 navigation_gestures::system_allows_swipes,
@@ -1216,6 +1237,18 @@ impl Editor {
                 })
                 .ok();
         }));
+    }
+
+    /// Saves the tabs, then closes the workspace (see
+    /// [`Editor::close_workspace`]), once: when the app quits or when the
+    /// editor's window closes, whichever comes first.
+    pub(super) fn run_closing_steps(&mut self, cx: &mut Context<Self>) {
+        if self.closing_steps_done {
+            return;
+        }
+        self.closing_steps_done = true;
+        self.save_tabs();
+        self.close_workspace(cx);
     }
 
     /// Quitting: hides the app at once, so quitting feels instant, erases
@@ -5924,5 +5957,28 @@ mod tests {
         });
         cx.simulate_keystrokes("down");
         editor.read_with(cx, |editor, _| assert_eq!(editor.pane.caret.block, 2));
+    }
+
+    #[gpui::test]
+    fn closing_the_last_window_saves_the_last_changes(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.db");
+        let open = || {
+            atelier_core::Workspace::open(atelier_core::SqlitePageStore::open(&path).unwrap())
+                .unwrap()
+        };
+        let mut workspace = open();
+        let page = workspace.create_page("Trip");
+        workspace.save_changes().unwrap();
+        // Only the window holds the editor, as in the app.
+        let (_, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, page, Caret::new(0, 4));
+        // Typed less than a second before closing: not saved yet.
+        cx.simulate_input("s");
+        cx.update(|window, _| window.remove_window());
+        let app: &mut TestAppContext = cx;
+        app.update(|cx| cx.shutdown());
+        let mut reopened = open();
+        assert_eq!(reopened.open_page(page).unwrap().title(), "Trips");
     }
 }
