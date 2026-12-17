@@ -817,7 +817,7 @@ impl Editor {
                     None => frame.bg(hover).into_any_element(),
                 }
             }
-            // Until a page can load linked images (ADR 0079, step 2), a
+            // Until a page can load linked images (ADR 0080, step 2), a
             // linked image is shown as its address.
             BlockKind::LinkedImage { .. } => row_of_document(
                 svg()

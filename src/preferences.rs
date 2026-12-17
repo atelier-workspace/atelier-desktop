@@ -50,11 +50,11 @@ pub struct DevicePreferences {
     /// What every whiteboard does unless told otherwise.
     pub board_options: BoardOptions,
     /// Whether a linked image is loaded from the web when its page is
-    /// shown (on by default, ADR 0079). Off, only the saved copies show,
+    /// shown (on by default, ADR 0080). Off, only the saved copies show,
     /// and no request is made.
     pub linked_images_from_web: bool,
     /// Whether a linked image keeps its full-size copy as soon as it is
-    /// loaded (off by default, ADR 0079).
+    /// loaded (off by default, ADR 0080).
     pub keep_full_size_images: bool,
 }
 

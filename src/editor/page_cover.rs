@@ -351,7 +351,7 @@ impl Editor {
 
     /// Fetches the image at `address` off the interface's thread and puts
     /// its light copy on `page` as its cover, keeping the address
-    /// (ADR 0079).
+    /// (ADR 0080).
     pub(super) fn set_cover_from_address(
         &mut self,
         page: DocumentId,

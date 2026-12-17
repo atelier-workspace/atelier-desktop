@@ -7,7 +7,7 @@
 //! - **Local**: an area to drop an image file on, or to click to choose
 //!   one with the system's dialog. Dropping a file on the title area or on
 //!   the cover still works without the picker.
-//! - **Link**: a field for the address of an image (ADR 0079). The picture
+//! - **Link**: a field for the address of an image (ADR 0080). The picture
 //!   is fetched once, kept as the cover in a light copy (1,600 px at most),
 //!   and the page keeps the address, shown again in this tab.
 //!

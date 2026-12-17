@@ -712,7 +712,7 @@ impl Editor {
 
 /// How long ago a page was trashed, in words: "Just now", "5 minutes ago",
 /// "3 hours ago", "2 days ago".
-fn time_ago(trashed_at: u64, now: u64) -> String {
+pub(super) fn time_ago(trashed_at: u64, now: u64) -> String {
     let elapsed = now.saturating_sub(trashed_at);
     let (count, unit) = match elapsed {
         0..60 => return "Just now".to_string(),
@@ -725,7 +725,7 @@ fn time_ago(trashed_at: u64, now: u64) -> String {
 }
 
 /// Now, in seconds since 1970 (as the core dates the trash).
-fn seconds_since_1970() -> u64 {
+pub(super) fn seconds_since_1970() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())

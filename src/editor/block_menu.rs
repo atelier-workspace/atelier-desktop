@@ -109,7 +109,7 @@ pub(super) enum BlockMenuEntry {
     /// Only on a single sub-page: opens the icon picker for it.
     ChangeIcon,
     /// Only on a single linked image without a full-size copy: keeps the
-    /// original in the workspace (ADR 0079).
+    /// original in the workspace (ADR 0080).
     KeepFullSize,
     /// Only on a single linked image with a full-size copy: lets it go.
     UseLightCopy,

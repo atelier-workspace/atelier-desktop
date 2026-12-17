@@ -1,4 +1,4 @@
-//! Images shown from a web address (`BlockKind::LinkedImage`, ADR 0079).
+//! Images shown from a web address (`BlockKind::LinkedImage`, ADR 0080).
 //!
 //! - **Adding one**: `/image from link` opens a small field to paste the
 //!   address; pasting the address of an image (`.png`, `.jpg`, `.gif`…)

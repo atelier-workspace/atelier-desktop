@@ -2,7 +2,7 @@
 //!
 //! Everything Atelier fetches from the network goes through
 //! [`NetworkClient`]: the update feed and the updates themselves, and the
-//! images of web addresses ([`NetworkClient::fetch_image`], ADR 0079);
+//! images of web addresses ([`NetworkClient::fetch_image`], ADR 0080);
 //! link previews later. One place holds the
 //! timeouts, the proxy (read from `HTTPS_PROXY`/`ALL_PROXY`, like most
 //! tools), the certificates and the user agent (`Atelier/0.2.0`).
@@ -148,7 +148,7 @@ impl NetworkClient {
         }
     }
 
-    /// Fetches the image at `address` (ADR 0079), refusing an answer over
+    /// Fetches the image at `address` (ADR 0080), refusing an answer over
     /// `limit` bytes. Unlike [`NetworkClient::get_bytes`], it never lets a
     /// page make the app talk to this computer or a private network: the
     /// address is checked by the core's rule, the server's real network

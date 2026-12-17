@@ -57,7 +57,7 @@ pub(super) enum ReadFile {
         bytes: Vec<u8>,
         name: String,
         /// The web address the image was dragged from, when a dropped
-        /// file says so (ADR 0079): the image is then a linked image, and
+        /// file says so (ADR 0080): the image is then a linked image, and
         /// `bytes` are its light copy.
         source_address: Option<String>,
     },
@@ -384,7 +384,7 @@ impl Editor {
                     source_address,
                 } => {
                     // Dragged from a web page, an image is linked by
-                    // default (ADR 0079); "Turn into" text gives the address.
+                    // default (ADR 0080); "Turn into" text gives the address.
                     let linked = source_address.filter(|_| self.linked_images_from_web);
                     let copy = if linked.is_some() {
                         light_copy(&bytes).unwrap_or_else(|| bytes.clone())

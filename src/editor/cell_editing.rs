@@ -28,6 +28,7 @@ use gpui::{
 
 use super::Editor;
 use super::option_drag::{OptionLine, listed_options, option_lines, status_group_name};
+use super::page_history;
 use super::table::option_pill;
 use super::text_field::{FieldKey, TextField};
 use super::whiteboard_view::WhiteboardView;
@@ -113,6 +114,7 @@ impl Editor {
     pub(super) fn has_focused_field(&self) -> bool {
         self.page_palette.is_some()
             || self.workspace_name_field.is_some()
+            || self.page_history_name_field().is_some()
             || self.whiteboard_field().is_some()
             || self.cell_editor.is_some()
             || self.table_cell_editing.is_some()
@@ -152,6 +154,9 @@ impl Editor {
         }
         if let Some(workspace_name_field) = &self.workspace_name_field {
             return Some(workspace_name_field);
+        }
+        if let Some(version_name_field) = self.page_history_name_field() {
+            return Some(version_name_field);
         }
         if let Some(whiteboard_field) = self.whiteboard_field() {
             return Some(whiteboard_field);
@@ -210,6 +215,13 @@ impl Editor {
         }
         if let Some(workspace_name_field) = &mut self.workspace_name_field {
             return Some(workspace_name_field);
+        }
+        if let Some(version_name_field) = self
+            .page_history
+            .as_mut()
+            .and_then(page_history::PageHistory::name_field_mut)
+        {
+            return Some(version_name_field);
         }
         if let Some(whiteboard_field) = self
             .pane
@@ -302,7 +314,7 @@ impl Editor {
         if self.page_palette.is_some() {
             return self.choose_in_page_palette(None, window, cx);
         }
-        if self.finish_renaming_workspace(cx) {
+        if self.finish_renaming_workspace(cx) || self.finish_naming_page_version(cx) {
             return;
         }
         if self.finish_renaming_whiteboard() {
@@ -386,6 +398,11 @@ impl Editor {
 
     /// Escape in a field: saves it and closes it.
     pub(super) fn field_escape(&mut self, cx: &mut Context<Self>) {
+        // A name being typed for a version is given up; the history window
+        // stays.
+        if self.cancel_naming_page_version(cx) {
+            return;
+        }
         if self.block_menu.is_some() {
             return self.escape_block_menu(cx);
         }

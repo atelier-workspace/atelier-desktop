@@ -559,7 +559,7 @@ impl Editor {
             .hover(|style| style.bg(theme::palette(cx).hover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                ui_icon("icons/plus.svg", theme::TAB_ICON_SIZE)
+                ui_icon("icons/square-plus.svg", theme::TAB_ICON_SIZE)
                     .text_color(theme::palette(cx).text_muted),
             )
             .on_click(cx.listener(|editor, _, window, cx| {

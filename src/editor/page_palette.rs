@@ -290,12 +290,26 @@ impl Editor {
                 })
                 .map(|(index, _)| PaletteChoice::Command(index))
                 .collect(),
-            PalettePurpose::Search => palette
-                .omnisearch
-                .results
-                .iter()
-                .map(|result| PaletteChoice::Page(result.document))
-                .collect(),
+            PalettePurpose::Search => {
+                // The commands found by their name come first: there are
+                // few, and a long list of pages would push them out.
+                let commands = COMMANDS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, command)| {
+                        command.found_by_search
+                            && !query.is_empty()
+                            && command.matches(query)
+                            && !(command.changes_workspace && self.workspace.is_read_only())
+                    })
+                    .map(|(index, _)| PaletteChoice::Command(index));
+                let pages = palette
+                    .omnisearch
+                    .results
+                    .iter()
+                    .map(|result| PaletteChoice::Page(result.document));
+                commands.chain(pages).collect()
+            }
             PalettePurpose::MovePage(moved_page) => {
                 let top_level_matches = TOP_LEVEL_NAME
                     .to_lowercase()

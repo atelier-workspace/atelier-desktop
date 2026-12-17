@@ -1,5 +1,5 @@
 //! The pill of options over an image, a linked image or a file in a page
-//! (ADR 0079): where it sits, how wide it is, saving a copy, keeping the
+//! (ADR 0080): where it sits, how wide it is, saving a copy, keeping the
 //! full size of a linked image, and a small card of details.
 //!
 //! - A pill at the frame's top-right corner (above it for a file, which is
