@@ -150,6 +150,7 @@ pub fn open_from_args() -> Startup {
             _ => {}
         }
     }
+    let chosen_folder = workspace_folder.is_some();
     let folder = match workspace_folder {
         Some(folder) => folder,
         None => match default_workspace_folder() {
@@ -163,6 +164,14 @@ pub fn open_from_args() -> Startup {
         Box::new(SystemKeyVault)
     };
     let startup = open_folder(&folder, vault);
+    // A development build opening a folder of its own choosing goes
+    // straight to the editor: the onboarding is for real workspaces.
+    let startup = match startup {
+        Startup::Onboarding(new, vault) if chosen_folder && !BUILD_KIND.is_installed_app() => {
+            create_without_onboarding(*new, vault, &folder)
+        }
+        startup => startup,
+    };
     match (startup, simulation) {
         (Startup::Ready(workspace, start_page), Some(simulation))
             if !BUILD_KIND.is_installed_app() =>
@@ -230,6 +239,24 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             Startup::Failed(failure) => failed_in_folder(failure),
             other => other,
         },
+    }
+}
+
+/// Creates a new workspace (with its welcome pages) the way the
+/// onboarding's last screen does, without showing it: for a development
+/// build's `--workspace` folder. Its recovery phrase is never shown.
+fn create_without_onboarding(
+    mut new: NewWorkspace,
+    mut vault: Box<dyn KeyVault>,
+    folder: &Path,
+) -> Startup {
+    log::info!("development workspace: created without the onboarding");
+    match new.create(vault.as_mut()) {
+        Ok(workspace) => match ready_to_show(workspace) {
+            Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
+            Err(failure) => failure_in_folder(failure, folder),
+        },
+        Err(error) => open_error(error, folder),
     }
 }
 
@@ -598,6 +625,24 @@ mod tests {
         assert!(matches!(
             open_folder(&folder, test_vault(root.path())),
             Startup::AlreadyOpen
+        ));
+    }
+
+    #[test]
+    fn a_development_folder_is_created_without_the_onboarding() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        let Startup::Onboarding(new, vault) = open_folder(&folder, test_vault(root.path())) else {
+            panic!("a new folder");
+        };
+        let Startup::Ready(workspace, _) = create_without_onboarding(*new, vault, &folder) else {
+            panic!("opened at once");
+        };
+        assert!(workspace.document_count() > 1, "welcome pages");
+        drop(workspace);
+        assert!(matches!(
+            open_folder(&folder, test_vault(root.path())),
+            Startup::Ready(..)
         ));
     }
 }
