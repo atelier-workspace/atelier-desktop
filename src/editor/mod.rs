@@ -366,6 +366,11 @@ const BLOCK_LIST_OVERDRAW: f32 = 800.;
 /// the next quit.
 const CLOSING_TIME_LIMIT: Duration = Duration::from_secs(1);
 
+/// How long quitting may spend comparing saved pages with their sync
+/// copies, once the app is hidden. Each quit starts at another page, so
+/// short checks end up covering the workspace.
+const SYNC_COPY_CHECK_TIME_LIMIT: Duration = Duration::from_millis(300);
+
 /// Space between the top of the page and its icon or title.
 const PAGE_TOP_PADDING: f32 = 48.;
 
@@ -1226,6 +1231,7 @@ impl Editor {
         cx.hide();
         file_blocks::forget_opened_files();
         self.log_page_repairs();
+        self.log_sync_copy_check();
         self.finish_board_text(cx);
         self.finish_table_cell(cx);
         // A reminder set a moment before quitting is handed over too.
@@ -1299,6 +1305,30 @@ impl Editor {
                 "page {} was repaired as it opened: {broken_rule}",
                 page_id.0
             );
+        }
+    }
+
+    /// Compares saved pages with their sync copies for a moment and
+    /// writes what differs in the log: ids and kinds of difference only,
+    /// never the text. Nothing is shown to the user: the copies aren't
+    /// used yet.
+    fn log_sync_copy_check(&self) {
+        match self.workspace.check_sync_copies(SYNC_COPY_CHECK_TIME_LIMIT) {
+            Ok(check) => {
+                for found in &check.differences {
+                    log::error!(
+                        "the sync copy of page {} differs from it: {:?}",
+                        found.document.0,
+                        found.difference
+                    );
+                }
+                log::info!(
+                    "sync copies: {} pages checked, {} differ",
+                    check.checked,
+                    check.differences.len()
+                );
+            }
+            Err(error) => log::warn!("sync copies: the check failed: {error}"),
         }
     }
 
