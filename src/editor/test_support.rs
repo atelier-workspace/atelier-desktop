@@ -46,7 +46,7 @@ pub(super) fn open_editor_on(
     caret: Caret,
 ) -> (Entity<Editor>, &mut VisualTestContext) {
     cx.update(crate::commands::bind_keys);
-    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(workspace, page_id, cx));
+    let (editor, cx) = cx.add_window_view(|window, cx| Editor::new(workspace, page_id, window, cx));
     cx.update(|window, cx| {
         let focus_handle = editor.read(cx).focus_handle.clone();
         window.focus(&focus_handle, cx);

@@ -258,6 +258,39 @@ mod tests {
         assert!(!opened_files_folder().exists());
     }
 
+    #[gpui::test]
+    fn closing_the_last_window_erases_the_decrypted_copies_of_opened_files(
+        cx: &mut TestAppContext,
+    ) {
+        let mut workspace = Workspace::new();
+        let page = workspace.create_page("Trip");
+        // Only the window holds the editor, as in the app.
+        let (_, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
+        let opened = opened_files_folder().join("a-file");
+        std::fs::create_dir_all(&opened).unwrap();
+        std::fs::write(opened.join("Ticket.pdf"), b"%PDF ticket").unwrap();
+        cx.update(|window, _| window.remove_window());
+        let app: &mut TestAppContext = cx;
+        app.update(|cx| cx.shutdown());
+        assert!(!opened_files_folder().exists());
+    }
+
+    #[gpui::test]
+    fn closing_the_window_then_quitting_runs_the_closing_steps_once(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page = workspace.create_page("Trip");
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
+        // What closing the window does.
+        editor.update(cx, |editor, cx| editor.run_closing_steps(cx));
+        // A copy the second run would erase.
+        let opened = opened_files_folder().join("a-file");
+        std::fs::create_dir_all(&opened).unwrap();
+        let app: &mut TestAppContext = cx;
+        app.update(|cx| cx.shutdown());
+        assert!(opened.exists(), "quitting didn't run the steps again");
+        forget_opened_files();
+    }
+
     #[test]
     fn a_test_running_beside_leaves_this_ones_copies() {
         let opened = opened_files_folder();

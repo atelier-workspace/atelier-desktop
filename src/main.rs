@@ -233,7 +233,7 @@ fn open_editor_window_after_update(
                 theme::follow_system_appearance(window);
                 cx.new(|cx| {
                     system_accent::follow(window, cx);
-                    let mut editor = Editor::new(workspace, start_page, cx);
+                    let mut editor = Editor::new(workspace, start_page, window, cx);
                     // Read once, here: only this window says it.
                     if app_log::crashed_last_time() {
                         editor.report_previous_crash();
