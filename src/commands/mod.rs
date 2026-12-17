@@ -48,6 +48,10 @@ pub(crate) struct Command {
     /// cursor or deleting a character are not listed: they only make
     /// sense from the keyboard.
     pub(crate) in_palette: bool,
+    /// Whether the Cmd+K search also lists it, among the pages, when what
+    /// is typed matches its name: for the few commands people look for by
+    /// name without knowing about Tab ("history").
+    pub(crate) found_by_search: bool,
     /// Whether it changes the workspace (typing, the clipboard's cut and
     /// paste, undo, the blocks' type and place, text styles). In a
     /// read-only workspace (ADR 0039) the palette doesn't list it, and the
@@ -191,6 +195,7 @@ const fn editor(
         keys,
         scope: Scope::Editor,
         in_palette: false,
+        found_by_search: false,
         changes_workspace: false,
     }
 }
@@ -208,6 +213,7 @@ const fn board(
         keys,
         scope: Scope::Board,
         in_palette: false,
+        found_by_search: false,
         changes_workspace: false,
     }
 }
@@ -216,6 +222,12 @@ impl Command {
     /// The same command, listed in the Cmd+K palette.
     const fn in_palette(mut self) -> Command {
         self.in_palette = true;
+        self
+    }
+
+    /// The same command, also listed by the Cmd+K search.
+    const fn found_by_search(mut self) -> Command {
+        self.found_by_search = true;
         self
     }
 
@@ -822,7 +834,8 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::OpenPageHistory),
         &[],
     )
-    .in_palette(),
+    .in_palette()
+    .found_by_search(),
     editor(
         AppGroup,
         "Keyboard shortcuts",

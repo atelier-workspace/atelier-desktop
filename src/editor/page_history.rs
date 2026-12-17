@@ -673,6 +673,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cmd_k_finds_the_history_command_by_its_name(cx: &mut TestAppContext) {
+        let (workspace, page) = page_with_a_named_version();
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-k");
+        cx.simulate_input("history");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.page_history.is_some(), "the history opened");
+        });
+    }
+
+    #[gpui::test]
     fn a_database_has_no_history_window_yet(cx: &mut TestAppContext) {
         let mut workspace = Workspace::new();
         let database = workspace.create_database("Tasks");
