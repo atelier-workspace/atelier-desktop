@@ -197,11 +197,12 @@ fn open_editor_window(
 /// Opens the main window; `previous_version`, if any, is the version
 /// Atelier was just updated from (the card says so).
 fn open_editor_window_after_update(
-    workspace: Workspace,
+    mut workspace: Workspace,
     start_page: DocumentId,
     previous_version: Option<String>,
     cx: &mut App,
 ) -> gpui::WindowHandle<Editor> {
+    startup::use_this_device_peer_id(&mut workspace, startup::this_device_vault().as_mut());
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let window = cx
         .open_window(
