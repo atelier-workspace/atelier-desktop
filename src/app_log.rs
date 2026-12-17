@@ -159,12 +159,11 @@ impl Log for FileLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let line = log_line(
-            SystemTime::now(),
-            record.level(),
-            record.target(),
-            &record.args().to_string(),
-        );
+        let message = record.args().to_string();
+        if is_closed_window_noise(record.target(), &message) {
+            return;
+        }
+        let line = log_line(SystemTime::now(), record.level(), record.target(), &message);
         eprint!("{line}");
         if let Ok(mut file) = self.file.lock() {
             let _ = file.write_all(line.as_bytes());
@@ -176,6 +175,16 @@ impl Log for FileLogger {
             let _ = file.flush();
         }
     }
+}
+
+/// Whether a message is GPUI's `window not found` (`gpui::window`): on
+/// macOS, closing a window tells it it is no longer active, but GPUI does
+/// so in a task that runs after it has removed the window, and logs the
+/// window missing as an error. Nothing is lost: the window is gone, and
+/// what closing it does has run. Only that message of that module is left
+/// out, so other errors of GPUI's windows are still written.
+fn is_closed_window_noise(target: &str, message: &str) -> bool {
+    target == "gpui::window" && message == "window not found"
 }
 
 /// One line of the log: the time, the level, where it comes from, the
@@ -228,6 +237,33 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_window_told_it_is_inactive_after_closing_is_not_logged() {
+        // No logger is installed in the tests: errors must be let through.
+        log::set_max_level(log::LevelFilter::Error.max(log::max_level()));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("atelier.log");
+        let logger = FileLogger {
+            file: Mutex::new(File::create(&path).unwrap()),
+        };
+        let log = |target: &str, message: &str| {
+            logger.log(
+                &Record::builder()
+                    .level(Level::Error)
+                    .target(target)
+                    .args(format_args!("{message}"))
+                    .build(),
+            );
+        };
+        log("gpui::window", "window not found");
+        log("gpui::window", "the window broke");
+        log("atelier::editor", "window not found");
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("gpui::window: window not found"));
+        assert!(written.contains("gpui::window: the window broke"));
+        assert!(written.contains("atelier::editor: window not found"));
+    }
 
     #[test]
     fn times_are_written_in_utc_as_sortable_text() {
