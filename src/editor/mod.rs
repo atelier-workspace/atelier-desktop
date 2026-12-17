@@ -1308,22 +1308,26 @@ impl Editor {
         }
     }
 
-    /// Compares saved pages with their sync copies for a moment and
+    /// Compares the workspace's index (its tree, titles, favourites…)
+    /// and then saved documents with their sync copies for a moment and
     /// writes what differs in the log: ids and kinds of difference only,
     /// never the text. Nothing is shown to the user: the copies aren't
     /// used yet.
     fn log_sync_copy_check(&self) {
         match self.workspace.check_sync_copies(SYNC_COPY_CHECK_TIME_LIMIT) {
             Ok(check) => {
+                if let Some(difference) = &check.workspace {
+                    log::error!("the sync copy of the workspace differs from it: {difference:?}");
+                }
                 for found in &check.differences {
                     log::error!(
-                        "the sync copy of page {} differs from it: {:?}",
+                        "the sync copy of document {} differs from it: {:?}",
                         found.document.0,
                         found.difference
                     );
                 }
                 log::info!(
-                    "sync copies: {} pages checked, {} differ",
+                    "sync copies: the workspace and {} documents checked, {} differ",
                     check.checked,
                     check.differences.len()
                 );
