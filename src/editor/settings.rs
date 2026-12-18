@@ -30,9 +30,19 @@ pub(super) struct SettingsPanel {
     pub(super) search_field: TextField,
     /// The default reminder time, as typed.
     pub(super) reminder_time_field: TextField,
-    /// Whether the reminder time field has the keyboard (a click on it
-    /// gives it), instead of the search.
-    pub(super) reminder_time_has_focus: bool,
+    /// This device's name, as typed (Settings › Sync).
+    pub(super) device_name_field: TextField,
+    /// The field that has the keyboard: the search, until a click on
+    /// another gives it.
+    pub(super) focus: SettingsFocus,
+}
+
+/// The field of the Settings panel that has the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettingsFocus {
+    Search,
+    ReminderTime,
+    DeviceName,
 }
 
 /// The sections of the Settings panel, each found by its name and the
@@ -88,7 +98,8 @@ impl Editor {
         self.settings_panel = Some(SettingsPanel {
             search_field: TextField::new(""),
             reminder_time_field: TextField::all_selected(reminder_time.label()),
-            reminder_time_has_focus: false,
+            device_name_field: TextField::all_selected(self.this_device_name()),
+            focus: SettingsFocus::Search,
         });
         cx.notify();
     }
@@ -107,7 +118,7 @@ impl Editor {
         if let Some(panel) = &mut self.settings_panel {
             let text = panel.reminder_time_field.text().to_string();
             panel.reminder_time_field = TextField::all_selected(text);
-            panel.reminder_time_has_focus = true;
+            panel.focus = SettingsFocus::ReminderTime;
             cx.notify();
         }
     }
@@ -181,16 +192,22 @@ impl Editor {
         }
     }
 
-    /// Enter in the settings: applies the typed time and closes the panel.
-    /// Text that isn't a time keeps the panel open.
+    /// Enter in the settings: applies the typed time (or device name) and
+    /// closes the panel. Text that isn't a time keeps the panel open.
     pub(super) fn apply_settings(&mut self, cx: &mut Context<Self>) {
-        // Enter in the search applies nothing.
-        if !self
-            .settings_panel
-            .as_ref()
-            .is_some_and(|panel| panel.reminder_time_has_focus)
-        {
+        let Some(panel) = &self.settings_panel else {
             return;
+        };
+        match panel.focus {
+            // Enter in the search applies nothing.
+            SettingsFocus::Search => return,
+            SettingsFocus::DeviceName => {
+                let typed = panel.device_name_field.text().to_string();
+                self.rename_this_device(&typed, cx);
+                self.close_settings(cx);
+                return;
+            }
+            SettingsFocus::ReminderTime => {}
         }
         let Some(default_reminder_time) = self.typed_reminder_time() else {
             return;
@@ -254,7 +271,7 @@ impl Editor {
             .bg(theme::palette(cx).hover)
             .overflow_hidden();
         // Only the field that has the keyboard shows a cursor.
-        let field = if panel.reminder_time_has_focus {
+        let field = if panel.focus == SettingsFocus::ReminderTime {
             panel
                 .reminder_time_field
                 .render(field_container, "8:00 AM", cx)
@@ -270,7 +287,7 @@ impl Editor {
             .child(field)
             .on_click(cx.listener(|editor, _, _, cx| editor.focus_reminder_time(cx)));
         let hint = match self.typed_reminder_time() {
-            _ if !panel.reminder_time_has_focus => "Click the time to change it",
+            _ if panel.focus != SettingsFocus::ReminderTime => "Click the time to change it",
             Some(_) => "Enter to apply · Esc to close",
             None => "Not a time: try 8am or 7:30 pm",
         };

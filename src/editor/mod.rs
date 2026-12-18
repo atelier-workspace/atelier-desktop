@@ -163,6 +163,7 @@ mod sidebar_keyboard;
 mod sidebar_motion;
 mod sidebar_pills;
 mod sync;
+mod sync_settings;
 mod tab_bar;
 mod table;
 mod table_blocks;

@@ -29,6 +29,7 @@ use gpui::{
 use super::Editor;
 use super::option_drag::{OptionLine, listed_options, option_lines, status_group_name};
 use super::page_history;
+use super::settings::SettingsFocus;
 use super::table::option_pill;
 use super::text_field::{FieldKey, TextField};
 use super::whiteboard_view::WhiteboardView;
@@ -184,10 +185,10 @@ impl Editor {
             return Some(date_editor.field());
         }
         if let Some(settings_panel) = &self.settings_panel {
-            return Some(if settings_panel.reminder_time_has_focus {
-                &settings_panel.reminder_time_field
-            } else {
-                &settings_panel.search_field
+            return Some(match settings_panel.focus {
+                SettingsFocus::Search => &settings_panel.search_field,
+                SettingsFocus::ReminderTime => &settings_panel.reminder_time_field,
+                SettingsFocus::DeviceName => &settings_panel.device_name_field,
             });
         }
         if let Some(shortcuts_list) = &self.shortcuts_list {
@@ -254,10 +255,10 @@ impl Editor {
             return Some(date_editor.field_mut());
         }
         if let Some(settings_panel) = &mut self.settings_panel {
-            return Some(if settings_panel.reminder_time_has_focus {
-                &mut settings_panel.reminder_time_field
-            } else {
-                &mut settings_panel.search_field
+            return Some(match settings_panel.focus {
+                SettingsFocus::Search => &mut settings_panel.search_field,
+                SettingsFocus::ReminderTime => &mut settings_panel.reminder_time_field,
+                SettingsFocus::DeviceName => &mut settings_panel.device_name_field,
             });
         }
         if let Some(shortcuts_list) = &mut self.shortcuts_list {

@@ -1,7 +1,9 @@
 //! Sync with the workspace's other devices on the local network (ADR
 //! 0083): the editor starts `atelier-sync`'s service when the window
 //! opens, answers what it asks between two frames, tells it after each
-//! save, and shows the devices in Settings › Sync.
+//! save, and keeps the workspace's list of devices (ADR 0087): this
+//! device names itself there, and stops syncing once removed from it.
+//! Settings › Sync and the sidebar's line are drawn in `sync_settings`.
 //!
 //! The service runs on a thread of its own; it never touches the
 //! workspace. Its events are read every [`EVENTS_EVERY`], on the
@@ -9,14 +11,12 @@
 
 use std::time::Duration;
 
-use atelier_core::{ReceivedChanges, SyncPacketError};
+use atelier_core::{ReceivedChanges, SyncDevice, SyncDeviceId};
 use atelier_sync::{Answered, DeviceId, Refusal, SyncConfig, SyncEvent, SyncService};
-use gpui::{Context, IntoElement, Task, div, prelude::*, px};
+use gpui::{Context, Task};
 
 use super::Editor;
-use super::updates_settings::choice_row;
 use crate::startup;
-use crate::theme;
 
 /// How often the service's events are read.
 const EVENTS_EVERY: Duration = Duration::from_millis(100);
@@ -26,15 +26,27 @@ pub(super) struct DeviceSync {
     /// The device's preference: sync on this network.
     pub(super) on: bool,
     /// The service, while it runs.
-    service: Option<SyncService>,
+    pub(super) service: Option<SyncService>,
     /// Reads the service's events, while it runs.
     events: Option<Task<()>>,
     /// The devices connected now.
-    devices: Vec<DeviceId>,
+    pub(super) devices: Vec<DeviceId>,
     /// The last device refused, and why: Settings › Sync says it.
-    refused: Option<(DeviceId, Refusal)>,
+    pub(super) refused: Option<(DeviceId, Refusal)>,
     /// Why the service couldn't start, if it couldn't.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
+    /// This device, as the workspace's list knows it, once sync started
+    /// once.
+    pub(super) this_device: Option<SyncDeviceId>,
+    /// The workspace's devices, read again whenever the list may have
+    /// changed.
+    pub(super) listed: Vec<SyncDevice>,
+    /// Whether this device was removed from the workspace: it doesn't
+    /// sync any more.
+    pub(super) removed_here: bool,
+    /// The device whose "Remove" was clicked, waiting for the second
+    /// click that confirms it.
+    pub(super) confirming_removal: Option<SyncDeviceId>,
 }
 
 impl Default for DeviceSync {
@@ -46,6 +58,10 @@ impl Default for DeviceSync {
             devices: Vec::new(),
             refused: None,
             problem: None,
+            this_device: None,
+            listed: Vec::new(),
+            removed_here: false,
+            confirming_removal: None,
         }
     }
 }
@@ -82,6 +98,14 @@ impl Editor {
                 return;
             }
         };
+        let this_device = config.this_device();
+        self.sync.this_device = Some(this_device);
+        self.read_sync_devices();
+        if self.sync.removed_here {
+            log::info!("sync: this device was removed from the workspace");
+            return;
+        }
+        self.name_this_device_once(this_device);
         match SyncService::start(config) {
             Ok(service) => {
                 log::info!("sync: started, this device is {}", service.device());
@@ -106,13 +130,124 @@ impl Editor {
     }
 
     /// Stops the sync: before closing the workspace, or when turned off.
+    /// What the device knows of the list of devices stays.
     pub(super) fn stop_sync(&mut self) {
         let on = self.sync.on;
+        let this_device = self.sync.this_device;
+        let listed = std::mem::take(&mut self.sync.listed);
+        let removed_here = self.sync.removed_here;
         // Dropping the service stops its thread.
         self.sync = DeviceSync {
             on,
+            this_device,
+            listed,
+            removed_here,
             ..DeviceSync::default()
         };
+    }
+
+    /// Gives this device the computer's name in the list of devices, the
+    /// first time it syncs: a name given since (here or on another
+    /// device) stays.
+    fn name_this_device_once(&mut self, this_device: SyncDeviceId) {
+        let named = self
+            .sync
+            .listed
+            .iter()
+            .any(|device| device.id == this_device && !device.name.is_empty());
+        if named {
+            return;
+        }
+        match self
+            .workspace
+            .name_sync_device(this_device, &computer_name())
+        {
+            Ok(_) => self.read_sync_devices(),
+            Err(error) => log::warn!("sync: this device couldn't be named: {error}"),
+        }
+    }
+
+    /// Reads the workspace's list of devices again, and whether this
+    /// device is removed from it.
+    fn read_sync_devices(&mut self) {
+        match self.workspace.sync_devices() {
+            Ok(listed) => self.sync.listed = listed,
+            Err(error) => log::warn!("sync: the list of devices couldn't be read: {error}"),
+        }
+        let this_device = self.sync.this_device;
+        self.sync.removed_here = self
+            .sync
+            .listed
+            .iter()
+            .any(|device| Some(device.id) == this_device && device.removed);
+    }
+
+    /// The name of this device in the list, the computer's name until it
+    /// has one.
+    pub(super) fn this_device_name(&self) -> String {
+        self.sync
+            .listed
+            .iter()
+            .find(|device| Some(device.id) == self.sync.this_device)
+            .map(|device| device.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(computer_name)
+    }
+
+    /// The name given to this device in Settings › Sync: saved in the
+    /// workspace, so the other devices show it too.
+    pub(super) fn rename_this_device(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let Some(this_device) = self.sync.this_device else {
+            return;
+        };
+        match self.workspace.name_sync_device(this_device, typed) {
+            Ok(true) => {
+                self.read_sync_devices();
+                self.sync.changes_saved();
+            }
+            Ok(false) => {}
+            Err(error) => log::warn!("sync: this device couldn't be renamed: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// "Remove" in Settings › Sync, clicked a second time: the device is
+    /// removed from the workspace, for every device, and let go at once.
+    pub(super) fn remove_device(&mut self, device: SyncDeviceId, cx: &mut Context<Self>) {
+        self.sync.confirming_removal = None;
+        if let Err(error) = self.workspace.remove_sync_device(device) {
+            log::warn!("sync: the device couldn't be removed: {error}");
+            return cx.notify();
+        }
+        log::info!("sync: a device was removed from the workspace");
+        self.read_sync_devices();
+        if let Some(service) = &self.sync.service {
+            service.remove(device);
+            service.changes_saved();
+        }
+        cx.notify();
+    }
+
+    /// Lets go of the connected devices the list now says are removed
+    /// (removed on another device), and stops syncing if this one is.
+    fn apply_removals(&mut self) {
+        if self.sync.removed_here {
+            log::info!("sync: this device was removed from the workspace");
+            return self.stop_sync();
+        }
+        let Some(service) = &self.sync.service else {
+            return;
+        };
+        for connected in &self.sync.devices {
+            let removed = self
+                .sync
+                .listed
+                .iter()
+                .any(|device| device.id == connected.sync_id() && device.removed);
+            if removed {
+                service.remove(connected.sync_id());
+            }
+        }
     }
 
     /// Reads and answers the service's events.
@@ -128,6 +263,10 @@ impl Editor {
                 SyncEvent::Request(request) => match request.answer(&mut self.workspace) {
                     Ok(Answered::Changes(received)) if !received.is_empty() => {
                         self.after_changes_received(&received, cx);
+                        // The list of devices is in the workspace's own
+                        // document: it may have changed too.
+                        self.read_sync_devices();
+                        self.apply_removals();
                     }
                     Ok(Answered::Asset(asset_id)) => {
                         // Drawn empty while it was missing: read it again.
@@ -151,6 +290,19 @@ impl Editor {
                     log::warn!("sync: {device} refused: {refusal:?}");
                     self.sync.refused = Some((device, refusal));
                     cx.notify();
+                }
+                SyncEvent::ThisDeviceRemoved => {
+                    if let Some(this_device) = self.sync.this_device
+                        && let Err(error) = self.workspace.remove_sync_device(this_device)
+                    {
+                        log::warn!("sync: the removal couldn't be kept: {error}");
+                    }
+                    self.read_sync_devices();
+                    self.sync.removed_here = true;
+                    self.apply_removals();
+                    cx.notify();
+                    // The service is stopped: its other events don't count.
+                    return;
                 }
                 // Only a device joining is told which workspace it is.
                 SyncEvent::WorkspaceFound { .. } => {}
@@ -188,67 +340,9 @@ impl Editor {
         cx.notify();
     }
 
-    /// Settings › Sync: on or off on this device, and what it does now.
-    pub(super) fn render_sync_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = cx.entity();
-        let status = self.sync_status();
-        div()
-            .id("settings-sync")
-            .debug_selector(|| "settings-sync".to_string())
-            .mt(px(12.))
-            .pt(px(12.))
-            .border_t_1()
-            .border_color(theme::palette(cx).stroke)
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(div().child("Sync"))
-            .child(choice_row(
-                "Sync on this network",
-                "Find this workspace's other devices on this network and exchange changes with them",
-                [("On", true), ("Off", false)],
-                self.sync.on,
-                "settings-sync-on",
-                move |on, cx: &mut gpui::App| {
-                    editor.update(cx, |editor, cx| editor.set_sync_on(on, cx));
-                },
-                cx,
-            ))
-            .children(status.into_iter().map(|line| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme::palette(cx).text_muted)
-                    .child(line)
-            }))
-    }
-
-    /// The lines Settings › Sync shows under the switch.
-    fn sync_status(&self) -> Vec<String> {
-        if !self.sync.on {
-            return Vec::new();
-        }
-        if let Some(problem) = &self.sync.problem {
-            return vec![format!("Sync couldn't start: {problem}")];
-        }
-        let Some(service) = &self.sync.service else {
-            return vec!["This workspace doesn't sync.".to_string()];
-        };
-        let mut lines = vec![format!("This device: {}", service.device())];
-        if self.sync.devices.is_empty() {
-            lines.push("No other device of this workspace found on this network yet.".to_string());
-        } else {
-            let devices: Vec<String> = self.sync.devices.iter().map(ToString::to_string).collect();
-            lines.push(format!("Syncing with {}.", devices.join(", ")));
-        }
-        if let Some((device, refusal)) = &self.sync.refused {
-            lines.push(refusal_line(*device, refusal));
-        }
-        lines
-    }
-
     /// The switch of Settings › Sync: remembered on this device, and
     /// applied at once.
-    fn set_sync_on(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_sync_on(&mut self, on: bool, cx: &mut Context<Self>) {
         self.sync.on = on;
         if on {
             self.start_sync(cx);
@@ -268,22 +362,43 @@ impl Editor {
     }
 }
 
-/// What Settings › Sync says of a refused device.
-fn refusal_line(device: DeviceId, refusal: &Refusal) -> String {
-    match refusal {
-        Refusal::NotThisWorkspace | Refusal::Packet(SyncPacketError::NotThisWorkspace) => {
-            format!("{device} belongs to another workspace: it isn't synced with.")
-        }
-        Refusal::OtherProtocol
-        | Refusal::Packet(SyncPacketError::NewerFormat(_))
-        | Refusal::Packet(SyncPacketError::NewerLayout(_)) => {
-            format!("{device} has a newer Atelier: update Atelier to sync with it.")
-        }
-        Refusal::Packet(SyncPacketError::OlderLayout(_)) => {
-            format!("{device} has an older Atelier: update it to sync with this device.")
-        }
-        Refusal::Packet(_) => format!("{device} sent changes that couldn't be read."),
+/// The computer's name, as its system shows it ("MacBook Pro"), or
+/// "This computer" if it can't be read.
+fn computer_name() -> String {
+    let name = system_computer_name().unwrap_or_default();
+    let name = name.trim();
+    if name.is_empty() {
+        "This computer".to_string()
+    } else {
+        name.to_string()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn system_computer_name() -> Option<String> {
+    let output = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn system_computer_name() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+}
+
+#[cfg(target_os = "windows")]
+fn system_computer_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn system_computer_name() -> Option<String> {
+    None
 }
 
 #[cfg(test)]
@@ -313,6 +428,7 @@ mod tests {
             editor.start_sync(cx);
             assert!(editor.sync.service.is_none());
             assert_eq!(editor.sync_status(), vec!["This workspace doesn't sync."]);
+            assert_eq!(editor.sync_summary(), None);
         });
     }
 
@@ -322,6 +438,19 @@ mod tests {
         editor.update(cx, |editor, cx| {
             editor.set_sync_on(false, cx);
             assert!(editor.sync_status().is_empty());
+            assert_eq!(editor.sync_summary(), None);
         });
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::computer_name;
+
+    #[test]
+    fn this_computer_always_has_a_name() {
+        let name = computer_name();
+        assert!(!name.is_empty());
+        assert_eq!(name, name.trim());
     }
 }
