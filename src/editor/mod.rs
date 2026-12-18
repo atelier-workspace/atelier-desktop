@@ -162,6 +162,7 @@ mod sidebar_folds;
 mod sidebar_keyboard;
 mod sidebar_motion;
 mod sidebar_pills;
+mod sync;
 mod tab_bar;
 mod table;
 mod table_blocks;
@@ -658,6 +659,8 @@ pub struct Editor {
     linked_images_from_web: bool,
     /// The device's preference: linked images keep their full size.
     keep_full_size_images: bool,
+    /// Sync with the workspace's other devices on this network (ADR 0083).
+    sync: sync::DeviceSync,
     /// The equation field (Cmd+Shift+E, or a click on an equation), when
     /// open: it then receives the keyboard.
     equation_editor: Option<EquationEditor>,
@@ -1044,6 +1047,7 @@ impl Editor {
             image_link_editor: None,
             web_images: linked_images::WebImages::default(),
             linked_images_from_web: true,
+            sync: sync::DeviceSync::default(),
             keep_full_size_images: false,
             equation_editor: None,
             date_editor: None,
@@ -1247,6 +1251,8 @@ impl Editor {
             return;
         }
         self.closing_steps_done = true;
+        // Nothing more is received while the workspace closes.
+        self.stop_sync();
         self.save_tabs();
         self.close_workspace(cx);
     }
@@ -1312,12 +1318,18 @@ impl Editor {
     fn save_now(&mut self) {
         self.save_task = None;
         let started = Instant::now();
+        let had_changes = self.workspace.has_unsaved_changes();
         let result = self.workspace.save_changes();
         if let Some(test) = &self.typing_test {
             test.borrow_mut().save_times.push(started.elapsed());
         }
         match result {
-            Ok(()) => self.unsaved_since = None,
+            Ok(()) => {
+                self.unsaved_since = None;
+                if had_changes {
+                    self.sync.changes_saved();
+                }
+            }
             Err(error) => self.show_notice(format!(
                 "your changes couldn't be saved ({error}): Atelier tries again at the next change"
             )),

@@ -48,6 +48,7 @@ enum SettingsSection {
     Export,
     Backups,
     LinkedImages,
+    Sync,
     Updates,
     About,
 }
@@ -68,6 +69,7 @@ impl SettingsSection {
             SettingsSection::LinkedImages => {
                 "Linked images web load keep full size copies original"
             }
+            SettingsSection::Sync => "Sync devices network computer other share",
             SettingsSection::Updates => "Updates update version automatic release",
             SettingsSection::About => "About version Atelier workspace format",
         }
@@ -127,6 +129,7 @@ impl Editor {
         self.use_saved_board_options(&preferences);
         self.linked_images_from_web = preferences.linked_images_from_web;
         self.keep_full_size_images = preferences.keep_full_size_images;
+        self.sync.on = preferences.sync_on_local_network;
         self.preferences_file = Some(preferences_file);
     }
 
@@ -291,6 +294,7 @@ impl Editor {
             SettingsSection::Export,
             SettingsSection::Backups,
             SettingsSection::LinkedImages,
+            SettingsSection::Sync,
             SettingsSection::Updates,
             SettingsSection::About,
         ]
@@ -365,6 +369,9 @@ impl Editor {
             })
             .when(show(SettingsSection::LinkedImages), |rows| {
                 rows.child(self.render_linked_image_rows(cx))
+            })
+            .when(show(SettingsSection::Sync), |rows| {
+                rows.child(self.render_sync_rows(cx))
             })
             .when(show(SettingsSection::Updates), |rows| {
                 rows.children(self.render_updates_rows(cx))

@@ -251,6 +251,8 @@ fn open_editor_window_after_update(
                         editor.use_tabs_file(tabs_file, cx);
                     }
                     editor.start_backups(cx);
+                    // After the preferences: they may turn it off.
+                    editor.start_sync(cx);
                     editor.use_reminder_scheduler(std::rc::Rc::new(reminders::SystemReminders));
                     if std::env::args().any(|arg| arg == "--stress-whiteboard") {
                         editor.open_first_whiteboard(cx);

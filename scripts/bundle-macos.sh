@@ -94,6 +94,10 @@ cat > "${app}/Contents/Info.plist" << PLIST
     <key>CFBundleVersion</key><string>${version}</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- Sync on the local network (ADR 0083 §9): why macOS asks, and the
+         service the devices announce themselves under. -->
+    <key>NSLocalNetworkUsageDescription</key><string>Atelier finds your workspace's other devices on this network to sync your pages with them.</string>
+    <key>NSBonjourServices</key><array><string>_atelier-sync._udp</string></array>
     ${icon_plist_entry}
 </dict>
 </plist>

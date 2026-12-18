@@ -30,6 +30,7 @@ const BOARD_ARROW_ROUTE_NAME: &str = "whiteboard_new_arrows";
 const SIDE_PANEL_WIDTH_NAME: &str = "side_panel_width";
 const LINKED_IMAGES_FROM_WEB_NAME: &str = "linked_images_from_web";
 const KEEP_FULL_SIZE_IMAGES_NAME: &str = "keep_full_size_images";
+const SYNC_ON_LOCAL_NETWORK_NAME: &str = "sync_on_local_network";
 
 /// What the user chose for this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,9 @@ pub struct DevicePreferences {
     /// Whether a linked image keeps its full-size copy as soon as it is
     /// loaded (off by default, ADR 0080).
     pub keep_full_size_images: bool,
+    /// Whether the workspace syncs with its other devices on this network
+    /// (on by default, ADR 0083 §8).
+    pub sync_on_local_network: bool,
 }
 
 /// The options of the whiteboards (ADR 0071).
@@ -122,6 +126,7 @@ impl Default for DevicePreferences {
             board_options: BoardOptions::default(),
             linked_images_from_web: true,
             keep_full_size_images: false,
+            sync_on_local_network: true,
         }
     }
 }
@@ -181,6 +186,11 @@ impl DevicePreferences {
                     "off" => preferences.keep_full_size_images = false,
                     _ => {}
                 },
+                SYNC_ON_LOCAL_NETWORK_NAME => match value.trim() {
+                    "on" => preferences.sync_on_local_network = true,
+                    "off" => preferences.sync_on_local_network = false,
+                    _ => {}
+                },
                 SIDE_PANEL_WIDTH_NAME => {
                     if let Ok(width) = value.trim().parse() {
                         preferences.side_panel_width = Some(width);
@@ -197,7 +207,8 @@ impl DevicePreferences {
             "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
              {AUTOMATIC_UPDATES_NAME} = {}\n{ARROWS_SNAP_NAME} = {}\n\
              {BOARD_PAGES_OPEN_NAME} = {}\n{BOARD_ARROW_ROUTE_NAME} = {}\n\
-             {LINKED_IMAGES_FROM_WEB_NAME} = {}\n{KEEP_FULL_SIZE_IMAGES_NAME} = {}\n",
+             {LINKED_IMAGES_FROM_WEB_NAME} = {}\n{KEEP_FULL_SIZE_IMAGES_NAME} = {}\n\
+             {SYNC_ON_LOCAL_NETWORK_NAME} = {}\n",
             self.tint.storage_key(),
             self.appearance.storage_key(),
             self.window_buttons_side.storage_key(),
@@ -215,6 +226,11 @@ impl DevicePreferences {
                 "off"
             },
             if self.keep_full_size_images {
+                "on"
+            } else {
+                "off"
+            },
+            if self.sync_on_local_network {
                 "on"
             } else {
                 "off"
@@ -476,6 +492,19 @@ mod tests {
         assert!(
             unreadable.linked_images_from_web,
             "an unknown word keeps the default"
+        );
+    }
+
+    #[test]
+    fn sync_is_on_by_default_and_turning_it_off_is_remembered() {
+        assert!(DevicePreferences::default().sync_on_local_network);
+        let preferences = DevicePreferences {
+            sync_on_local_network: false,
+            ..DevicePreferences::default()
+        };
+        assert_eq!(
+            DevicePreferences::from_text(&preferences.to_text()),
+            preferences
         );
     }
 }

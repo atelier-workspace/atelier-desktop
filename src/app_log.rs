@@ -160,7 +160,9 @@ impl Log for FileLogger {
             return;
         }
         let message = record.args().to_string();
-        if is_closed_window_noise(record.target(), &message) {
+        if is_closed_window_noise(record.target(), &message)
+            || is_network_chatter(record.target(), record.level())
+        {
             return;
         }
         let line = log_line(SystemTime::now(), record.level(), record.target(), &message);
@@ -185,6 +187,35 @@ impl Log for FileLogger {
 /// out, so other errors of GPUI's windows are still written.
 fn is_closed_window_noise(target: &str, message: &str) -> bool {
     target == "gpui::window" && message == "window not found"
+}
+
+/// The libraries sync runs on (ADR 0083): they describe every packet and
+/// every mDNS answer, hundreds of lines a minute. Only their warnings and
+/// errors are kept; what sync does is logged by the app (`sync: …`).
+const NETWORK_LIBRARIES: [&str; 11] = [
+    "iroh",
+    "swarm_discovery",
+    "noq",
+    "acto",
+    "igd_next",
+    "hyper_util",
+    "portmapper",
+    "netwatch",
+    "hickory",
+    "rustls",
+    "tracing",
+];
+
+/// Whether a record is a network library's chatter (see
+/// [`NETWORK_LIBRARIES`]).
+fn is_network_chatter(target: &str, level: Level) -> bool {
+    level > Level::Warn
+        && NETWORK_LIBRARIES.iter().any(|library| {
+            target == *library
+                || target
+                    .strip_prefix(library)
+                    .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('_'))
+        })
 }
 
 /// One line of the log: the time, the level, where it comes from, the
@@ -237,6 +268,17 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn the_network_libraries_keep_only_their_warnings() {
+        assert!(is_network_chatter("iroh::socket", Level::Debug));
+        assert!(is_network_chatter("iroh_mdns_address_lookup", Level::Info));
+        assert!(is_network_chatter("swarm_discovery::sender", Level::Debug));
+        assert!(!is_network_chatter("iroh::socket", Level::Warn));
+        assert!(!is_network_chatter("atelier::editor::sync", Level::Info));
+        // Only whole names: a library whose name starts the same is kept.
+        assert!(!is_network_chatter("irohmatic", Level::Info));
+    }
 
     #[test]
     fn a_window_told_it_is_inactive_after_closing_is_not_logged() {
