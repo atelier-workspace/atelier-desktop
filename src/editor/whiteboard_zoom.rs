@@ -7,6 +7,9 @@
 //! - The slider goes from the closest to the farthest zoom on a logarithmic
 //!   scale, so zooming out takes as much room as zooming in, and it snaps
 //!   to 100 %. It zooms around the middle of the free part of the window.
+//! - The + and - keys zoom in and out by steps
+//!   ([`theme::WHITEBOARD_ZOOM_STEPS`]), 0 back to 100 %, around the same
+//!   middle.
 //! - The board centre (`Whiteboard::centre`, in the core: the middle of the
 //!   part holding the most cards) is marked by a small cross in the accent
 //!   colour. Going back to it glides there at 100 %.
@@ -138,6 +141,34 @@ fn zoom_at_slider_share(share: f32) -> f32 {
     closest * (farthest / closest).powf(share)
 }
 
+/// Which way a press of + or - zooms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ZoomStep {
+    In,
+    Out,
+}
+
+/// The zoom one step from `zoom` (see [`theme::WHITEBOARD_ZOOM_STEPS`]): the
+/// next step closer in or farther out, or the last one when there is none.
+/// A zoom between two steps (after a pinch) goes to the next one, not past
+/// it.
+fn stepped_zoom(zoom: f32, step: ZoomStep) -> f32 {
+    let steps = theme::WHITEBOARD_ZOOM_STEPS;
+    // A zoom a hair off a step counts as on it.
+    let tolerance = 1e-3 * zoom;
+    match step {
+        ZoomStep::In => steps
+            .into_iter()
+            .find(|&next| next > zoom + tolerance)
+            .unwrap_or(steps[steps.len() - 1]),
+        ZoomStep::Out => steps
+            .into_iter()
+            .rev()
+            .find(|&next| next < zoom - tolerance)
+            .unwrap_or(steps[0]),
+    }
+}
+
 /// The zoom as the menu writes it: "100%".
 fn zoom_label(zoom: f32) -> String {
     format!("{}%", (zoom * 100.).round())
@@ -233,7 +264,7 @@ impl Editor {
 
     /// Sets the board's zoom, keeping the middle of the free part of the
     /// view where it is. Stops a glide.
-    fn set_whiteboard_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+    pub(super) fn set_whiteboard_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let Some(view_size) = self
             .pane
             .whiteboard
@@ -251,6 +282,15 @@ impl Editor {
         view.camera = Camera::centred_on(focus_point, zoom, focus);
         view.zoom_menu.glide = None;
         cx.notify();
+    }
+
+    /// Zooms one step in or out (+ or -), around the middle of the free
+    /// part of the view.
+    pub(super) fn zoom_board_by_step(&mut self, step: ZoomStep, cx: &mut Context<Self>) {
+        let Some(view) = &self.pane.whiteboard else {
+            return;
+        };
+        self.set_whiteboard_zoom(stepped_zoom(view.camera.zoom, step), cx);
     }
 
     /// Glides the view to the board centre, at 100 %.
@@ -518,7 +558,7 @@ impl Editor {
                     .rounded(px(8.))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::palette(cx).hover))
-                    .tooltip(tooltip::plain("Zoom to 100%"))
+                    .tooltip(tooltip::for_command(Box::new(super::ZoomBoardToFullSize)))
                     .child(zoom_label(zoom))
                     .on_click(cx.listener(|editor, _, _, cx| {
                         editor.set_whiteboard_zoom(1., cx);
@@ -699,6 +739,29 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_zoom_through_the_steps_and_stop_at_the_ends() {
+        assert_eq!(stepped_zoom(1., ZoomStep::In), 1.5);
+        assert_eq!(stepped_zoom(1., ZoomStep::Out), 0.75);
+        // Between two steps, after a pinch: the next one, not past it.
+        assert_eq!(stepped_zoom(1.2, ZoomStep::In), 1.5);
+        assert_eq!(stepped_zoom(1.2, ZoomStep::Out), 1.);
+        // A hair off a step counts as on it.
+        assert_eq!(stepped_zoom(0.9999, ZoomStep::In), 1.5);
+        let (closest, farthest) = theme::WHITEBOARD_ZOOM_RANGE;
+        assert_eq!(stepped_zoom(farthest, ZoomStep::In), farthest);
+        assert_eq!(stepped_zoom(closest, ZoomStep::Out), closest);
+    }
+
+    #[test]
+    fn the_steps_stay_in_the_zoom_range_and_include_full_size() {
+        let steps = theme::WHITEBOARD_ZOOM_STEPS;
+        let (closest, farthest) = theme::WHITEBOARD_ZOOM_RANGE;
+        assert_eq!((steps[0], steps[steps.len() - 1]), (closest, farthest));
+        assert!(steps.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(steps.contains(&1.));
+    }
+
+    #[test]
     fn a_glide_goes_from_one_framing_to_the_other() {
         let focus = point(px(500.), px(300.));
         let glide = CameraGlide {
@@ -757,6 +820,73 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.pane.whiteboard.as_ref().unwrap().camera.zoom, 1.);
         });
+    }
+
+    fn zoom(editor: &gpui::Entity<Editor>, cx: &mut gpui::VisualTestContext) -> f32 {
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            editor.pane.whiteboard.as_ref().unwrap().camera.zoom
+        })
+    }
+
+    #[gpui::test]
+    fn plus_and_minus_zoom_by_steps_around_the_middle(cx: &mut TestAppContext) {
+        let haptics = crate::haptics::HapticRecorder::install(cx);
+        let (editor, cx) = open_cities(cx);
+        let middle_point = |editor: &gpui::Entity<Editor>, cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let view = editor.pane.whiteboard.as_ref().unwrap();
+                let size = view.canvas_bounds().unwrap().size;
+                let middle = editor.whiteboard_free_area(size).center();
+                view.camera.canvas_point_at(middle)
+            })
+        };
+        let before = middle_point(&editor, cx);
+        // `+` as a US or French keyboard types it: Shift and the `=` key.
+        cx.simulate_keystrokes("shift-=->+");
+        assert_eq!(zoom(&editor, cx), 1.5);
+        // As a German keyboard types it: a key of its own.
+        cx.simulate_keystrokes("+");
+        assert_eq!(zoom(&editor, cx), 2.);
+        cx.simulate_keystrokes("- - -");
+        assert_eq!(zoom(&editor, cx), 0.75);
+        let after = middle_point(&editor, cx);
+        assert!((after.x - before.x).abs() < 1e-2 && (after.y - before.y).abs() < 1e-2);
+        cx.simulate_keystrokes("0");
+        assert_eq!(zoom(&editor, cx), 1.);
+        assert!(haptics.played().is_empty(), "the keys zoom without a click");
+    }
+
+    #[gpui::test]
+    fn the_zoom_keys_follow_a_french_keyboard(cx: &mut TestAppContext) {
+        let (editor, cx) = open_cities(cx);
+        cx.update(|_, cx| {
+            crate::commands::bind_keys_for(
+                &crate::commands::french_azerty(gpui::OperatingSystem::Mac),
+                cx,
+            )
+        });
+        cx.simulate_keystrokes("shift-=->+");
+        assert_eq!(zoom(&editor, cx), 1.5);
+        cx.simulate_keystrokes("-");
+        assert_eq!(zoom(&editor, cx), 1.);
+        cx.simulate_keystrokes("- -");
+        assert_eq!(zoom(&editor, cx), 0.5);
+        // 0 is typed on the `à` key, without Shift.
+        cx.simulate_keystrokes("à");
+        assert_eq!(zoom(&editor, cx), 1.);
+    }
+
+    #[gpui::test]
+    fn the_zoom_keys_type_in_a_field(cx: &mut TestAppContext) {
+        let (editor, cx) = open_cities(cx);
+        editor.update(cx, |editor, cx| editor.start_renaming_whiteboard(cx));
+        cx.simulate_input("-+0");
+        assert_eq!(zoom(&editor, cx), 1.);
+        let title = editor.read_with(cx, |editor, _| {
+            editor.whiteboard_field().unwrap().text().to_string()
+        });
+        assert!(title.ends_with("-+0"), "{title}");
     }
 
     #[gpui::test]

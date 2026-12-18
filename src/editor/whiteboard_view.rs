@@ -7,10 +7,10 @@
 //! floating one covers it. Its title, its toolbar and the top bar (with the
 //! path) stay in the part right of a pinned sidebar.
 //!
-//! This file holds the view itself: its state, its framing (scrolling
-//! moves around, pinching or Cmd with the scroll wheel zooms around the
-//! pointer; each board's framing is remembered for the session), its title
-//! and its canvas. The rest is beside it:
+//! This file holds the view itself: its state, its framing (see
+//! [`board_scroll`]: a trackpad's scrolling moves around, a mouse wheel,
+//! pinching or Cmd with scrolling zooms around the pointer; each board's
+//! framing is remembered for the session), its title and its canvas. The rest is beside it:
 //!
 //! - `whiteboard_gestures`: what the mouse does (select, move, resize,
 //!   draw);
@@ -40,9 +40,9 @@ use atelier_core::{
     PageCaret, SceneId, ShapeForm, StrokeTool, Whiteboard,
 };
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, ExternalPaths, MouseButton, MouseDownEvent,
-    PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div, point, prelude::*,
-    px,
+    AnyElement, Bounds, Context, CursorStyle, ExternalPaths, Modifiers, MouseButton,
+    MouseDownEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div,
+    point, prelude::*, px,
 };
 
 use super::Editor;
@@ -56,7 +56,7 @@ use super::whiteboard_menu::SelectionMenu;
 use super::whiteboard_strokes::DrawnBoard;
 use super::whiteboard_text::BoardTextEditing;
 use super::whiteboard_tools::{BoardPopover, BoardTool};
-use super::whiteboard_zoom::{ZoomMenu, board_centre_cross};
+use super::whiteboard_zoom::{ZoomMenu, ZoomStep, board_centre_cross};
 use super::{SCROLL_TEST_FRAMES, SCROLL_TEST_STEP};
 use crate::theme;
 
@@ -66,6 +66,55 @@ const PIXELS_PER_SCROLL_LINE: f32 = 40.;
 /// How fast Cmd+scroll zooms: the zoom is multiplied by `e` to the power of
 /// this times the pixels scrolled.
 const SCROLL_ZOOM_SPEED: f32 = 0.01;
+
+/// How much one notch of a mouse wheel zooms: the zoom is multiplied by
+/// this for each line scrolled.
+const WHEEL_ZOOM_PER_LINE: f32 = 1.15;
+
+/// What a scroll does to a board.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BoardScroll {
+    /// Moves the view by these pixels: the canvas follows the fingers.
+    Pan(Point<f32>),
+    /// Zooms by this factor around the pointer.
+    Zoom(f32),
+}
+
+/// What a scroll of `delta` with `modifiers` held does to a board.
+///
+/// A trackpad (and a Magic Mouse) scrolls by pixels: it moves around, and
+/// zooms with Cmd. A mouse wheel scrolls by lines, so the two can be told
+/// apart: the wheel zooms, Shift+wheel (or a wheel tilted sideways) moves
+/// sideways, Option+wheel moves up and down, Cmd+wheel zooms too.
+fn board_scroll(delta: ScrollDelta, modifiers: Modifiers) -> BoardScroll {
+    match delta {
+        ScrollDelta::Pixels(pixels) => {
+            if modifiers.platform {
+                BoardScroll::Zoom((f32::from(pixels.y) * SCROLL_ZOOM_SPEED).exp())
+            } else {
+                BoardScroll::Pan(point(f32::from(pixels.x), f32::from(pixels.y)))
+            }
+        }
+        ScrollDelta::Lines(lines) => {
+            let sideways_only = lines.y == 0. && lines.x != 0.;
+            if modifiers.platform {
+                BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE.powf(lines.y))
+            } else if modifiers.shift || sideways_only {
+                // macOS already turns Shift+wheel into a sideways scroll;
+                // other systems may not.
+                let sideways = if lines.x != 0. { lines.x } else { lines.y };
+                BoardScroll::Pan(point(sideways * PIXELS_PER_SCROLL_LINE, 0.))
+            } else if modifiers.alt {
+                BoardScroll::Pan(point(
+                    lines.x * PIXELS_PER_SCROLL_LINE,
+                    lines.y * PIXELS_PER_SCROLL_LINE,
+                ))
+            } else {
+                BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE.powf(lines.y))
+            }
+        }
+    }
+}
 
 /// What part of a board the window shows: the canvas point at the view's
 /// top-left corner, and the zoom (1 is 100 %).
@@ -184,6 +233,9 @@ pub(super) struct WhiteboardView {
     pub(super) tool: BoardTool,
     /// What the held button is doing.
     pub(super) gesture: Option<BoardGesture>,
+    /// Whether Space is held: a press then moves the board (see
+    /// `whiteboard_panning`).
+    pub(super) space_held: bool,
     /// The board as the gesture going on changes it, drawn instead of the
     /// workspace's.
     preview: Option<Rc<Whiteboard>>,
@@ -360,6 +412,7 @@ impl WhiteboardView {
             camera,
             tool: BoardTool::default(),
             gesture: None,
+            space_held: false,
             preview: None,
             preview_version: 0,
             pointer: None,
@@ -423,8 +476,8 @@ impl Editor {
             && self.confirmation.is_none()
     }
 
-    /// The actions that take a tool of the board by its letter, and the one
-    /// that frames the selection.
+    /// The actions that take a tool of the board by its letter, the one
+    /// that frames the selection, and those that zoom by steps.
     pub(super) fn with_board_tool_actions(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let straight_line = |has_head| BoardTool::Arrow {
             route: ConnectorRoute::Straight,
@@ -467,6 +520,17 @@ impl Editor {
         .on_action(cx.listener(|editor, _: &super::FrameSelection, _, cx| {
             editor.focus_board_selection(cx);
         }))
+        .on_action(cx.listener(|editor, _: &super::ZoomInOnBoard, _, cx| {
+            editor.zoom_board_by_step(ZoomStep::In, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::ZoomOutOnBoard, _, cx| {
+            editor.zoom_board_by_step(ZoomStep::Out, cx);
+        }))
+        .on_action(
+            cx.listener(|editor, _: &super::ZoomBoardToFullSize, _, cx| {
+                editor.set_whiteboard_zoom(1., cx);
+            }),
+        )
     }
 
     /// Whether a whiteboard fills the window instead of a page.
@@ -589,7 +653,9 @@ impl Editor {
 
     // --- The mouse ------------------------------------------------------------
 
-    /// Scrolling moves around; Cmd+scroll zooms around the pointer.
+    /// Scrolling moves around or zooms around the pointer (see
+    /// [`board_scroll`]). Over a selected document, it scrolls its content
+    /// first.
     fn on_whiteboard_scroll(
         &mut self,
         event: &ScrollEvent,
@@ -606,13 +672,6 @@ impl Editor {
         let Some(bounds) = view.canvas_bounds.get() else {
             return;
         };
-        let delta = match event.delta {
-            ScrollDelta::Pixels(delta) => point(f32::from(delta.x), f32::from(delta.y)),
-            ScrollDelta::Lines(lines) => point(
-                lines.x * PIXELS_PER_SCROLL_LINE,
-                lines.y * PIXELS_PER_SCROLL_LINE,
-            ),
-        };
         view.zoom_menu.stop_glide();
         let zoom = view.camera.zoom;
         let content_under_pointer = view
@@ -622,17 +681,30 @@ impl Editor {
             // A document's content scrolls once it is selected, alone:
             // moving over the board never stops on one.
             .filter(|element| view.selected == [*element]);
-        if event.modifiers.platform {
-            let factor = (delta.y * SCROLL_ZOOM_SPEED).exp();
-            let pitch_before = DotSpacing::at_zoom(view.camera.zoom).pitch;
-            view.camera.zoom_around(factor, event.position, bounds);
-            tick_on_new_dot_spacing(pitch_before, view.camera.zoom, cx);
-        } else {
-            let scrolled = content_under_pointer.is_some_and(|element| {
-                view.scroll_content(element, point(delta.x / zoom, delta.y / zoom))
+        // A document's content scrolls with the fingers or the wheel,
+        // never with Cmd (which zooms).
+        let content_delta = match event.delta {
+            ScrollDelta::Pixels(delta) => point(f32::from(delta.x), f32::from(delta.y)),
+            ScrollDelta::Lines(lines) => point(
+                lines.x * PIXELS_PER_SCROLL_LINE,
+                lines.y * PIXELS_PER_SCROLL_LINE,
+            ),
+        };
+        let scrolled = !event.modifiers.platform
+            && content_under_pointer.is_some_and(|element| {
+                view.scroll_content(
+                    element,
+                    point(content_delta.x / zoom, content_delta.y / zoom),
+                )
             });
-            if !scrolled {
-                view.camera.pan(delta);
+        if !scrolled {
+            match board_scroll(event.delta, event.modifiers) {
+                BoardScroll::Pan(delta) => view.camera.pan(delta),
+                BoardScroll::Zoom(factor) => {
+                    let pitch_before = DotSpacing::at_zoom(view.camera.zoom).pitch;
+                    view.camera.zoom_around(factor, event.position, bounds);
+                    tick_on_new_dot_spacing(pitch_before, view.camera.zoom, cx);
+                }
             }
         }
         // The canvas takes every gesture: never a swipe between documents.
@@ -724,6 +796,21 @@ impl Editor {
                     window.focus(&editor.focus_handle, cx);
                     editor.on_board_right_mouse_down(event, cx);
                 }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|editor, event: &MouseDownEvent, window, cx| {
+                    window.focus(&editor.focus_handle, cx);
+                    editor.start_board_pan(MouseButton::Middle, event.position, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|editor, _, _, cx| editor.finish_board_pan(MouseButton::Middle, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|editor, _, _, cx| editor.finish_board_pan(MouseButton::Middle, cx)),
             )
             .on_scroll(cx.listener(|editor, event: &ScrollEvent, window, cx| {
                 editor.with_pane(false, |editor| {
@@ -831,7 +918,10 @@ fn render_marquee(view: &WhiteboardView, cx: &gpui::App) -> Option<AnyElement> {
 
 /// Plays a light click under the fingers when zooming to `zoom` changed
 /// the spacing of the dots from `pitch_before`: the grid stepped to a finer
-/// or a coarser one. Only the trackpad's gestures zoom through here.
+/// or a coarser one. Only the gestures that zoom smoothly (pinching,
+/// scrolling, the wheel) zoom through here: the system plays nothing
+/// without a finger on the trackpad. The keys and the slider zoom by steps,
+/// with no click.
 fn tick_on_new_dot_spacing(pitch_before: f32, zoom: f32, cx: &gpui::App) {
     if DotSpacing::at_zoom(zoom).pitch != pitch_before {
         crate::haptics::perform(crate::haptics::HapticFeedback::GridStep, cx);
@@ -1026,6 +1116,60 @@ pub(super) mod tests {
         assert_eq!(camera.origin, CanvasPoint::new(-5., 10.));
     }
 
+    fn lines(sideways: f32, vertical: f32) -> ScrollDelta {
+        ScrollDelta::Lines(point(sideways, vertical))
+    }
+
+    fn pixels(sideways: f32, vertical: f32) -> ScrollDelta {
+        ScrollDelta::Pixels(point(px(sideways), px(vertical)))
+    }
+
+    #[test]
+    fn a_trackpad_moves_around_and_zooms_with_cmd() {
+        assert_eq!(
+            board_scroll(pixels(3., -7.), Modifiers::none()),
+            BoardScroll::Pan(point(3., -7.))
+        );
+        assert_eq!(
+            board_scroll(pixels(0., 50.), Modifiers::command()),
+            BoardScroll::Zoom((50. * SCROLL_ZOOM_SPEED).exp())
+        );
+    }
+
+    #[test]
+    fn a_mouse_wheel_zooms_in_when_rolled_up_and_out_when_rolled_down() {
+        assert_eq!(
+            board_scroll(lines(0., 1.), Modifiers::none()),
+            BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE)
+        );
+        assert_eq!(
+            board_scroll(lines(0., -2.), Modifiers::none()),
+            BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE.powi(-2))
+        );
+        assert_eq!(
+            board_scroll(lines(0., 1.), Modifiers::command()),
+            BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE)
+        );
+    }
+
+    #[test]
+    fn shift_with_the_wheel_moves_sideways() {
+        let sideways = BoardScroll::Pan(point(PIXELS_PER_SCROLL_LINE, 0.));
+        // As the system leaves it, or already turned sideways (macOS).
+        assert_eq!(board_scroll(lines(0., 1.), Modifiers::shift()), sideways);
+        assert_eq!(board_scroll(lines(1., 0.), Modifiers::shift()), sideways);
+        // A wheel tilted sideways, without Shift.
+        assert_eq!(board_scroll(lines(1., 0.), Modifiers::none()), sideways);
+    }
+
+    #[test]
+    fn option_with_the_wheel_moves_up_and_down() {
+        assert_eq!(
+            board_scroll(lines(0., -1.), Modifiers::alt()),
+            BoardScroll::Pan(point(0., -PIXELS_PER_SCROLL_LINE))
+        );
+    }
+
     // --- In the window ----------------------------------------------------
 
     /// A page "Notes" ("Hello" under its title), and a board "Board"
@@ -1074,6 +1218,93 @@ pub(super) mod tests {
         editor.update(cx, |editor, cx| editor.open_document(board, cx));
         cx.run_until_parked();
         (editor, cx, [board, cities[0], cities[1], cities[2]])
+    }
+
+    fn camera(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Camera {
+        editor.read_with(cx, |editor, _| editor.board_in_any_pane().unwrap().camera)
+    }
+
+    fn scroll(
+        position: Point<Pixels>,
+        delta: ScrollDelta,
+        modifiers: Modifiers,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta,
+            modifiers,
+            touch_phase: TouchPhase::Moved,
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_mouse_wheel_zooms_around_the_pointer(cx: &mut TestAppContext) {
+        let haptics = crate::haptics::HapticRecorder::install(cx);
+        let (editor, cx, _) = open_cities(cx);
+        let bounds = cx.debug_bounds("whiteboard-canvas").unwrap();
+        let pointer = bounds.origin + point(px(500.), px(400.));
+        let under_pointer = camera(&editor, cx).to_canvas(pointer, bounds);
+        // Rolled up, notch by notch, until the dots change spacing.
+        for _ in 0..6 {
+            scroll(pointer, lines(0., 1.), Modifiers::none(), cx);
+        }
+        let zoomed = camera(&editor, cx);
+        assert!((zoomed.zoom - WHEEL_ZOOM_PER_LINE.powi(6)).abs() < 1e-4);
+        let still_under = zoomed.to_canvas(pointer, bounds);
+        assert!((still_under.x - under_pointer.x).abs() < 1e-2);
+        assert!((still_under.y - under_pointer.y).abs() < 1e-2);
+        assert!(
+            haptics
+                .played()
+                .contains(&crate::haptics::HapticFeedback::GridStep),
+            "the same light click as a pinch"
+        );
+        // Rolled down, back where it was.
+        for _ in 0..6 {
+            scroll(pointer, lines(0., -1.), Modifiers::none(), cx);
+        }
+        assert!((camera(&editor, cx).zoom - 1.).abs() < 1e-4);
+    }
+
+    #[gpui::test]
+    fn the_mouse_wheel_never_zooms_past_the_zoom_range(cx: &mut TestAppContext) {
+        let (editor, cx, _) = open_cities(cx);
+        let middle = cx.debug_bounds("whiteboard-canvas").unwrap().center();
+        scroll(middle, lines(0., 200.), Modifiers::none(), cx);
+        assert_eq!(camera(&editor, cx).zoom, theme::WHITEBOARD_ZOOM_RANGE.1);
+        scroll(middle, lines(0., -400.), Modifiers::none(), cx);
+        assert_eq!(camera(&editor, cx).zoom, theme::WHITEBOARD_ZOOM_RANGE.0);
+    }
+
+    #[gpui::test]
+    fn the_trackpad_still_moves_around_without_zooming(cx: &mut TestAppContext) {
+        let (editor, cx, _) = open_cities(cx);
+        let middle = cx.debug_bounds("whiteboard-canvas").unwrap().center();
+        let before = camera(&editor, cx);
+        scroll(middle, pixels(-30., 40.), Modifiers::none(), cx);
+        let after = camera(&editor, cx);
+        assert_eq!(after.zoom, before.zoom);
+        assert_eq!(
+            after.origin,
+            CanvasPoint::new(before.origin.x + 30., before.origin.y - 40.)
+        );
+    }
+
+    #[gpui::test]
+    fn shift_with_the_wheel_moves_the_board_sideways(cx: &mut TestAppContext) {
+        let (editor, cx, _) = open_cities(cx);
+        let middle = cx.debug_bounds("whiteboard-canvas").unwrap().center();
+        let before = camera(&editor, cx);
+        scroll(middle, lines(0., -1.), Modifiers::shift(), cx);
+        let after = camera(&editor, cx);
+        assert_eq!(after.zoom, before.zoom);
+        assert_eq!(
+            after.origin,
+            CanvasPoint::new(before.origin.x + PIXELS_PER_SCROLL_LINE, before.origin.y)
+        );
     }
 
     #[gpui::test]

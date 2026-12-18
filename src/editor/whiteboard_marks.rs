@@ -14,8 +14,8 @@ use std::time::Instant;
 
 use atelier_core::{CanvasPoint, CanvasRect, ElementId, ElementSide, SceneId, Whiteboard};
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Pixels, Point, Window, canvas, fill, outline,
-    point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Pixels, Point, Window, canvas, fill, outline, point,
+    prelude::*, px, size,
 };
 
 use super::Editor;
@@ -73,12 +73,13 @@ impl BoardMarks {
 }
 
 impl Editor {
-    /// The closed hand, wherever the pointer goes during a drag.
+    /// The hand, wherever the pointer goes: closed during a drag, open
+    /// while Space is held (see `board_hand_cursor`).
     pub(super) fn render_board_drag_cursor(&self) -> Option<impl IntoElement> {
-        self.drags_on_board().then(|| {
+        self.board_hand_cursor().map(|hand| {
             canvas(
                 |_, _, _| {},
-                |_, _, window, _| window.set_window_cursor_style(CursorStyle::ClosedHand),
+                move |_, _, window, _| window.set_window_cursor_style(hand),
             )
             .absolute()
             .size_full()

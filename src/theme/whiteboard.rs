@@ -35,6 +35,9 @@ pub const WHITEBOARD_CENTRE_CROSS_SIZE: f32 = 9.;
 
 /// Closest and farthest zoom of a whiteboard.
 pub const WHITEBOARD_ZOOM_RANGE: (f32, f32) = (0.1, 4.);
+/// The zooms the + and - keys go through, one step a press, from the
+/// closest to the farthest: round numbers, with 100 % among them.
+pub const WHITEBOARD_ZOOM_STEPS: [f32; 9] = [0.1, 0.25, 0.5, 0.75, 1., 1.5, 2., 3., 4.];
 /// Size of a document's card on a whiteboard, in canvas units: the core's,
 /// so a card sits on the dots.
 pub const WHITEBOARD_CARD_WIDTH: f32 = atelier_core::DOCUMENT_CARD_SIZE.width;
