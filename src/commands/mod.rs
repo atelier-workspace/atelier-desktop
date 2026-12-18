@@ -659,6 +659,15 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::FrameSelection),
         &[all("f")],
     ),
+    // Typed alone, `+` and `-` are the keys that type them, wherever they
+    // are (see `keyboard`); `0` keeps its place, like every digit.
+    board("Zoom in", || Box::new(editor::ZoomInOnBoard), &[all("+")]),
+    board("Zoom out", || Box::new(editor::ZoomOutOnBoard), &[all("-")]),
+    board(
+        "Zoom to 100%",
+        || Box::new(editor::ZoomBoardToFullSize),
+        &[all("0")],
+    ),
     board("Text tool", || Box::new(editor::TakeText), &[all("t")]),
     board("Square", || Box::new(editor::TakeRectangle), &[all("r")]),
     board("Circle", || Box::new(editor::TakeEllipse), &[all("o")]),

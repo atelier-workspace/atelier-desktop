@@ -347,6 +347,9 @@ actions!(
         TakeHighlighter,
         TakeEraser,
         FrameSelection,
+        ZoomInOnBoard,
+        ZoomOutOnBoard,
+        ZoomBoardToFullSize,
     ]
 );
 

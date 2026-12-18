@@ -56,7 +56,7 @@ use super::whiteboard_menu::SelectionMenu;
 use super::whiteboard_strokes::DrawnBoard;
 use super::whiteboard_text::BoardTextEditing;
 use super::whiteboard_tools::{BoardPopover, BoardTool};
-use super::whiteboard_zoom::{ZoomMenu, board_centre_cross};
+use super::whiteboard_zoom::{ZoomMenu, ZoomStep, board_centre_cross};
 use super::{SCROLL_TEST_FRAMES, SCROLL_TEST_STEP};
 use crate::theme;
 
@@ -476,8 +476,8 @@ impl Editor {
             && self.confirmation.is_none()
     }
 
-    /// The actions that take a tool of the board by its letter, and the one
-    /// that frames the selection.
+    /// The actions that take a tool of the board by its letter, the one
+    /// that frames the selection, and those that zoom by steps.
     pub(super) fn with_board_tool_actions(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let straight_line = |has_head| BoardTool::Arrow {
             route: ConnectorRoute::Straight,
@@ -520,6 +520,17 @@ impl Editor {
         .on_action(cx.listener(|editor, _: &super::FrameSelection, _, cx| {
             editor.focus_board_selection(cx);
         }))
+        .on_action(cx.listener(|editor, _: &super::ZoomInOnBoard, _, cx| {
+            editor.zoom_board_by_step(ZoomStep::In, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::ZoomOutOnBoard, _, cx| {
+            editor.zoom_board_by_step(ZoomStep::Out, cx);
+        }))
+        .on_action(
+            cx.listener(|editor, _: &super::ZoomBoardToFullSize, _, cx| {
+                editor.set_whiteboard_zoom(1., cx);
+            }),
+        )
     }
 
     /// Whether a whiteboard fills the window instead of a page.
