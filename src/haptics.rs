@@ -5,10 +5,13 @@
 //!
 //! - [`HapticFeedback::Alignment`]: while dragging (blocks, pages of the
 //!   sidebar, a board's cards, a table's rows), each time the blue drop line
-//!   or the lit-up drop target moves to a new place;
+//!   or the lit-up drop target moves to a new place, and each time the end
+//!   of a whiteboard's arrow snaps to another dot;
 //! - [`HapticFeedback::Navigation`]: when a trackpad swipe is armed, so
 //!   that lifting the fingers goes back or forward (see
-//!   `editor::navigation_gestures`).
+//!   `editor::navigation_gestures`);
+//! - [`HapticFeedback::GridStep`]: when zooming a whiteboard changes how
+//!   far apart its dots are, the lightest of the three.
 //!
 //! Only macOS plays them, and only on a Force Touch trackpad, while a finger
 //! touches it, with "Force Click and haptic feedback" on in the system
@@ -34,6 +37,9 @@ pub enum HapticFeedback {
     /// A swipe is armed: lifting the fingers now goes back or forward to
     /// another document.
     Navigation,
+    /// Zooming a whiteboard changed the spacing of its dots: a step of
+    /// the zoom, felt lightly so that a long pinch doesn't rattle.
+    GridStep,
 }
 
 /// What plays haptic feedback: the system's trackpad in the app, a
@@ -96,6 +102,8 @@ impl HapticPerformer for SystemHaptics {
         let pattern = match feedback {
             HapticFeedback::Alignment => NSHapticFeedbackPattern::Alignment,
             HapticFeedback::Navigation => NSHapticFeedbackPattern::LevelChange,
+            // "Generic", the softest pattern.
+            HapticFeedback::GridStep => NSHapticFeedbackPattern::Generic,
         };
         NSHapticFeedbackManager::defaultPerformer()
             .performFeedbackPattern_performanceTime(pattern, NSHapticFeedbackPerformanceTime::Now);

@@ -51,7 +51,7 @@ impl Editor {
 }
 
 /// A setting with a few choices side by side, the current one marked.
-fn choice_row<Value: Copy + PartialEq + 'static>(
+pub(super) fn choice_row<Value: Copy + PartialEq + 'static>(
     title: &'static str,
     description: &'static str,
     choices: [(&'static str, Value); 2],
@@ -67,6 +67,7 @@ fn choice_row<Value: Copy + PartialEq + 'static>(
             let choose = choose.clone();
             div()
                 .id((id, index))
+                .debug_selector(move || format!("{id}-{index}"))
                 .px(px(8.))
                 .py(px(2.))
                 .rounded(px(4.))
@@ -86,15 +87,24 @@ fn choice_row<Value: Copy + PartialEq + 'static>(
         .items_center()
         .justify_between()
         .gap(px(12.))
+        // The text wraps, so that a long description never pushes the
+        // choices out of the panel.
         .child(
-            div().child(title).child(
+            div().flex_1().min_w_0().child(title).child(
                 div()
                     .text_size(px(12.))
                     .text_color(theme::palette(cx).text_muted)
                     .child(description),
             ),
         )
-        .child(div().flex().items_center().gap(px(2.)).children(buttons))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .children(buttons),
+        )
 }
 
 /// The lines saying what the updater does or knows, for the version

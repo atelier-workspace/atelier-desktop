@@ -81,6 +81,23 @@ const POINTER_SHORTCUTS: &[(&str, &[&str])] = &[
         "Go forward",
         &["Swipe left with two fingers", "Mouse forward button"],
     ),
+    (
+        "Move around a whiteboard",
+        &[
+            "Scroll with two fingers",
+            "Space + drag",
+            "Drag with the middle button",
+        ],
+    ),
+    (
+        "Zoom a whiteboard",
+        &["Pinch", "Mouse wheel", "Cmd or Ctrl + scroll"],
+    ),
+    ("Move a whiteboard sideways", &["Shift + mouse wheel"]),
+    (
+        "Move a whiteboard up and down",
+        &["Option or Alt + mouse wheel"],
+    ),
 ];
 
 /// The list of shortcuts, while open.
@@ -152,16 +169,20 @@ impl Editor {
         cx.notify();
     }
 
-    /// Whether a screen covers the page: the list of shortcuts or the
-    /// export window (later the Settings page too). The page then takes no
+    /// Whether a screen covers the page: the list of shortcuts, the
+    /// history window or the export window (later the Settings page too). The page then takes no
     /// typing and no shortcut; Escape closes the screen.
     pub(super) fn screen_covers_the_page(&self) -> bool {
-        self.shortcuts_list.is_some() || self.export_dialog.is_some()
+        self.shortcuts_list.is_some()
+            || self.export_dialog.is_some()
+            // While a version is being named, its field takes the keys
+            // like any field (Backspace, Enter, Escape).
+            || (self.page_history.is_some() && self.page_history_name_field().is_none())
     }
 
     /// Escape on a screen covering the page: closes it.
     pub(super) fn close_covering_screen(&mut self, cx: &mut Context<Self>) {
-        if !self.close_shortcuts_list(cx) {
+        if !self.close_shortcuts_list(cx) && !self.close_page_history(cx) {
             self.close_export_dialog(cx);
         }
     }
@@ -367,6 +388,24 @@ mod tests {
         cx.simulate_input("!");
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.page().blocks[1].text, "text!", "typing works again");
+        });
+    }
+
+    #[gpui::test]
+    fn the_search_can_be_edited_and_emptied(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| editor.open_shortcuts_list(cx));
+        cx.run_until_parked();
+        cx.simulate_input("abc");
+        cx.simulate_keystrokes("backspace");
+        editor.read_with(cx, |editor, _| {
+            let query = editor.shortcuts_list.as_ref().unwrap().search_field.text();
+            assert_eq!(query, "ab");
+        });
+        cx.simulate_keystrokes("backspace backspace backspace");
+        editor.read_with(cx, |editor, _| {
+            let query = editor.shortcuts_list.as_ref().unwrap().search_field.text();
+            assert_eq!(query, "");
         });
     }
 

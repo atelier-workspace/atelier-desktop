@@ -1,19 +1,21 @@
 //! Inline objects in the text (ADR 0013, ADR 0014): page mentions
-//! (`@Page`), equations and dates, each stored by the core as one
+//! (`@Page`), scenes of whiteboards (ADR 0069), equations and dates, each stored by the core as one
 //! `INLINE_OBJECT_CHARACTER` with a mark saying what it is.
 //!
 //! The editor draws a mention as `@`, the page's icon and current title, an
 //! equation as the room of its formula (see `equation_render`; its LaTeX
 //! source when it can't be drawn), and a date as `@` and its label seen
-//! from today (`@Tomorrow`). The drawn text is
+//! from today (`@Tomorrow`). A scene is an icon, its board's title and its
+//! name (`Trip - First day`). The drawn text is
 //! then longer than the stored one: [`DisplayedText`] converts offsets
 //! between the two, for the cursor, clicks, the selection and the IME. A
-//! click on an object opens it: the page of a mention, the source field of
+//! click on an object opens it: the page of a mention, a scene on its
+//! board, the source field of
 //! an equation (`equation_editor`), the date panel (`date_editor`).
 
 use std::ops::Range;
 
-use atelier_core::{Block, CalendarDate, DocumentId, TextMark, TextStyle};
+use atelier_core::{Block, CalendarDate, DocumentId, SceneId, TextMark, TextStyle};
 use gpui::{Bounds, Pixels, Point, TextLayout, point};
 
 use super::Editor;
@@ -28,6 +30,11 @@ const MENTION_ICON_ROOM_EM: f32 = 1.15;
 pub(super) enum InlineObject {
     /// A mention of this page: a click opens it.
     Mention(DocumentId),
+    /// A scene: a click opens its board and glides to it.
+    Scene {
+        whiteboard: DocumentId,
+        scene: SceneId,
+    },
     /// An equation: a click opens its source.
     Equation,
     /// A date: a click opens the date panel.
@@ -54,12 +61,13 @@ struct DisplayedObject {
 
 impl DisplayedText {
     /// The drawn text of `block`: each mention replaced by
-    /// `mention_label` of its page, each equation by `equation_room` of its
+    /// `mention_label` of its page, each scene by `scene_label`, each equation by `equation_room` of its
     /// source (its source when that gives `None`: it can't be drawn), each
     /// date by `@` and its label seen from `today`.
     pub(super) fn new(
         block: &Block,
         mention_label: impl Fn(DocumentId) -> String,
+        scene_label: impl Fn(DocumentId, SceneId) -> String,
         equation_room: impl Fn(&str) -> Option<String>,
         today: CalendarDate,
     ) -> Self {
@@ -71,6 +79,13 @@ impl DisplayedText {
             let mut drawn_equation = None;
             let (label, object) = match &mark.style {
                 TextStyle::Mention { page } => (mention_label(*page), InlineObject::Mention(*page)),
+                TextStyle::Scene { whiteboard, scene } => (
+                    scene_label(*whiteboard, *scene),
+                    InlineObject::Scene {
+                        whiteboard: *whiteboard,
+                        scene: *scene,
+                    },
+                ),
                 TextStyle::Equation { latex } => match equation_room(latex) {
                     Some(room) => {
                         drawn_equation = Some(latex.clone());
@@ -168,6 +183,18 @@ impl DisplayedText {
             })
     }
 
+    /// The scenes: where each label is drawn, its board and itself.
+    pub(super) fn scenes(&self) -> impl Iterator<Item = (Range<usize>, DocumentId, SceneId)> + '_ {
+        self.objects
+            .iter()
+            .filter_map(|object| match object.object {
+                InlineObject::Scene { whiteboard, scene } => {
+                    Some((object.displayed.clone(), whiteboard, scene))
+                }
+                _ => None,
+            })
+    }
+
     /// The objects: where each is drawn, where its character is stored,
     /// and what it is.
     fn objects(&self) -> impl Iterator<Item = (Range<usize>, usize, InlineObject)> + '_ {
@@ -237,6 +264,40 @@ impl Editor {
         block_index: usize,
         position: Point<Pixels>,
     ) -> Option<String> {
+        self.link_mark_at_point(block_index, position)
+            .map(|(_, url)| url)
+    }
+
+    /// Whether a point is over the text of a URL block holding an address
+    /// the app may open (not the empty room after it).
+    pub(super) fn url_block_text_at_point(
+        &self,
+        block_index: usize,
+        position: Point<Pixels>,
+    ) -> bool {
+        if self.url_block_address(block_index).is_none() {
+            return false;
+        }
+        let block = &self.page().blocks[block_index];
+        let Some(layout) = self.block_layout(block_index) else {
+            return false;
+        };
+        let displayed_text = self.displayed_text(block_index);
+        range_contains(
+            &layout,
+            layout.line_height(),
+            &displayed_text.displayed_range(&(0..block.text.len())),
+            position,
+        )
+    }
+
+    /// The link drawn under a point of a block: its bytes in the block's
+    /// text, and its address.
+    pub(super) fn link_mark_at_point(
+        &self,
+        block_index: usize,
+        position: Point<Pixels>,
+    ) -> Option<(std::ops::Range<usize>, String)> {
         let layout = self.block_layout(block_index)?;
         let displayed_text = self.displayed_text(block_index);
         self.page().blocks[block_index]
@@ -251,7 +312,7 @@ impl Editor {
                         position,
                     ) =>
                 {
-                    Some(url.clone())
+                    Some((mark.range.clone(), url.clone()))
                 }
                 _ => None,
             })
@@ -260,9 +321,15 @@ impl Editor {
     /// The drawn text of a block of the open page.
     pub(super) fn displayed_text(&self, block_index: usize) -> DisplayedText {
         let spaces = self.room_spaces_of(block_index);
-        self.displayed_text_with(block_index, |page| {
-            self.mention_label_with_icon(page, spaces)
-        })
+        self.displayed_text_with(
+            block_index,
+            |page| self.mention_label_with_icon(page, spaces),
+            // Its symbol is painted in the room before its title.
+            |whiteboard, scene| {
+                let icon = equation_render::room(MENTION_ICON_ROOM_EM, spaces);
+                format!("{icon}{}", self.scene_title(whiteboard, scene))
+            },
+        )
     }
 
     /// The widths of a room's spaces in the block's font.
@@ -276,17 +343,20 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// The drawn text of a block, with mentions written by `mention_label`.
+    /// The drawn text of a block, with mentions written by `mention_label`
+    /// and scenes by `scene_label`.
     fn displayed_text_with(
         &self,
         block_index: usize,
         mention_label: impl Fn(DocumentId) -> String,
+        scene_label: impl Fn(DocumentId, SceneId) -> String,
     ) -> DisplayedText {
         let block = &self.page().blocks[block_index];
         let spaces = self.room_spaces_of(block_index);
         DisplayedText::new(
             block,
             mention_label,
+            scene_label,
             |latex| {
                 self.equation_renderer
                     .render(latex)
@@ -327,8 +397,11 @@ impl Editor {
     /// clipboard.
     pub(super) fn selected_text_with_labels(&self) -> String {
         // Without the icons: they are drawing, not text.
-        let displayed_text =
-            self.displayed_text_with(self.pane.caret.block, |page| self.mention_label(page));
+        let displayed_text = self.displayed_text_with(
+            self.pane.caret.block,
+            |page| self.mention_label(page),
+            |whiteboard, scene| self.scene_title(whiteboard, scene),
+        );
         let selected_range = displayed_text.displayed_range(&self.selected_range());
         displayed_text.text[selected_range].to_string()
     }
@@ -378,6 +451,7 @@ mod tests {
         DisplayedText::new(
             block,
             |page| if page == kyoto { "@Kyoto" } else { "@Osaka" }.to_string(),
+            |_, _| unreachable!(),
             |_| None,
             today(),
         )
@@ -439,7 +513,13 @@ mod tests {
         };
         let block = Block::new(BlockKind::Paragraph, format!("a{INLINE_OBJECT_CHARACTER}b"))
             .with_marks(vec![TextMark::new(1..4, latex)]);
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
+        let displayed_text = DisplayedText::new(
+            &block,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+            |_| None,
+            today(),
+        );
         assert_eq!(displayed_text.text, "ax^2b");
         assert_eq!(displayed_text.displayed_offset(4), 4);
         assert_eq!(
@@ -461,20 +541,38 @@ mod tests {
                 date: tomorrow.into(),
             },
         )]);
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
+        let displayed_text = DisplayedText::new(
+            &block,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+            |_| None,
+            today(),
+        );
         assert_eq!(displayed_text.text, "on @Tomorrow");
         assert_eq!(
             displayed_text.objects().collect::<Vec<_>>(),
             [(3..12, 3, InlineObject::Date)]
         );
-        let a_day_later = DisplayedText::new(&block, |_| unreachable!(), |_| None, tomorrow);
+        let a_day_later = DisplayedText::new(
+            &block,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+            |_| None,
+            tomorrow,
+        );
         assert_eq!(a_day_later.text, "on @Today", "the label follows the days");
     }
 
     #[test]
     fn a_text_without_objects_is_drawn_as_it_is() {
         let block = Block::new(BlockKind::Paragraph, "plain");
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
+        let displayed_text = DisplayedText::new(
+            &block,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+            |_| None,
+            today(),
+        );
         assert_eq!(displayed_text.text, "plain");
         assert_eq!(displayed_text.stored_offset(3), 3);
     }

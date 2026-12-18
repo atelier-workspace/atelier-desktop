@@ -38,6 +38,41 @@ pub(super) enum FieldKey {
     DeleteToStart,
 }
 
+/// The editing key a keystroke is for a text field, if it is one: the
+/// arrows, Home and End, Backspace and Delete (with Option for words and
+/// Cmd for the line), and select all. Used where the editor's own shortcuts
+/// are off, under a screen with a search field.
+pub(super) fn field_key_of(keystroke: &gpui::Keystroke) -> Option<FieldKey> {
+    let modifiers = &keystroke.modifiers;
+    if modifiers.control && !modifiers.platform && !modifiers.alt {
+        return None;
+    }
+    let (word, line, shift) = (modifiers.alt, modifiers.platform, modifiers.shift);
+    Some(match keystroke.key.as_str() {
+        "a" if line && !word && !shift => FieldKey::SelectAll,
+        "backspace" if line => FieldKey::DeleteToStart,
+        "backspace" if word => FieldKey::DeleteWordBackward,
+        "backspace" => FieldKey::Backspace,
+        "delete" if word => FieldKey::DeleteWordForward,
+        "delete" => FieldKey::Delete,
+        "left" if line && shift => FieldKey::SelectToStart,
+        "left" if line => FieldKey::Start,
+        "left" if word && shift => FieldKey::SelectWordLeft,
+        "left" if word => FieldKey::WordLeft,
+        "left" if shift => FieldKey::SelectLeft,
+        "left" => FieldKey::Left,
+        "right" if line && shift => FieldKey::SelectToEnd,
+        "right" if line => FieldKey::End,
+        "right" if word && shift => FieldKey::SelectWordRight,
+        "right" if word => FieldKey::WordRight,
+        "right" if shift => FieldKey::SelectRight,
+        "right" => FieldKey::Right,
+        "home" => FieldKey::Start,
+        "end" => FieldKey::End,
+        _ => return None,
+    })
+}
+
 /// The text of a field, its cursor and its selection.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct TextField {
@@ -49,9 +84,33 @@ pub(super) struct TextField {
     anchor: usize,
     /// Text being composed by the IME (accents with dead keys…).
     marked_range: Option<Range<usize>>,
+    /// Whether it holds several lines (a text on a whiteboard): what is
+    /// typed or pasted keeps its line breaks.
+    keeps_lines: bool,
 }
 
 impl TextField {
+    /// The same field, holding several lines.
+    pub(super) fn of_several_lines(mut self) -> Self {
+        self.keeps_lines = true;
+        self
+    }
+
+    /// Puts the cursor at `offset`; `extends` keeps the other end of the
+    /// selection where it is (a drag, Shift+click).
+    pub(super) fn place_caret(&mut self, offset: usize, extends: bool) {
+        self.caret = offset.min(self.text.len());
+        if !extends {
+            self.anchor = self.caret;
+        }
+        self.marked_range = None;
+    }
+
+    /// The cursor, as a byte offset in the text.
+    pub(super) fn caret(&self) -> usize {
+        self.caret
+    }
+
     /// A field holding `text`, with the cursor at its end.
     pub(super) fn new(text: impl Into<String>) -> Self {
         let text = text.into();
@@ -61,6 +120,7 @@ impl TextField {
             caret: end,
             anchor: end,
             marked_range: None,
+            keeps_lines: false,
         }
     }
 
@@ -122,19 +182,22 @@ impl TextField {
     }
 
     /// Replaces `range` (the composed text or the selection when `None`)
-    /// with `new_text`, a single line. `marked` keeps it marked, for the
-    /// IME.
+    /// with `new_text`, on a single line unless the field keeps several.
+    /// `marked` keeps it marked, for the IME.
     pub(super) fn replace(&mut self, range: Option<Range<usize>>, new_text: &str, marked: bool) {
-        let single_line_text = new_text.replace(['\n', '\r'], " ");
+        let typed_text = if self.keeps_lines {
+            new_text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            new_text.replace(['\n', '\r'], " ")
+        };
         let range = range
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range());
         let range = range.start.min(self.text.len())..range.end.min(self.text.len());
-        self.text.replace_range(range.clone(), &single_line_text);
-        self.caret = range.start + single_line_text.len();
+        self.text.replace_range(range.clone(), &typed_text);
+        self.caret = range.start + typed_text.len();
         self.anchor = self.caret;
-        self.marked_range =
-            (marked && !single_line_text.is_empty()).then_some(range.start..self.caret);
+        self.marked_range = (marked && !typed_text.is_empty()).then_some(range.start..self.caret);
     }
 
     /// Applies an editing key.
@@ -198,6 +261,7 @@ impl TextField {
     pub(super) fn render(&self, container: Div, placeholder: &str, cx: &gpui::App) -> AnyElement {
         let caret_bar = || {
             div()
+                .debug_selector(|| "field-caret".to_string())
                 .w(px(1.5))
                 .h(px(18.))
                 .flex_none()
@@ -226,6 +290,56 @@ impl TextField {
             )
             .when(!caret_first, |container| container.child(caret_bar()))
             .child(self.text[selection.end..].to_string())
+            .into_any_element()
+    }
+
+    /// Like [`render`](Self::render), in a `container` of a fixed width: a
+    /// text longer than it is cut at its edges, and the cursor always
+    /// stays in sight.
+    pub(super) fn render_in_line(
+        &self,
+        container: Div,
+        placeholder: &str,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let container = container.overflow_hidden();
+        if self.text.is_empty() {
+            return self.render(container, placeholder, cx);
+        }
+        let selection = self.selected_range();
+        let caret = self.caret;
+        // The text before the cursor takes the room it needs and shows its
+        // end when there isn't enough; the text after takes what is left.
+        let piece = |range: Range<usize>| {
+            let is_selected = !selection.is_empty()
+                && range.start >= selection.start
+                && range.end <= selection.end;
+            div()
+                .flex_none()
+                .when(is_selected, |piece| piece.bg(theme::palette(cx).selection))
+                .child(self.text[range].to_string())
+        };
+        let before = [
+            0..selection.start.min(caret),
+            selection.start.min(caret)..caret,
+        ];
+        let after = [
+            caret..selection.end.max(caret),
+            selection.end.max(caret)..self.text.len(),
+        ];
+        let side = || div().flex().min_w_0().overflow_hidden();
+        container
+            .whitespace_nowrap()
+            .child(side().justify_end().children(before.map(piece)))
+            .child(
+                div()
+                    .debug_selector(|| "field-caret".to_string())
+                    .w(px(1.5))
+                    .h(px(18.))
+                    .flex_none()
+                    .bg(theme::palette(cx).text),
+            )
+            .child(side().flex_1().children(after.map(piece)))
             .into_any_element()
     }
 
@@ -289,6 +403,21 @@ mod tests {
         let mut field = TextField::all_selected("Number");
         field.replace(None, "Price\nin euros", false);
         assert_eq!(field.text(), "Price in euros");
+    }
+
+    #[test]
+    fn a_field_of_several_lines_keeps_the_pasted_lines() {
+        let mut field = TextField::new("").of_several_lines();
+        field.replace(None, "Kyoto\r\nOsaka\rNara", false);
+        assert_eq!(field.text(), "Kyoto\nOsaka\nNara");
+    }
+
+    #[test]
+    fn a_drag_keeps_the_start_of_the_selection() {
+        let mut field = TextField::new("Jane Austen");
+        field.place_caret(5, false);
+        field.place_caret(40, true);
+        assert_eq!(field.selected_range(), 5..11);
     }
 
     #[test]

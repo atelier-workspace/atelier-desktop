@@ -48,15 +48,21 @@ them in databases, and lay them out on whiteboards. Its principles:
 ## What you can do today
 
 - **Pages** made of blocks: headings, lists, to-dos, toggles, quotes,
-  callouts, code, equations, images and files, with mentions and backlinks between pages.
+  callouts, code, equations, images, files and simple tables, with mentions
+  and backlinks between pages.
 - **Databases** with properties, and table, board and gallery views, with
   sorts and filters; inside a page or on their own; lock one, or copy rows
   from one to another.
 - **Dates and reminders**: a date panel with end dates, and reminders that
   ring as macOS notifications.
-- **Whiteboards** that hold pages and databases as cards you move around.
-- **Tabs, a side panel and search** across titles and content, with a
-  command palette (⌘K).
+- **Whiteboards**, infinite canvases: shapes with text, free text,
+  sections, arrows that follow what they join, tables, images and files,
+  and drawing by hand with a pen, a highlighter and an eraser. Pages and
+  databases sit on them as cards or show their content, scenes keep a view
+  to come back to, and a page can show a whole board, or one scene, in a
+  frame that opens with a zoom.
+- **Favourite pages, tabs, a side panel and search** across titles and
+  content, with a command palette (⌘K).
 - **A keyboard for everything**: shortcuts that follow your keyboard
   layout, a block menu from the keyboard, Markdown shortcuts while typing.
 - **Your look**: a calm, flat design, seven tints and a dark mode.
@@ -64,8 +70,8 @@ them in databases, and lay them out on whiteboards. Its principles:
   or HTML, **back up** and restore.
 - **Updates** inside the app, signed, with your workspace upgraded safely.
 
-What comes next (favourite pages, whiteboard basics, sync between
-devices, an iPad version) is on its way.
+What comes next (finishing touches, sync between devices, an iPad version
+with handwriting) is on its way.
 
 ## Install
 

@@ -30,9 +30,19 @@ pub(super) struct SettingsPanel {
     pub(super) search_field: TextField,
     /// The default reminder time, as typed.
     pub(super) reminder_time_field: TextField,
-    /// Whether the reminder time field has the keyboard (a click on it
-    /// gives it), instead of the search.
-    pub(super) reminder_time_has_focus: bool,
+    /// This device's name, as typed (Settings › Sync).
+    pub(super) device_name_field: TextField,
+    /// The field that has the keyboard: the search, until a click on
+    /// another gives it.
+    pub(super) focus: SettingsFocus,
+}
+
+/// The field of the Settings panel that has the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettingsFocus {
+    Search,
+    ReminderTime,
+    DeviceName,
 }
 
 /// The sections of the Settings panel, each found by its name and the
@@ -47,6 +57,8 @@ enum SettingsSection {
     Shortcuts,
     Export,
     Backups,
+    LinkedImages,
+    Sync,
     Updates,
     About,
 }
@@ -64,6 +76,10 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "Keyboard shortcuts keys hotkeys commands",
             SettingsSection::Export => "Export workspace Markdown HTML",
             SettingsSection::Backups => "Backups backup restore encrypted folder",
+            SettingsSection::LinkedImages => {
+                "Linked images web load keep full size copies original"
+            }
+            SettingsSection::Sync => "Sync devices network computer other share",
             SettingsSection::Updates => "Updates update version automatic release",
             SettingsSection::About => "About version Atelier workspace format",
         }
@@ -82,7 +98,8 @@ impl Editor {
         self.settings_panel = Some(SettingsPanel {
             search_field: TextField::new(""),
             reminder_time_field: TextField::all_selected(reminder_time.label()),
-            reminder_time_has_focus: false,
+            device_name_field: TextField::all_selected(self.this_device_name()),
+            focus: SettingsFocus::Search,
         });
         cx.notify();
     }
@@ -101,7 +118,7 @@ impl Editor {
         if let Some(panel) = &mut self.settings_panel {
             let text = panel.reminder_time_field.text().to_string();
             panel.reminder_time_field = TextField::all_selected(text);
-            panel.reminder_time_has_focus = true;
+            panel.focus = SettingsFocus::ReminderTime;
             cx.notify();
         }
     }
@@ -115,9 +132,15 @@ impl Editor {
 
     /// Saves the next changes of this device's preferences to
     /// `preferences_file`. The app applied the saved ones at launch (see
-    /// `theme::install`); the side panel takes its width from it here.
+    /// `theme::install`); the side panel takes its width from it here,
+    /// and the whiteboards their options.
     pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
-        self.use_saved_panel_width(&preferences_file.load());
+        let preferences = preferences_file.load();
+        self.use_saved_panel_width(&preferences);
+        self.use_saved_board_options(&preferences);
+        self.linked_images_from_web = preferences.linked_images_from_web;
+        self.keep_full_size_images = preferences.keep_full_size_images;
+        self.sync.on = preferences.sync_on_local_network;
         self.preferences_file = Some(preferences_file);
     }
 
@@ -169,16 +192,22 @@ impl Editor {
         }
     }
 
-    /// Enter in the settings: applies the typed time and closes the panel.
-    /// Text that isn't a time keeps the panel open.
+    /// Enter in the settings: applies the typed time (or device name) and
+    /// closes the panel. Text that isn't a time keeps the panel open.
     pub(super) fn apply_settings(&mut self, cx: &mut Context<Self>) {
-        // Enter in the search applies nothing.
-        if !self
-            .settings_panel
-            .as_ref()
-            .is_some_and(|panel| panel.reminder_time_has_focus)
-        {
+        let Some(panel) = &self.settings_panel else {
             return;
+        };
+        match panel.focus {
+            // Enter in the search applies nothing.
+            SettingsFocus::Search => return,
+            SettingsFocus::DeviceName => {
+                let typed = panel.device_name_field.text().to_string();
+                self.rename_this_device(&typed, cx);
+                self.close_settings(cx);
+                return;
+            }
+            SettingsFocus::ReminderTime => {}
         }
         let Some(default_reminder_time) = self.typed_reminder_time() else {
             return;
@@ -242,7 +271,7 @@ impl Editor {
             .bg(theme::palette(cx).hover)
             .overflow_hidden();
         // Only the field that has the keyboard shows a cursor.
-        let field = if panel.reminder_time_has_focus {
+        let field = if panel.focus == SettingsFocus::ReminderTime {
             panel
                 .reminder_time_field
                 .render(field_container, "8:00 AM", cx)
@@ -258,7 +287,7 @@ impl Editor {
             .child(field)
             .on_click(cx.listener(|editor, _, _, cx| editor.focus_reminder_time(cx)));
         let hint = match self.typed_reminder_time() {
-            _ if !panel.reminder_time_has_focus => "Click the time to change it",
+            _ if panel.focus != SettingsFocus::ReminderTime => "Click the time to change it",
             Some(_) => "Enter to apply · Esc to close",
             None => "Not a time: try 8am or 7:30 pm",
         };
@@ -281,6 +310,8 @@ impl Editor {
             SettingsSection::Shortcuts,
             SettingsSection::Export,
             SettingsSection::Backups,
+            SettingsSection::LinkedImages,
+            SettingsSection::Sync,
             SettingsSection::Updates,
             SettingsSection::About,
         ]
@@ -352,6 +383,12 @@ impl Editor {
             })
             .when(show(SettingsSection::Backups), |rows| {
                 rows.children(self.render_backups_rows(cx))
+            })
+            .when(show(SettingsSection::LinkedImages), |rows| {
+                rows.child(self.render_linked_image_rows(cx))
+            })
+            .when(show(SettingsSection::Sync), |rows| {
+                rows.child(self.render_sync_rows(cx))
             })
             .when(show(SettingsSection::Updates), |rows| {
                 rows.children(self.render_updates_rows(cx))
@@ -776,7 +813,7 @@ fn setting_row(
 
 /// A row of small buttons, one per choice, the `current` one shaded; a
 /// click calls `choose`.
-fn render_choices<Choice: Copy + PartialEq + 'static>(
+pub(super) fn render_choices<Choice: Copy + PartialEq + 'static>(
     id: &'static str,
     choices: &[Choice],
     current: Choice,
@@ -788,6 +825,7 @@ fn render_choices<Choice: Copy + PartialEq + 'static>(
     let buttons = choices.iter().enumerate().map(|(index, &choice)| {
         div()
             .id((id, index))
+            .debug_selector(move || format!("{id}-{index}"))
             .px(px(8.))
             .py(px(2.))
             .rounded(px(4.))

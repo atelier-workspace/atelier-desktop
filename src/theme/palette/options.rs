@@ -46,6 +46,43 @@ impl Palette {
         .to_hsla()
     }
 
+    /// The colour of a line drawn on a whiteboard: the pen, an arrow, the
+    /// outline of a shape, a free text. Strong enough to be read on the
+    /// board; "Default" is the text's own colour.
+    pub fn board_ink(&self, color: OptionColor) -> Hsla {
+        match option_hue(color) {
+            None if color == OptionColor::Default => self.text,
+            None => self.text_muted,
+            Some((hue, strength)) => match self.mode {
+                Mode::Light => Oklch::new(0.58, 0.16 * strength, hue),
+                Mode::Dark => Oklch::new(0.74, 0.13 * strength, hue),
+            }
+            .to_hsla(),
+        }
+    }
+
+    /// The inside of a filled shape on a whiteboard.
+    pub fn board_fill(&self, color: OptionColor) -> Hsla {
+        if color == OptionColor::Default {
+            self.surface
+        } else {
+            self.option_colors(color).0
+        }
+    }
+
+    /// The highlighter's colour: the ink, see-through, so what is under it
+    /// stays readable.
+    pub fn board_highlighter(&self, color: OptionColor) -> Hsla {
+        self.board_ink(color).opacity(0.35)
+    }
+
+    /// The background of a whiteboard's section: its colour, light enough
+    /// for the dots and the elements to stand out.
+    pub fn board_section(&self, color: OptionColor) -> Hsla {
+        let group = (color != OptionColor::Default).then_some(color);
+        self.option_group_background(group).opacity(0.75)
+    }
+
     /// The two greys: "Default", lighter, and "Gray".
     fn grey_option_colors(&self, color: OptionColor) -> (Hsla, Hsla) {
         let strength = if color == OptionColor::Default {

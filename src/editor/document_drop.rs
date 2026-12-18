@@ -150,11 +150,12 @@ impl Editor {
             }
             let canvas = view.canvas_bounds()?;
             let under_pointer = view.camera.to_canvas(position, canvas);
-            // The card is centred on the pointer.
+            // The card is centred on the pointer, its corner on the grid.
             let corner = CanvasPoint::new(
                 under_pointer.x - theme::WHITEBOARD_CARD_WIDTH / 2.,
                 under_pointer.y - theme::WHITEBOARD_CARD_HEIGHT / 2.,
-            );
+            )
+            .on_grid();
             return Some(DocumentDrop::Whiteboard(corner));
         }
         let open_document = self.pane.shown_page;
@@ -620,7 +621,7 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             let board = editor.workspace.whiteboard(documents.board).unwrap();
             assert_eq!(
-                board.cards[0].position,
+                board.elements[0].frame.origin,
                 CanvasPoint::new(400., 200.),
                 "back at its place"
             );
@@ -674,7 +675,7 @@ mod tests {
             assert_eq!(editor.workspace.favourites(), vec![paris]);
             let board = editor.workspace.whiteboard(documents.board).unwrap();
             assert_eq!(
-                board.cards[0].position,
+                board.elements[0].frame.origin,
                 CanvasPoint::new(400., 200.),
                 "still on the board, at its place"
             );
@@ -761,17 +762,18 @@ mod tests {
             let under_pointer = view.camera.to_canvas(target, canvas);
             let board = editor.workspace.whiteboard(documents.board).unwrap();
             let card = board
-                .cards
+                .elements
                 .iter()
                 .find(|card| card.document() == Some(documents.archive))
                 .expect("a card for Archive");
             assert_eq!(
-                card.position,
+                card.frame.origin,
                 CanvasPoint::new(
                     under_pointer.x - theme::WHITEBOARD_CARD_WIDTH / 2.,
                     under_pointer.y - theme::WHITEBOARD_CARD_HEIGHT / 2.,
-                ),
-                "centred on the pointer"
+                )
+                .on_grid(),
+                "centred on the pointer, on the grid"
             );
             assert_eq!(editor.workspace.validate(), Ok(()));
         });

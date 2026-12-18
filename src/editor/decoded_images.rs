@@ -127,6 +127,30 @@ impl DecodedImages {
         self.images.get(&(image, image_use))
     }
 
+    /// Gives copies the editor no longer keeps (a picture fetched from the
+    /// web) to the window, to be removed from its textures.
+    pub(super) fn forget_copies(&mut self, copies: Vec<Arc<RenderImage>>) {
+        self.forgotten.extend(copies);
+    }
+
+    /// Forgets every copy of `image`, and that it was asked for: one drawn
+    /// empty because it was missing (still on its way from another
+    /// device) is read again when next drawn.
+    pub(super) fn forget_image(&mut self, image: AssetId) {
+        let uses: Vec<(AssetId, ImageUse)> = self
+            .images
+            .keys()
+            .filter(|(kept, _)| *kept == image)
+            .copied()
+            .collect();
+        for key in uses {
+            if let Some(copy) = self.images.remove(&key).and_then(|decoded| decoded.copy) {
+                self.forgotten.push(copy);
+            }
+        }
+        self.waiting.retain(|waiting| waiting.image != image);
+    }
+
     /// The natural width and height of `image` in pixels, once it was read.
     pub(super) fn natural_size(&self, image: AssetId) -> Option<(u32, u32)> {
         self.natural_sizes.get(&image).copied()
@@ -438,6 +462,20 @@ mod tests {
                 .get(scrolled_past, ImageUse::CardCover(CardSize::Medium))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_image_forgotten_is_asked_for_again() {
+        let mut decoded = DecodedImages::default();
+        let photo = AssetId::new();
+        ask_for(&mut decoded, photo, 1);
+        let card = ImageUse::CardCover(CardSize::Medium);
+        assert!(decoded.get(photo, card).is_some());
+
+        decoded.forget_image(photo);
+
+        assert!(decoded.get(photo, card).is_none());
+        assert!(decoded.waiting.is_empty(), "its old read is dropped too");
     }
 
     #[test]

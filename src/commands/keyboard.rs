@@ -17,6 +17,12 @@
 //!
 //! The digits keep their label: on AZERTY, Cmd+Option+1 is typed on the key
 //! that shows both `&` and `1`, and the app shows `⌥⌘1`, easier to read.
+//!
+//! A symbol pressed alone (`+`, `-` on a whiteboard) is the exception: it
+//! means "the key that types this character", wherever it is and with
+//! Shift or not, so it is never adapted. GPUI matches it with what the key
+//! typed: `+` is Shift+= on a US or French keyboard, a key of its own on a
+//! German one.
 
 use std::collections::HashMap;
 
@@ -123,7 +129,13 @@ impl KeyboardLayout {
         let mut keystroke = Keystroke::parse_with_os(us_shortcut, self.os)?;
         let mut keycap = keystroke.key.clone();
         let us_character = single_character(&keystroke.key);
+        // Typed alone, a symbol is found by its character (see the module's
+        // doc); the table only moves keys pressed with a modifier, and
+        // digits.
+        let is_symbol_alone = !keystroke.modifiers.modified()
+            && us_character.is_some_and(|character| !character.is_ascii_alphanumeric());
         if let Some(us_character) = us_character
+            && !is_symbol_alone
             && let Some(equivalent) = self.equivalents.get(&us_character)
         {
             keystroke.key = equivalent.typed_key.clone();
@@ -304,6 +316,36 @@ mod tests {
         assert_eq!(label(&layout, "secondary-alt-1"), "⌥⌘1");
         assert_eq!(bound_to(&layout, "secondary-alt-2"), "alt-cmd-é");
         assert_eq!(label(&layout, "secondary-alt-2"), "⌥⌘2");
+    }
+
+    #[test]
+    fn a_symbol_typed_alone_is_bound_to_its_character_on_every_layout() {
+        // Apple's "French - PC" moves `-` with a modifier to the `)` key,
+        // and the German layout `=` to the `*` key: alone, they stay
+        // themselves.
+        let moved = |us_key, typed_key| {
+            KeyboardLayout::new(
+                OperatingSystem::Mac,
+                "Moved",
+                HashMap::from([(us_key, KeyEquivalent::same_keycap(typed_key))]),
+            )
+        };
+        let french_pc = moved('-', ")");
+        assert_eq!(bound_to(&french_pc, "-"), "-");
+        assert_eq!(label(&french_pc, "-"), "-");
+        assert_eq!(bound_to(&french_pc, "secondary--"), "cmd-)", "with Cmd");
+        let german = moved('=', "*");
+        assert_eq!(bound_to(&german, "="), "=");
+        assert_eq!(bound_to(&mac_azerty(), "+"), "+");
+        assert_eq!(label(&mac_azerty(), "+"), "+");
+        // A digit alone keeps its place: `à` on AZERTY, shown as 0.
+        let french_linux = KeyboardLayout::new(
+            OperatingSystem::Linux,
+            "French",
+            linux_layouts::equivalents("French"),
+        );
+        assert_eq!(bound_to(&french_linux, "0"), "agrave");
+        assert_eq!(label(&french_linux, "0"), "0");
     }
 
     #[test]

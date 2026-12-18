@@ -34,6 +34,7 @@ mod editor;
 mod fonts;
 mod haptics;
 mod icon_search;
+mod join_screen;
 mod key_screens;
 mod last_version;
 mod navigation;
@@ -47,6 +48,8 @@ mod reminders;
 mod sample;
 mod startup;
 mod stress_databases;
+mod stress_previews;
+mod stress_whiteboard;
 mod system_accent;
 mod tabs;
 mod tabs_file;
@@ -137,6 +140,16 @@ fn main() {
                 Startup::Onboarding(new_workspace, vault) => {
                     open_onboarding_window(new_workspace, vault, cx);
                 }
+                Startup::Join(new_workspace, vault) => {
+                    open_phrase_window(
+                        key_screens::PhraseTarget::Join(Some(new_workspace)),
+                        vault,
+                        cx,
+                    );
+                }
+                Startup::WaitingForPages(workspace, vault) => {
+                    open_join_window(join_screen::JoinStart::Receive(workspace), vault, cx);
+                }
                 Startup::AskPhrase(locked, vault) => {
                     open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
                 }
@@ -195,11 +208,12 @@ fn open_editor_window(
 /// Opens the main window; `previous_version`, if any, is the version
 /// Atelier was just updated from (the card says so).
 fn open_editor_window_after_update(
-    workspace: Workspace,
+    mut workspace: Workspace,
     start_page: DocumentId,
     previous_version: Option<String>,
     cx: &mut App,
 ) -> gpui::WindowHandle<Editor> {
+    startup::use_this_device_peer_id(&mut workspace, startup::this_device_vault().as_mut());
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let window = cx
         .open_window(
@@ -231,7 +245,7 @@ fn open_editor_window_after_update(
                 theme::follow_system_appearance(window);
                 cx.new(|cx| {
                     system_accent::follow(window, cx);
-                    let mut editor = Editor::new(workspace, start_page, cx);
+                    let mut editor = Editor::new(workspace, start_page, window, cx);
                     // Read once, here: only this window says it.
                     if app_log::crashed_last_time() {
                         editor.report_previous_crash();
@@ -248,7 +262,12 @@ fn open_editor_window_after_update(
                         editor.use_tabs_file(tabs_file, cx);
                     }
                     editor.start_backups(cx);
+                    // After the preferences: they may turn it off.
+                    editor.start_sync(cx);
                     editor.use_reminder_scheduler(std::rc::Rc::new(reminders::SystemReminders));
+                    if std::env::args().any(|arg| arg == "--stress-whiteboard") {
+                        editor.open_first_whiteboard(cx);
+                    }
                     if std::env::args().any(|arg| arg == "--typing-test") {
                         editor.start_typing_test(cx);
                     }
@@ -444,6 +463,31 @@ fn open_phrase_window(
             window.focus(&focus_handle, cx);
         })
         .ok();
+}
+
+/// Opens the window of a device joining a workspace (see `join_screen`),
+/// or says why it can't look for the other devices.
+fn open_join_window(
+    start: join_screen::JoinStart,
+    mut vault: Box<dyn atelier_core::KeyVault>,
+    cx: &mut App,
+) {
+    match start.start(vault.as_mut()) {
+        Ok(state) => {
+            open_small_window(size(px(560.), px(360.)), cx, |window, cx| {
+                cx.new(|cx| join_screen::JoinScreen::new(state, vault, window, cx))
+            });
+        }
+        Err(error) => open_message_window(
+            "Atelier can't look for your other devices",
+            format!(
+                "{} Nothing was changed: open Atelier again to try once more.",
+                key_screens::sentence(&error)
+            ),
+            None,
+            cx,
+        ),
+    }
 }
 
 /// The content of the message window.

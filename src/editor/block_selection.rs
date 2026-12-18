@@ -43,6 +43,7 @@ use gpui::{
 };
 
 use super::Editor;
+use super::table_blocks::TableCellPlace;
 use crate::theme;
 
 /// The two ends of a block selection: block indexes in the open page.
@@ -184,6 +185,17 @@ impl Editor {
         let Some(group) = self.selected_group() else {
             return false;
         };
+        // A table alone: its first cell.
+        if group.len() == 1 && self.page().blocks[group.start].kind == BlockKind::Table {
+            let first_cell = TableCellPlace {
+                block: self.page().blocks[group.start].id,
+                row: 0,
+                column: 0,
+            };
+            if self.edit_table_cell(first_cell, cx) {
+                return true;
+            }
+        }
         let page = self.page();
         let last_text_block = group
             .rev()
@@ -482,8 +494,11 @@ impl Editor {
         {
             return false;
         }
-        // An inline table's own controls take its presses.
-        if matches!(block.kind, BlockKind::DatabaseView { .. }) {
+        // A table's own controls take its presses.
+        if matches!(
+            block.kind,
+            BlockKind::DatabaseView { .. } | BlockKind::Table
+        ) {
             return false;
         }
         if matches!(block.kind, BlockKind::Page { .. }) {

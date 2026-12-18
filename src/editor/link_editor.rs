@@ -16,7 +16,8 @@
 use std::ops::Range;
 
 use atelier_core::{
-    Caret, EditKind, is_internal_address, is_openable_address, linked_block, linked_document,
+    BlockKind, Caret, EditKind, is_internal_address, is_openable_address, linked_block,
+    linked_document,
 };
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, point, prelude::*, px};
 
@@ -63,6 +64,20 @@ impl Editor {
                 .unwrap_or_default();
             (selected_range, address)
         };
+        self.edit_link(block_index, range, current_address, cx);
+        true
+    }
+
+    /// Opens the link field for the bytes `range` of a block, holding its
+    /// `current_address` (empty for a new link).
+    pub(super) fn edit_link(
+        &mut self,
+        block_index: usize,
+        range: Range<usize>,
+        current_address: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_fields(cx);
         let position = self.field_position_below(block_index, range.start);
         self.link_editor = Some(LinkEditor {
             block_index,
@@ -71,7 +86,6 @@ impl Editor {
             position,
         });
         cx.notify();
-        true
     }
 
     /// Enter in the link field: the text becomes a link to the typed
@@ -83,8 +97,17 @@ impl Editor {
         };
         let typed = link_editor.field.text().trim();
         let url = (!typed.is_empty()).then(|| with_scheme(typed));
-        self.start_undo_step(EditKind::Other);
         let (block_index, range) = (link_editor.block_index, link_editor.range);
+        // A URL block's address is its text: it is replaced (an empty
+        // field changes nothing).
+        if self.page().blocks.get(block_index).map(|block| block.kind) == Some(BlockKind::Url) {
+            if let Some(url) = url {
+                self.start_undo_step(EditKind::Other);
+                self.edit_page(|page| page.blocks[block_index].text = url);
+            }
+            return cx.notify();
+        }
+        self.start_undo_step(EditKind::Other);
         self.edit_page(|page| page.set_link(block_index, range.clone(), url));
         // Back to the text, the linked words still selected.
         self.set_caret(Caret::new(block_index, range.end), cx);
@@ -126,6 +149,38 @@ impl Editor {
         true
     }
 
+    /// A web or mail address pasted with nothing selected: it goes in as
+    /// text, linked to itself. A bare `www.example.org` is linked to
+    /// `https://www.example.org`. Returns `false` for other text, or in a
+    /// block that holds no styles (code, a URL block).
+    pub(super) fn paste_address_as_link(
+        &mut self,
+        pasted_text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let typed = pasted_text.trim();
+        let address = if typed.to_ascii_lowercase().starts_with("www.") {
+            with_scheme(typed)
+        } else {
+            typed.to_string()
+        };
+        let block_index = self.pane.caret.block;
+        if !self.selected_range().is_empty()
+            || self.pane.block_selection.is_some()
+            || !is_openable_address(&address)
+            || !self.page().blocks[block_index].kind.holds_styles()
+        {
+            return false;
+        }
+        self.start_undo_step(EditKind::Other);
+        self.insert_text(None, typed, cx);
+        let end = self.pane.caret.offset;
+        let linked = end - typed.len()..end;
+        self.edit_page(|page| page.set_link(block_index, linked, Some(address)));
+        cx.notify();
+        true
+    }
+
     /// Cmd+click on a block: opens the link under the mouse, if it is an
     /// address the app may open. Returns `false` when there is none.
     pub(super) fn open_link_at(
@@ -141,6 +196,41 @@ impl Editor {
         // A link that may not open does nothing, rather than moving the
         // cursor: the click was meant for the link.
         true
+    }
+
+    /// The selected block when it is the only one and a URL block holding an
+    /// address the app may open.
+    pub(super) fn selected_url_block(&self) -> Option<usize> {
+        let group = self.selected_group()?;
+        (group.len() == 1 && self.url_block_address(group.start).is_some()).then_some(group.start)
+    }
+
+    /// Cmd+click on a URL block: opens its address, if the app may open it.
+    /// Returns `false` when the block is not a URL, or holds something else.
+    pub(super) fn open_url_block(&mut self, block_index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(address) = self.url_block_address(block_index) else {
+            return false;
+        };
+        self.open_link(&address, cx);
+        true
+    }
+
+    /// The address a URL block leads to: its text, with `https://` before
+    /// a bare `example.org` (as typed in the link field). `None` for
+    /// another kind of block, or text that is no web or mail address.
+    pub(super) fn url_block_address(&self, block_index: usize) -> Option<String> {
+        let block = self.page().blocks.get(block_index)?;
+        if block.kind != BlockKind::Url {
+            return None;
+        }
+        let typed = block.text.trim();
+        let looks_like_a_site = typed.contains('.') && !typed.starts_with('.');
+        let address = if is_openable_address(typed) || !looks_like_a_site {
+            typed.to_string()
+        } else {
+            with_scheme(typed)
+        };
+        is_openable_address(&address).then_some(address)
     }
 
     /// Opens `url`: an address inside Atelier shows its document (in a new
@@ -350,6 +440,41 @@ mod tests {
                 "the words stay"
             );
         });
+    }
+
+    #[gpui::test]
+    fn an_address_pasted_without_a_selection_goes_in_as_a_link(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 4));
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(" https://a.org/x ".into()))
+        });
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(
+            marks(&editor, cx),
+            [TextMark::new(4..19, link("https://a.org/x"))]
+        );
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].text, "see https://a.org/xthe docs");
+        });
+    }
+
+    #[gpui::test]
+    fn a_pasted_www_address_is_linked_with_https(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("www.a.org".into())));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(
+            marks(&editor, cx),
+            [TextMark::new(0..9, link("https://www.a.org"))]
+        );
+    }
+
+    #[gpui::test]
+    fn pasted_text_that_is_no_address_stays_plain(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("notes.txt".into())));
+        cx.simulate_keystrokes("secondary-v");
+        assert!(marks(&editor, cx).is_empty());
     }
 
     #[gpui::test]

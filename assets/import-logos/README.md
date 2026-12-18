@@ -13,3 +13,7 @@ as images. They are sized for a 16-point square: the SVG files declare
 onboarding on a high-density screen. Three are drawn from the SVG files
 above; the fourth, `html-export.png`, comes from the icon of the app
 itself, since there is no vector file for it.
+
+`atelier-file.png` (32 × 32) and `large/atelier-file.png` (64 × 64), for
+Atelier's own files, are Atelier's icon (`assets/app-icon/icon-1024.png`)
+made smaller; they are not trademarks of another app.

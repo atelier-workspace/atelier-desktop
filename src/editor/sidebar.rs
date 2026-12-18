@@ -18,6 +18,7 @@ use super::page_palette::PalettePurpose;
 use super::sidebar_drag::{RowDropMark, SidebarRowBounds};
 use super::sidebar_folds::{FoldAmount, FoldTarget};
 use super::sidebar_motion::SidebarMode;
+use super::sidebar_pills::PillPart;
 use super::tooltip;
 use super::{
     EditLink, Editor, GoBack, GoForward, ToggleSidebar, displayed_icon, displayed_title, material,
@@ -245,8 +246,10 @@ impl Editor {
     /// search, the "Favourites" list, the "Documents" pages, and the workspace
     /// footer. Pinned, every part starts on a line of the dot grid: the
     /// rows are one or two grid steps tall (see `theme::DOT_PITCH`).
-    /// Pinned, it sits on the app's background; floating, it is a frosted
-    /// panel over the page (see `sidebar_motion`).
+    /// Pinned, it sits on the app's background; over a whiteboard, its parts
+    /// stand on three pills painted under them, which don't move them (see
+    /// `sidebar_pills`). Floating, it is a frosted panel over the page (see
+    /// `sidebar_motion`).
     pub(super) fn render_sidebar(
         &self,
         window: &mut Window,
@@ -263,9 +266,17 @@ impl Editor {
             .collect();
         let layout = self.sidebar_motion.layout();
         let is_floating = layout.floating_amount > 0.01;
+        // Over a board, rounded like the capsule beside it.
+        let corner_radius = if self.shows_whiteboard() {
+            theme::BOARD_CAPSULE_RADIUS
+        } else {
+            theme::FLOATING_SIDEBAR_RADIUS
+        };
+        let in_pills = self.sidebar_is_in_pills();
+        let row_inset = self.sidebar_pills.row_inset(Instant::now());
         let sidebar_scroll = self.sidebar_scroll.clone();
         let frost = self
-            .paper_layers(theme::FLOATING_SIDEBAR_RADIUS, is_floating, cx)
+            .paper_layers(corner_radius, is_floating, cx)
             .opacity(layout.floating_amount);
 
         div()
@@ -282,7 +293,7 @@ impl Editor {
             .p(px(layout.panel_padding))
             .flex()
             .flex_col()
-            .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
+            .rounded(px(corner_radius))
             .when(is_floating, |sidebar| {
                 let strength = layout.floating_amount;
                 // Floating, the sidebar hides the window under it from the
@@ -298,13 +309,23 @@ impl Editor {
             .line_height(px(theme::SIDEBAR_LINE_HEIGHT))
             .text_color(theme::palette(cx).text)
             .child(frost)
+            .children(self.sidebar_pills.render_layer(cx))
             .child(self.render_sidebar_controls(window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .mt(px(theme::SIDEBAR_SEARCH_TOP_GAP))
+                    .child(self.render_search_field(layout.floating_amount, cx))
+                    .child(self.sidebar_pills.probe(PillPart::Search)),
+            )
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .mt(px(theme::SIDEBAR_SEARCH_TOP_GAP))
+                    .mt(px(theme::SIDEBAR_SECTION_GAP))
+                    .child(self.sidebar_pills.probe(PillPart::TreeArea))
                     .child(
                         div()
                             .id("sidebar-tree")
@@ -313,40 +334,93 @@ impl Editor {
                             .track_scroll(&self.sidebar_scroll)
                             .flex()
                             .flex_col()
-                            .gap(px(theme::SIDEBAR_SECTION_GAP))
-                            .child(self.render_search_field(layout.floating_amount, cx))
-                            .child(self.render_favourites_section(cx))
                             .child(
                                 div()
+                                    .relative()
+                                    .flex_none()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(theme::SIDEBAR_HEADING_TO_ROWS_GAP))
-                                    .child(self.render_documents_heading(cx))
-                                    .child(div().flex().flex_col().children(rows)),
+                                    .gap(px(theme::SIDEBAR_SECTION_GAP))
+                                    // Over a board, the rows' highlights
+                                    // keep off the pill's sides.
+                                    .px(px(row_inset))
+                                    .when(in_pills, |rows| self.blocks_the_board(rows, cx))
+                                    .child(self.render_favourites_section(cx))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(theme::SIDEBAR_HEADING_TO_ROWS_GAP))
+                                            .child(self.render_documents_heading(cx))
+                                            .child(div().flex().flex_col().children(rows)),
+                                    )
+                                    .child(self.sidebar_pills.probe(PillPart::Tree)),
                             )
                             // The empty space under the pages moves the
                             // window. It shrinks to nothing once the pages
-                            // fill the sidebar.
-                            .child(
-                                window_frame::drag_area("sidebar-empty-space", window, cx)
-                                    .flex_1()
-                                    .w_full(),
-                            ),
+                            // fill the sidebar. Under the pills, the board
+                            // shows and takes the presses.
+                            .when(!in_pills, |tree| {
+                                tree.child(
+                                    window_frame::drag_area("sidebar-empty-space", window, cx)
+                                        .flex_1()
+                                        .w_full(),
+                                )
+                            }),
                     )
-                    .child(material::scroll_fades(
-                        ScrollFade {
-                            color: theme::palette(cx).sidebar_scroll_fade(layout.floating_amount),
-                            side_reach: (layout.panel_padding - 1.).max(0.),
-                            outer_reach: SIDEBAR_FADE_OUTER_REACH,
-                        },
-                        move || {
-                            let offset = sidebar_scroll.offset().y;
-                            let max_offset = sidebar_scroll.max_offset().y;
-                            ((-offset).max(px(0.)), (max_offset + offset).max(px(0.)))
-                        },
-                    )),
+                    .when(!in_pills, |area| {
+                        area.child(material::scroll_fades(
+                            ScrollFade {
+                                color: theme::palette(cx)
+                                    .sidebar_scroll_fade(layout.floating_amount),
+                                side_reach: (layout.panel_padding - 1.).max(0.),
+                                outer_reach: SIDEBAR_FADE_OUTER_REACH,
+                            },
+                            move || {
+                                let offset = sidebar_scroll.offset().y;
+                                let max_offset = sidebar_scroll.max_offset().y;
+                                ((-offset).max(px(0.)), (max_offset + offset).max(px(0.)))
+                            },
+                        ))
+                    }),
             )
-            .child(self.render_sidebar_footer(cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .when(in_pills, |footer| self.blocks_the_board(footer, cx))
+                    .child(self.render_sidebar_footer(cx))
+                    .child(self.sidebar_pills.probe(PillPart::Footer)),
+            )
+    }
+
+    /// Over a board, a part of the sidebar on a pill takes the presses
+    /// the board would otherwise get. Like the floating sidebar, it hides
+    /// the window under it from the mouse, so it passes the moves on: a
+    /// card dragged from the board onto a page still moves.
+    fn blocks_the_board<E: InteractiveElement>(&self, part: E, cx: &mut Context<Self>) -> E {
+        part.occlude()
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+    }
+
+    /// Where the text of the tree's rows starts, inside a row: the rows
+    /// give back the room their highlights keep off a pill's sides, so the
+    /// text stays in place over a page and over a board.
+    pub(super) fn sidebar_text_inset(&self) -> f32 {
+        theme::SIDEBAR_CONTENT_INSET - self.sidebar_pills.row_inset(Instant::now())
+    }
+
+    /// The rounding of a row's highlight, `flat` over a page. On a pill, it
+    /// grows to follow the pill's corner: the pill's radius less the room
+    /// between them, so the two curves run side by side.
+    pub(super) fn sidebar_row_radius(&self, flat: f32) -> f32 {
+        let on_pill = theme::BOARD_CAPSULE_RADIUS - theme::SIDEBAR_PILL_ROW_INSET;
+        flat + (on_pill - flat) * self.sidebar_pills.opacity(Instant::now())
+    }
+
+    /// Whether the sidebar stands in pills: pinned over a whiteboard.
+    pub(super) fn sidebar_is_in_pills(&self) -> bool {
+        self.shows_whiteboard() && self.sidebar_motion.mode() == SidebarMode::Pinned
     }
 
     /// The top row: room for the window buttons (the system's on macOS,
@@ -463,8 +537,12 @@ impl Editor {
             .items_center()
             .justify_between()
             .px(px(theme::SIDEBAR_CONTENT_INSET))
-            .rounded(px(8.))
-            .bg(fill)
+            .rounded(px(theme::SIDEBAR_SEARCH_RADIUS))
+            // Over a board, its pill takes the place of the fill.
+            .bg(fill.opacity(1. - self.sidebar_pills.opacity(Instant::now())))
+            .when(self.sidebar_is_in_pills(), |field| {
+                self.blocks_the_board(field, cx)
+            })
             .font_weight(theme::UI_MEDIUM_WEIGHT)
             .cursor(CursorStyle::PointingHand)
             .hover(move |style| style.bg(hover_fill))
@@ -491,8 +569,8 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(6.))
-            .px(px(theme::SIDEBAR_CONTENT_INSET))
-            .rounded(px(4.))
+            .px(px(self.sidebar_text_inset()))
+            .rounded(px(self.sidebar_row_radius(4.)))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::palette(cx).hover))
             .text_size(px(theme::SIDEBAR_HEADING_TEXT_SIZE))
@@ -521,9 +599,19 @@ impl Editor {
                     .h(px(theme::SIDEBAR_FOOTER_ICONS_HEIGHT))
                     .flex()
                     .items_center()
-                    .gap(px(theme::SIDEBAR_ICON_GAP))
-                    .pl(px(theme::SIDEBAR_CONTENT_INSET))
-                    .child(self.render_settings_entry(cx))
+                    // Spread with the same inset on both sides, so that they
+                    // fit on their pill over a board, a count on the Bin
+                    // included.
+                    .justify_between()
+                    .px(px(theme::SIDEBAR_CONTENT_INSET))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(self.render_settings_entry(cx))
+                            .children(self.render_sync_icon(cx)),
+                    )
                     .when(!self.is_read_only(), |footer| {
                         footer
                             .child(
@@ -682,10 +770,10 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(4.))
-            .pl(px(theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32))
+            .pl(px(self.sidebar_text_inset() + 16. * row.depth as f32))
             .pr(px(4.))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .rounded(px(theme::HOVER_ROW_RADIUS))
+            .rounded(px(self.sidebar_row_radius(theme::HOVER_ROW_RADIUS)))
             .cursor(CursorStyle::PointingHand)
             .when(hover_amount > 0., |row_element| {
                 row_element.bg(theme::palette(cx).hover.opacity(hover_amount))
@@ -763,7 +851,7 @@ impl Editor {
 
         let is_keyboard_row = self.sidebar_keyboard_target() == Some(page_id);
         let row_bounds = self.sidebar_row_bounds.clone();
-        let line_left = theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32;
+        let line_left = self.sidebar_text_inset() + 16. * row.depth as f32;
         // The slot opens first, pushing the rows below; the row then fades in.
         div()
             .h(px(
@@ -800,7 +888,7 @@ impl Editor {
                         .left_0()
                         .right_0()
                         .h(px(theme::SIDEBAR_ROW_HEIGHT))
-                        .rounded(px(6.))
+                        .rounded(px(self.sidebar_row_radius(theme::HOVER_ROW_RADIUS)))
                         .border_1()
                         .border_color(theme::palette(cx).keyboard_outline()),
                 )
@@ -848,10 +936,10 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(4.))
-            .pl(px(theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32))
+            .pl(px(self.sidebar_text_inset() + 16. * row.depth as f32))
             .pr(px(4.))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .rounded(px(theme::HOVER_ROW_RADIUS))
+            .rounded(px(self.sidebar_row_radius(theme::HOVER_ROW_RADIUS)))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::palette(cx).hover))
             .child(
@@ -899,55 +987,8 @@ impl Editor {
         let open_page = self.history.current_document();
         let mut breadcrumb_pages = self.workspace.ancestors(open_page);
         breadcrumb_pages.push(open_page);
-
-        let mut breadcrumb: Vec<AnyElement> = Vec::new();
-        for (crumb_index, page_id) in breadcrumb_pages.into_iter().enumerate() {
-            if crumb_index > 0 {
-                breadcrumb.push(
-                    div()
-                        .flex_none()
-                        .text_color(theme::palette(cx).text_muted)
-                        .child("/")
-                        .into_any_element(),
-                );
-            }
-            let info = self.workspace.info(page_id);
-            let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-            breadcrumb.push(
-                div()
-                    .id(("breadcrumb", crumb_index))
-                    .h(px(26.))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::palette(cx).hover))
-                    // The bar behind moves the window.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(displayed_icon(info))
-                    .child(title)
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        window.focus(&editor.focus_handle, cx);
-                        let in_new_tab = window.modifiers().secondary(cx);
-                        editor.follow_link(page_id, in_new_tab, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-
-        // Opening another document shows the end of its path, where its own
-        // crumb is; afterwards the scroll stays where the user leaves it.
-        if self.breadcrumb_scrolled_for.get() != Some(open_page) {
-            self.breadcrumb_scrolled_for.set(Some(open_page));
-            // As far right as can be: the bar clamps it to the path's real
-            // end when it lays out, the very first frame included.
-            self.breadcrumb_scroll
-                .set_offset(point(-Pixels::MAX, px(0.)));
-        }
+        let breadcrumb = self.render_crumbs(breadcrumb_pages, cx);
+        self.show_the_end_of_the_path(open_page);
 
         // The whole bar moves the window, like a title bar; its crumbs and
         // arrows stop their own presses.
@@ -997,25 +1038,10 @@ impl Editor {
                 },
             )
             .children(self.render_favourite_star(cx))
-            .child(
-                // A long path scrolls sideways (a vertical wheel scrolls it
-                // too) instead of pushing the window buttons out.
-                div()
-                    .id("breadcrumb")
-                    .debug_selector(|| "breadcrumb".to_string())
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.breadcrumb_scroll)
-                    .on_scroll(cx.listener(|editor, _, _, _| {
-                        editor.keep_gesture_from_the_swipe();
-                    }))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .children(breadcrumb),
-            )
+            .child(self.render_breadcrumb(breadcrumb, cx))
             .child(div().flex_1().h_full())
             .children(self.render_lock_button(cx))
+            .child(self.render_page_menu_button(cx))
             .children(
                 (!self.tab_bar_is_wanted())
                     .then(|| {
@@ -1025,8 +1051,96 @@ impl Editor {
             )
     }
 
+    /// The path of the board `board`, up to its parent, for the capsule
+    /// over it; `None` at the top level.
+    pub(super) fn render_path_of(
+        &self,
+        board: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ancestors = self.workspace.ancestors(board);
+        if ancestors.is_empty() {
+            return None;
+        }
+        let mut crumbs = self.render_crumbs(ancestors, cx);
+        crumbs.push(crumb_separator(cx));
+        self.show_the_end_of_the_path(board);
+        Some(self.render_breadcrumb(crumbs, cx).into_any_element())
+    }
+
+    /// The crumbs of `pages`, a slash between them: a click opens one.
+    fn render_crumbs(&self, pages: Vec<DocumentId>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut breadcrumb: Vec<AnyElement> = Vec::new();
+        for (crumb_index, page_id) in pages.into_iter().enumerate() {
+            if crumb_index > 0 {
+                breadcrumb.push(crumb_separator(cx));
+            }
+            let info = self.workspace.info(page_id);
+            let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
+            breadcrumb.push(
+                div()
+                    .id(("breadcrumb", crumb_index))
+                    .h(px(26.))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::palette(cx).hover))
+                    // The bar behind moves the window.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(displayed_icon(info))
+                    .child(title)
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        let in_new_tab = window.modifiers().secondary(cx);
+                        editor.follow_link(page_id, in_new_tab, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        breadcrumb
+    }
+
+    /// Opening another document shows the end of its path, where its own
+    /// crumb is; afterwards the scroll stays where the user leaves it.
+    fn show_the_end_of_the_path(&self, open_page: DocumentId) {
+        if self.breadcrumb_scrolled_for.get() != Some(open_page) {
+            self.breadcrumb_scrolled_for.set(Some(open_page));
+            // As far right as can be: the bar clamps it to the path's real
+            // end when it lays out, the very first frame included.
+            self.breadcrumb_scroll
+                .set_offset(point(-Pixels::MAX, px(0.)));
+        }
+    }
+
+    /// A long path scrolls sideways (a vertical wheel scrolls it too)
+    /// instead of pushing what follows it out.
+    fn render_breadcrumb(
+        &self,
+        crumbs: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("breadcrumb")
+            .debug_selector(|| "breadcrumb".to_string())
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.breadcrumb_scroll)
+            .on_scroll(cx.listener(|editor, _, _, _| {
+                editor.keep_gesture_from_the_swipe();
+            }))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .children(crumbs)
+    }
+
     /// A back or forward arrow, greyed out when there is nowhere to go.
-    fn render_history_button(
+    pub(super) fn render_history_button(
         &self,
         element_id: &'static str,
         arrow: &'static str,
@@ -1060,6 +1174,15 @@ impl Editor {
             })
             .child(arrow)
     }
+}
+
+/// The slash between two crumbs of the path.
+fn crumb_separator(cx: &gpui::App) -> AnyElement {
+    div()
+        .flex_none()
+        .text_color(theme::palette(cx).text_muted)
+        .child("/")
+        .into_any_element()
 }
 
 #[cfg(test)]

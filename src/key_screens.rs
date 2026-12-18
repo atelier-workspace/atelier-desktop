@@ -6,6 +6,9 @@
 //! - [`MissingDatabaseScreen`]: when the pages (`workspace.db`) are missing:
 //!   put them back, or start over with the same phrase.
 //!
+//! [`UnlockScreen`] also takes the phrase of a workspace to join
+//! ([`PhraseTarget::Join`]); `join_screen` then brings its pages.
+//!
 //! The phrase of a new workspace is shown by `onboarding`.
 //!
 //! Each screen is its own small window. Once done, a screen opens the
@@ -16,7 +19,7 @@ use std::path::PathBuf;
 
 use atelier_core::{
     BackupError, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedFolder, MissingDatabase,
-    OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
+    NewWorkspace, OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
 };
 use gpui::{
     App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, PathPromptOptions, Render,
@@ -24,6 +27,7 @@ use gpui::{
 };
 use zeroize::Zeroizing;
 
+use crate::join_screen::JoinStart;
 use crate::startup::ready_to_show;
 use crate::{theme, window_frame};
 
@@ -40,6 +44,9 @@ pub enum PhraseTarget {
     /// Restoring a backup in place of the missing pages (ADR 0032), when
     /// this computer doesn't keep the key.
     RestoreBackup(Box<MissingDatabase>, PathBuf),
+    /// Joining, in this empty folder, a workspace another device holds
+    /// (ADR 0086). `None` once the phrase was taken.
+    Join(Option<Box<NewWorkspace>>),
 }
 
 /// Asks for the recovery phrase, then opens the workspace (or starts it
@@ -65,7 +72,9 @@ impl UnlockScreen {
                 ))),
                 _ => None,
             },
-            PhraseTarget::StartOver(_) | PhraseTarget::RestoreBackup(..) => None,
+            PhraseTarget::StartOver(_)
+            | PhraseTarget::RestoreBackup(..)
+            | PhraseTarget::Join(_) => None,
         };
         Self {
             target,
@@ -99,6 +108,12 @@ impl UnlockScreen {
                 "This computer doesn't keep the key of this workspace: enter your recovery phrase \
                  to open the backup.",
                 "Restore",
+            ),
+            PhraseTarget::Join(_) => (
+                "Join a workspace on this network",
+                "Enter the 24-word recovery phrase of the workspace. Atelier then looks for one of \
+                 your devices that has it, on this network, and brings your pages from it.",
+                "Join",
             ),
             PhraseTarget::StartOver(_) => (
                 "Start over with an empty workspace",
@@ -147,6 +162,9 @@ impl UnlockScreen {
                 return cx.notify();
             }
         };
+        if matches!(self.target, PhraseTarget::Join(_)) {
+            return self.join(&phrase, window, cx);
+        }
         let opened = match &mut self.target {
             PhraseTarget::Unlock(locked) => locked.unlock(&phrase, self.vault.as_mut()),
             PhraseTarget::StartOver(missing) => missing
@@ -155,6 +173,7 @@ impl UnlockScreen {
             PhraseTarget::RestoreBackup(missing, backup) => missing
                 .restore_backup(backup, Some(&phrase), self.vault.as_mut())
                 .map_err(store_error_of),
+            PhraseTarget::Join(_) => return,
         };
         match opened {
             Ok(opened) => return open_opened_and_close(opened, window, cx),
@@ -164,6 +183,31 @@ impl UnlockScreen {
             Err(error) => self.error = Some(sentence(&error.to_string()).into()),
         }
         cx.notify();
+    }
+}
+
+impl UnlockScreen {
+    /// Takes the workspace another device holds, whose phrase is
+    /// `phrase`, then looks for that device (`join_screen`).
+    fn join(&mut self, phrase: &RecoveryPhrase, window: &mut Window, cx: &mut Context<Self>) {
+        let PhraseTarget::Join(new_workspace) = &mut self.target else {
+            return;
+        };
+        let Some(new_workspace) = new_workspace.take() else {
+            return;
+        };
+        match new_workspace.join(phrase) {
+            Ok(joining) => {
+                let vault = std::mem::replace(&mut self.vault, crate::startup::this_device_vault());
+                crate::open_join_window(JoinStart::Search(Box::new(joining)), vault, cx);
+                window.remove_window();
+            }
+            Err(error) => {
+                // The folder isn't empty: nothing to join into.
+                self.error = Some(sentence(&error.to_string()).into());
+                cx.notify();
+            }
+        }
     }
 }
 
@@ -442,6 +486,17 @@ pub(crate) fn open_workspace_and_close(
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
+    // A joined workspace whose pages didn't come yet waits for them: the
+    // welcome pages would go to every device (ADR 0086).
+    if workspace.is_waiting_for_its_pages().unwrap_or(false) {
+        crate::open_join_window(
+            JoinStart::Receive(Box::new(workspace)),
+            crate::startup::this_device_vault(),
+            cx,
+        );
+        window.remove_window();
+        return;
+    }
     match ready_to_show(workspace) {
         Ok((workspace, start_page)) => {
             crate::open_editor_window(workspace, start_page, cx);

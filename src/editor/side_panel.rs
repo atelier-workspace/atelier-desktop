@@ -30,6 +30,9 @@
 //! rising a little. A press on the veil closes it; on ⌘O it grows from
 //! the centre until it fills the page. It can't be resized.
 //!
+//! Over a whiteboard, the panel floats (ADR 0071): detached from the
+//! window's edges, outlined and rounded like the sidebar there.
+//!
 //! The panel slides in from the page's right edge and out again; on ⌘O
 //! it grows over the page until it becomes the page (see
 //! `panel_motion`). The state changes at once: a closing panel is closed,
@@ -122,6 +125,9 @@ impl Editor {
         if !self.is_panel_open() || self.panel_has_focus == panel {
             return;
         }
+        // A text typed on a board is saved when the panel takes the keys.
+        self.finish_board_text(cx);
+        self.finish_table_cell(cx);
         self.put_in_place(panel);
         self.panel_has_focus = panel;
         cx.notify();
@@ -246,7 +252,14 @@ impl Editor {
         if self.panel_page().is_none() || self.panel_motion.is_fading_out() {
             return;
         }
-        if self.panel_centred && !cx.reduce_motion() {
+        // Over a board, the page takes its place at once: there is no page
+        // to grow over.
+        let is_over_board = self
+            .parked_pane
+            .iter()
+            .chain([&self.pane])
+            .any(|pane| pane.whiteboard.is_some());
+        if self.panel_centred && !cx.reduce_motion() && !is_over_board {
             self.panel_motion.start_content_fade_out(Instant::now());
             cx.notify();
             return;
@@ -263,6 +276,8 @@ impl Editor {
         self.close_fields(cx);
         self.put_in_place(false);
         let place_left = self.scroll_place();
+        let is_over_board = self.shows_whiteboard();
+        self.leave_whiteboard();
         if let Some(parked) = &mut self.parked_pane {
             std::mem::swap(&mut self.pane, parked);
         }
@@ -275,7 +290,7 @@ impl Editor {
         } else {
             self.panel_motion.start_growth(Instant::now());
         }
-        if cx.reduce_motion() {
+        if cx.reduce_motion() || is_over_board {
             self.panel_motion.finish();
             self.drop_parked_pane();
         }
@@ -316,6 +331,11 @@ impl Editor {
             return;
         };
         if self.workspace.page(page).is_some() || self.workspace.open_page(page).is_some() {
+            // In the Bin (its card was deleted, its board, its database…):
+            // the panel leaves as when it is closed.
+            if self.workspace.is_in_trash(page) && self.panel_page() == Some(page) {
+                self.close_panel(cx);
+            }
             return;
         }
         // Gone at once, without sliding out: its page can't be drawn.
@@ -425,6 +445,7 @@ impl Editor {
                 blocks.child(self.render_input_fallback(cx))
             });
         let is_closing = self.parked_role == ParkedRole::ClosingPanel;
+        let floats = self.board_in_any_pane().is_some();
         let panel = div()
             .id("side-panel")
             .debug_selector(|| "side-panel".to_string())
@@ -455,15 +476,30 @@ impl Editor {
             // Out of the page by the part of its width not slid in yet;
             // the page's area clips it, so it comes from the page's own
             // edge.
+            // Over a board, it comes from the window's edge, its margin
+            // further.
             let panel_width = self.panel_width_now();
-            let slid_out_width = panel_width * (1. - self.panel_motion.slide_amount());
+            let margin = px(if floats {
+                theme::FLOATING_SIDEBAR_INSET
+            } else {
+                0.
+            });
+            let slid_out_width = (panel_width + margin) * (1. - self.panel_motion.slide_amount());
             panel
                 .top_0()
                 .right(-slid_out_width)
                 .bottom_0()
                 .w(panel_width)
-                .border_l_1()
-                .when(!is_closing, |panel| panel.child(self.render_panel_edge(cx)))
+                .map(|panel| {
+                    if floats {
+                        panel.border_1().rounded(px(theme::BOARD_CAPSULE_RADIUS))
+                    } else {
+                        panel.border_l_1()
+                    }
+                })
+                .when(!is_closing, |panel| {
+                    panel.child(self.render_panel_edge(floats, cx))
+                })
                 .into_any_element()
         };
         // A closing panel is closed: nothing in it can be pressed while it
@@ -496,11 +532,17 @@ impl Editor {
             .min(px(theme::CENTRED_PANEL_MAX_WIDTH))
             .max(px(0.));
         let rise = px(theme::CENTRED_PANEL_RISE * (1. - appeared));
+        // Over a board, the veil covers the whole window, under the sidebar.
+        let veil_bounds = self.page_area_bounds.get();
+        let floats = self.board_in_any_pane().is_some();
         let veil = div()
             .id("centred-panel-veil")
             .debug_selector(|| "centred-panel-veil".to_string())
             .absolute()
             .size_full()
+            .when(floats, |veil| {
+                veil.left(-veil_bounds.left()).w(veil_bounds.right())
+            })
             .occlude()
             .bg(theme::palette(cx).backdrop)
             .opacity(appeared)

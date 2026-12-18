@@ -159,12 +159,13 @@ impl Log for FileLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let line = log_line(
-            SystemTime::now(),
-            record.level(),
-            record.target(),
-            &record.args().to_string(),
-        );
+        let message = record.args().to_string();
+        if is_closed_window_noise(record.target(), &message)
+            || is_sync_chatter(record.target(), record.level())
+        {
+            return;
+        }
+        let line = log_line(SystemTime::now(), record.level(), record.target(), &message);
         eprint!("{line}");
         if let Ok(mut file) = self.file.lock() {
             let _ = file.write_all(line.as_bytes());
@@ -176,6 +177,48 @@ impl Log for FileLogger {
             let _ = file.flush();
         }
     }
+}
+
+/// Whether a message is GPUI's `window not found` (`gpui::window`): on
+/// macOS, closing a window tells it it is no longer active, but GPUI does
+/// so in a task that runs after it has removed the window, and logs the
+/// window missing as an error. Nothing is lost: the window is gone, and
+/// what closing it does has run. Only that message of that module is left
+/// out, so other errors of GPUI's windows are still written.
+fn is_closed_window_noise(target: &str, message: &str) -> bool {
+    target == "gpui::window" && message == "window not found"
+}
+
+/// The libraries sync runs on (ADR 0083): they describe every packet,
+/// every mDNS answer and every merge, hundreds of lines a minute. Only
+/// their warnings and errors are kept; what sync does is logged by the app
+/// (`sync: …`).
+const CHATTY_LIBRARIES: [&str; 13] = [
+    "loro",
+    "loro_internal",
+    "iroh",
+    "swarm_discovery",
+    "noq",
+    "acto",
+    "igd_next",
+    "hyper_util",
+    "portmapper",
+    "netwatch",
+    "hickory",
+    "rustls",
+    "tracing",
+];
+
+/// Whether a record is a sync library's chatter (see
+/// [`CHATTY_LIBRARIES`]).
+fn is_sync_chatter(target: &str, level: Level) -> bool {
+    level > Level::Warn
+        && CHATTY_LIBRARIES.iter().any(|library| {
+            target == *library
+                || target
+                    .strip_prefix(library)
+                    .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('_'))
+        })
 }
 
 /// One line of the log: the time, the level, where it comes from, the
@@ -228,6 +271,45 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn the_sync_libraries_keep_only_their_warnings() {
+        assert!(is_sync_chatter("loro_internal::txn", Level::Debug));
+        assert!(is_sync_chatter("iroh::socket", Level::Debug));
+        assert!(is_sync_chatter("iroh_mdns_address_lookup", Level::Info));
+        assert!(is_sync_chatter("swarm_discovery::sender", Level::Debug));
+        assert!(!is_sync_chatter("iroh::socket", Level::Warn));
+        assert!(!is_sync_chatter("atelier::editor::sync", Level::Info));
+        // Only whole names: a library whose name starts the same is kept.
+        assert!(!is_sync_chatter("irohmatic", Level::Info));
+    }
+
+    #[test]
+    fn a_window_told_it_is_inactive_after_closing_is_not_logged() {
+        // No logger is installed in the tests: errors must be let through.
+        log::set_max_level(log::LevelFilter::Error.max(log::max_level()));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("atelier.log");
+        let logger = FileLogger {
+            file: Mutex::new(File::create(&path).unwrap()),
+        };
+        let log = |target: &str, message: &str| {
+            logger.log(
+                &Record::builder()
+                    .level(Level::Error)
+                    .target(target)
+                    .args(format_args!("{message}"))
+                    .build(),
+            );
+        };
+        log("gpui::window", "window not found");
+        log("gpui::window", "the window broke");
+        log("atelier::editor", "window not found");
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("gpui::window: window not found"));
+        assert!(written.contains("gpui::window: the window broke"));
+        assert!(written.contains("atelier::editor: window not found"));
+    }
 
     #[test]
     fn times_are_written_in_utc_as_sortable_text() {

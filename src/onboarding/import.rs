@@ -110,7 +110,8 @@ fn chosen_label(paths: &[PathBuf]) -> String {
     }
 }
 
-/// The five choices, and what the chosen one needs.
+/// The choices (starting fresh, or one per import source), and what the
+/// chosen one needs.
 pub(super) fn screen(choice: &ImportChoice, cx: &mut Context<Onboarding>) -> impl IntoElement {
     let palette = *theme::palette(cx);
     let choices = std::iter::once(None).chain(ImportSource::ALL.map(Some));
@@ -132,7 +133,7 @@ pub(super) fn screen(choice: &ImportChoice, cx: &mut Context<Onboarding>) -> imp
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())
-                .w(px(140.))
+                .w(px(130.))
                 .h(px(100.))
                 .flex()
                 .flex_col()
@@ -170,10 +171,10 @@ pub(super) fn screen(choice: &ImportChoice, cx: &mut Context<Onboarding>) -> imp
                 .child("A few pages to try things out. You can import later, from Settings."),
         ),
         Some(source) => {
-            let label = if source.takes_a_folder() {
-                "Choose a folder or .zip…"
-            } else {
-                "Choose .zip files…"
+            let label = match source {
+                ImportSource::AtelierFile => "Choose a .atelier file…",
+                _ if source.takes_a_folder() => "Choose a folder or .zip…",
+                _ => "Choose .zip files…",
             };
             detail
                 .child(

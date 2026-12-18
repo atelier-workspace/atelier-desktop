@@ -36,6 +36,7 @@
 //!   new ("Atelier was updated", with "What's new");
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
+//! - `page_history`: the history window of a page (ADR 0079);
 //! - `page_palette`: the search of pages (Cmd+K) and "Move to";
 //! - `omnisearch`: what Cmd+K searches: titles and content, with filters;
 //! - `inline_objects`: how mentions and equations are drawn in the text,
@@ -110,6 +111,7 @@ mod favourites;
 mod feedback;
 mod file_blocks;
 mod gallery;
+mod growth;
 mod hover_trail;
 mod icon_picker;
 mod image_blocks;
@@ -119,8 +121,12 @@ pub(crate) use import_screen::{ImportSource, PendingImport};
 mod inline_database;
 mod inline_objects;
 mod link_editor;
+mod linked_images;
+mod linked_pages;
 mod material;
 pub(crate) use material::full_background;
+mod link_card;
+mod media_pill;
 mod mentions;
 mod menu;
 mod motion;
@@ -131,11 +137,14 @@ mod notification_card;
 mod omnisearch;
 mod option_drag;
 mod page_cover;
+mod page_history;
 mod page_menu;
 mod page_palette;
 mod pane;
 mod panel_motion;
 mod panel_resize;
+mod placed_reveal;
+mod preview_resize;
 mod property_menu;
 mod read_only_banner;
 mod reminders;
@@ -152,8 +161,13 @@ mod sidebar_drag;
 mod sidebar_folds;
 mod sidebar_keyboard;
 mod sidebar_motion;
+mod sidebar_pills;
+mod sync;
+mod sync_panel;
+mod sync_settings;
 mod tab_bar;
 mod table;
+mod table_blocks;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod text_field;
@@ -161,12 +175,32 @@ mod text_menu;
 mod text_styles;
 mod toast;
 mod tooltip;
+mod transfer_status;
 mod trash;
 mod updates_settings;
 mod view_cache;
 mod view_filters;
 mod view_menu;
 mod view_sorts;
+mod whiteboard_clipboard;
+mod whiteboard_documents;
+mod whiteboard_elements;
+mod whiteboard_gestures;
+mod whiteboard_marks;
+mod whiteboard_menu;
+mod whiteboard_opening;
+mod whiteboard_options;
+mod whiteboard_panning;
+mod whiteboard_previews;
+mod whiteboard_scenes;
+mod whiteboard_spawn;
+mod whiteboard_strokes;
+mod whiteboard_style_bar;
+mod whiteboard_text;
+mod whiteboard_tools;
+mod whiteboard_top_bar;
+#[cfg(test)]
+mod whiteboard_ui_tests;
 mod whiteboard_view;
 mod whiteboard_zoom;
 mod workspace_name;
@@ -184,9 +218,9 @@ use std::{
 
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, CloseError, DocumentId, DocumentKind,
-    EditKind, ImportDestination, Page, PageCaret, PageDeletion, Property, TextMark, TextStyle,
-    TimeOfDay, ViewId, ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
-    next_word_end, previous_boundary, previous_word_start,
+    EditKind, ImportDestination, LayerMove, Page, PageCaret, PageDeletion, Property, TextMark,
+    TextStyle, TimeOfDay, ViewId, ViewsOwner, Workspace, blocks_from_markdown, decode_blocks,
+    next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -297,10 +331,25 @@ actions!(
         ToggleEquation,
         ToggleSettings,
         ToggleSidebar,
+        OpenPageHistory,
         ShowKeyboardShortcuts,
         ReportBug,
         SuggestIdea,
         OpenInFullPage,
+        TakePointer,
+        TakeText,
+        TakeRectangle,
+        TakeEllipse,
+        TakeArrow,
+        TakeLine,
+        TakeSection,
+        TakePen,
+        TakeHighlighter,
+        TakeEraser,
+        FrameSelection,
+        ZoomInOnBoard,
+        ZoomOutOnBoard,
+        ZoomBoardToFullSize,
     ]
 );
 
@@ -323,6 +372,11 @@ const BLOCK_LIST_OVERDRAW: f32 = 800.;
 /// so opening the app again right after finds it closed; the rest waits for
 /// the next quit.
 const CLOSING_TIME_LIMIT: Duration = Duration::from_secs(1);
+
+/// How long quitting may spend comparing saved pages with their sync
+/// copies, once the app is hidden. Each quit starts at another page, so
+/// short checks end up covering the workspace.
+const SYNC_COPY_CHECK_TIME_LIMIT: Duration = Duration::from_millis(300);
 
 /// Space between the top of the page and its icon or title.
 const PAGE_TOP_PADDING: f32 = 48.;
@@ -357,16 +411,22 @@ enum SlashMenuItem {
     Block(BlockKind),
     /// Create a sub-page here and open it.
     NewPage,
+    /// Put a simple table here, and type in its first cell.
+    NewTable,
     /// Create a database here, shown as a link, and open it.
     NewDatabase,
     /// Create a database here, shown in the page itself.
     NewInlineDatabase,
     /// Ask for an image file and show it here.
     NewImage,
+    /// Ask for the address of an image and show it here (ADR 0080).
+    NewLinkedImage,
     /// Ask for any file and attach it here.
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
     NewWhiteboard,
+    /// Show a whiteboard, or one of its scenes, here, in a frame.
+    NewWhiteboardPreview,
     /// Open the import window, to bring another app's notes under this page.
     Import,
 }
@@ -374,16 +434,22 @@ enum SlashMenuItem {
 impl SlashMenuItem {
     /// Every item, in menu order: "Page" comes right after "Text".
     fn all() -> Vec<SlashMenuItem> {
+        // A web address is pasted as a link, inside any text: the URL
+        // block is only reached by "Turn into".
         let mut items: Vec<SlashMenuItem> = BlockKind::MENU
             .into_iter()
+            .filter(|kind| *kind != BlockKind::Url)
             .map(SlashMenuItem::Block)
             .collect();
         items.insert(1, SlashMenuItem::NewPage);
-        items.insert(2, SlashMenuItem::NewInlineDatabase);
-        items.insert(3, SlashMenuItem::NewDatabase);
-        items.insert(4, SlashMenuItem::NewImage);
-        items.insert(5, SlashMenuItem::NewFile);
-        items.insert(6, SlashMenuItem::NewWhiteboard);
+        items.insert(2, SlashMenuItem::NewTable);
+        items.insert(3, SlashMenuItem::NewInlineDatabase);
+        items.insert(4, SlashMenuItem::NewDatabase);
+        items.insert(5, SlashMenuItem::NewImage);
+        items.insert(6, SlashMenuItem::NewLinkedImage);
+        items.insert(7, SlashMenuItem::NewFile);
+        items.insert(8, SlashMenuItem::NewWhiteboard);
+        items.insert(9, SlashMenuItem::NewWhiteboardPreview);
         items.push(SlashMenuItem::Import);
         items
     }
@@ -392,11 +458,14 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.label(),
             SlashMenuItem::NewPage => "Page",
+            SlashMenuItem::NewTable => BlockKind::Table.label(),
             SlashMenuItem::NewDatabase => "Database – Full page",
             SlashMenuItem::NewInlineDatabase => "Database – Inline",
             SlashMenuItem::NewImage => "Image",
+            SlashMenuItem::NewLinkedImage => "Image from link",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
+            SlashMenuItem::NewWhiteboardPreview => "Whiteboard preview",
             SlashMenuItem::Import => "Import",
         }
     }
@@ -405,11 +474,14 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.keywords(),
             SlashMenuItem::NewPage => "page subpage document",
+            SlashMenuItem::NewTable => BlockKind::Table.keywords(),
             SlashMenuItem::NewDatabase => "database table collection page",
             SlashMenuItem::NewInlineDatabase => "database table collection inline",
             SlashMenuItem::NewImage => "image picture photo",
+            SlashMenuItem::NewLinkedImage => "image picture photo link url web address paste",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
+            SlashMenuItem::NewWhiteboardPreview => "whiteboard preview embed scene frame canvas",
             SlashMenuItem::Import => "import zip notion obsidian vault",
         }
     }
@@ -419,11 +491,14 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.markdown_shortcut().unwrap_or_default(),
             SlashMenuItem::NewPage
+            | SlashMenuItem::NewTable
             | SlashMenuItem::NewDatabase
             | SlashMenuItem::NewInlineDatabase
             | SlashMenuItem::NewImage
+            | SlashMenuItem::NewLinkedImage
             | SlashMenuItem::NewFile
             | SlashMenuItem::NewWhiteboard
+            | SlashMenuItem::NewWhiteboardPreview
             | SlashMenuItem::Import => "",
         }
     }
@@ -486,6 +561,9 @@ pub struct Editor {
     /// Every page. The open page is changed through
     /// [`Workspace::edit_page`] only (see [`Editor::edit_page`]).
     workspace: Workspace,
+    /// The closing steps have run (quitting, or closing the window): they
+    /// never run twice.
+    closing_steps_done: bool,
     /// Documents visited in this window; its current document is the one
     /// shown: a page (or a database), or a whiteboard.
     history: NavigationHistory,
@@ -498,10 +576,29 @@ pub struct Editor {
     /// then theirs, not a swipe. Read and cleared by
     /// [`Editor::follow_swipe`], which hears the event last.
     scroll_moved_content_sideways: bool,
+    /// Whether the window was in front at the last drawing: Space held over
+    /// a board is forgotten when it goes to the back.
+    window_was_active: bool,
     /// The swipe's arrow sliding back out after the fingers left.
     swipe_arrow_exit: Option<navigation_gestures::SwipeArrowExit>,
     /// How each board was framed when the user left it, for this session.
     whiteboard_cameras: HashMap<DocumentId, whiteboard_view::Camera>,
+    /// The views of the whiteboard previews of the open page, by block: each
+    /// keeps what its frame drew, so a frame redraws only what changed.
+    whiteboard_previews: RefCell<HashMap<BlockId, whiteboard_view::WhiteboardView>>,
+    /// A preview growing to the edges of its page, before its board opens.
+    preview_growth: Option<whiteboard_previews::PreviewGrowth>,
+    /// The drawing of each board a page previews, shared by its previews.
+    preview_drawings: RefCell<HashMap<DocumentId, whiteboard_view::SharedDrawing>>,
+    /// The preview the open board was opened from, to go back to it.
+    preview_origin: Option<whiteboard_previews::PreviewOrigin>,
+    /// The board shrinking back to its preview (see `whiteboard_previews`).
+    preview_return: Option<whiteboard_previews::PreviewReturn>,
+    /// The colours of the whiteboards' pens, kept from one board to the
+    /// next.
+    board_pens: whiteboard_strokes::BoardPens,
+    /// What every whiteboard does unless told otherwise.
+    board_options: crate::preferences::BoardOptions,
     /// Pages whose sub-pages are shown in the sidebar.
     expanded_in_sidebar: HashSet<DocumentId>,
     /// Tells whether the editor has keyboard focus.
@@ -550,8 +647,29 @@ pub struct Editor {
     row_range_preview: HashSet<DocumentId>,
     /// The block menu (⋮⋮ click or right-click), when open.
     block_menu: Option<BlockMenu>,
+    /// The menu of a whiteboard preview's pill, while it is open.
+    preview_menu: Option<whiteboard_previews::PreviewMenu>,
+    /// The menu of an image's or a file's pill (see `media_pill`).
+    /// The card of the link under the mouse (see `link_card`).
+    link_card: Option<link_card::LinkCard>,
+    media_menu: Option<media_pill::MediaMenu>,
+    /// An image's or a file's edge being dragged (see `media_pill`).
+    media_resize: Option<media_pill::MediaResize>,
+    /// A preview's edge being dragged (see `preview_resize`).
+    preview_resize: Option<preview_resize::PreviewResize>,
     /// The link field of Cmd+K, when open: it then receives the keyboard.
     link_editor: Option<LinkEditor>,
+    /// The field to paste an image's address in (`/image from link`), when
+    /// open: it then receives the keyboard.
+    image_link_editor: Option<linked_images::ImageLinkEditor>,
+    /// The pictures fetched from the web for linked images (ADR 0080).
+    web_images: linked_images::WebImages,
+    /// The device's preference: linked images are loaded from the web.
+    linked_images_from_web: bool,
+    /// The device's preference: linked images keep their full size.
+    keep_full_size_images: bool,
+    /// Sync with the workspace's other devices on this network (ADR 0083).
+    sync: sync::DeviceSync,
     /// The equation field (Cmd+Shift+E, or a click on an equation), when
     /// open: it then receives the keyboard.
     equation_editor: Option<EquationEditor>,
@@ -582,6 +700,8 @@ pub struct Editor {
     sidebar_selection: Vec<DocumentId>,
     /// The sidebar rows' hover highlights, fading after the mouse leaves.
     sidebar_hover_trail: hover_trail::HoverTrail<DocumentId>,
+    /// The pills under a sidebar pinned over a whiteboard.
+    sidebar_pills: sidebar_pills::SidebarPills,
     /// The hover highlights of the links to sub-pages in the page.
     page_link_hover_trail: hover_trail::HoverTrail<BlockId>,
     /// The hover highlights of menu buttons.
@@ -617,6 +737,13 @@ pub struct Editor {
     notice: Option<SharedString>,
     /// What was just done, said for a few seconds.
     toast: Option<toast::Toast>,
+    /// Fetching or writing in progress, shown in the status bar.
+    transfers: Vec<transfer_status::Transfer>,
+    /// The number of the last transfer begun.
+    next_transfer: u64,
+    /// The page whose cover is being fetched from an address: its cover
+    /// frame shows a placeholder.
+    cover_loading: Option<DocumentId>,
     /// The window's tabs; the shown one's state is the editor's own fields.
     tabs: tab_bar::EditorTabs,
     /// Hidden by its shortcut, though there are several tabs.
@@ -705,6 +832,10 @@ pub struct Editor {
     page_menu: Option<PageMenu>,
     /// The row menu, while open (see `row_menu`).
     row_menu: Option<RowMenu>,
+    /// The cell of a page's table being typed in (see `table_blocks`).
+    table_cell_editing: Option<table_blocks::TableCellEditing>,
+    /// The menu of a cell of a page's table, while open.
+    table_menu: Option<table_blocks::TableMenu>,
     /// The rows last copied with the row menu, to paste them back.
     copied_rows: Option<CopiedRows>,
     /// A copy of rows waiting for `Confirmation::CopyRows`'s answer.
@@ -714,6 +845,8 @@ pub struct Editor {
     text_system: std::sync::Arc<gpui::TextSystem>,
     /// The page palette (search, "Move to"), while it is open.
     page_palette: Option<PagePalette>,
+    /// The history window of a page (ADR 0079), while it is open.
+    page_history: Option<page_history::PageHistory>,
     /// The field of the workspace's name, while it is being renamed.
     workspace_name_field: Option<TextField>,
     /// The small menu opened from the text menu (block types, "Date"), if
@@ -780,8 +913,8 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// crash during a long burst of typing loses at most a few seconds.
 const LONGEST_UNSAVED_TIME: Duration = Duration::from_secs(5);
 
-/// `--scroll-test`: the page scrolls by itself, a fixed distance per frame,
-/// and the regularity of the frames is printed at the end (see the `perf`
+/// `--scroll-test`: the page scrolls by itself, a fixed distance per frame
+/// (a whiteboard also zooms all the way out and back), and the regularity of the frames is printed at the end (see the `perf`
 /// module).
 struct ScrollTest {
     /// Frames to wait before measuring: the first ones also open the window.
@@ -816,22 +949,28 @@ const TYPING_TEST_KEY_INTERVAL: Duration = Duration::from_millis(60);
 
 /// Distance scrolled per frame by `--scroll-test`: a fast flick (about
 /// 3,600 pixels per second at 60 Hz).
-const SCROLL_TEST_STEP: f32 = 60.;
+pub(in crate::editor) const SCROLL_TEST_STEP: f32 = 60.;
 
 /// Frames scrolled by `--scroll-test`.
-const SCROLL_TEST_FRAMES: usize = 600;
+pub(in crate::editor) const SCROLL_TEST_FRAMES: usize = 600;
 
 /// Frames `--scroll-test` waits before measuring.
 const SCROLL_TEST_WARMUP_FRAMES: usize = 30;
 
 impl Editor {
     /// Creates an editor showing `start_page` of `workspace`, with the cursor
-    /// at the end of its title.
+    /// at the end of its title, in `window`: closing that window closes the
+    /// workspace.
     ///
     /// # Panics
     ///
     /// If `start_page` is not a page of `workspace`.
-    pub fn new(mut workspace: Workspace, start_page: DocumentId, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        mut workspace: Workspace,
+        start_page: DocumentId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Decrypted copies of opened files go when the app quits; only a
         // crash leaves some behind.
         file_blocks::forget_opened_files();
@@ -842,12 +981,23 @@ impl Editor {
             .len();
         let caret = Caret::new(0, title_length);
         let seen_revision = workspace.revision();
-        // Quitting (Cmd+Q, or closing the last window) saves, then tidies the
-        // workspace up.
+        // Quitting saves, then tidies the workspace up.
         cx.on_app_quit(|editor, cx| {
-            editor.save_tabs();
-            editor.close_workspace(cx);
+            editor.run_closing_steps(cx);
             async {}
+        })
+        .detach();
+        // Closing the window does too. The window holds the editor: it goes
+        // with the window, before the app quits, so quitting would find it
+        // gone. This runs while the window is still in memory.
+        let editor_window = window.window_handle().window_id();
+        let editor = cx.weak_entity();
+        cx.on_window_closed(move |cx, closed_window| {
+            if closed_window == editor_window {
+                editor
+                    .update(cx, |editor, cx| editor.run_closing_steps(cx))
+                    .ok();
+            }
         })
         .detach();
         // Settings shows what the updater does as it happens, and a card
@@ -864,13 +1014,22 @@ impl Editor {
         }
         Self {
             workspace,
+            closing_steps_done: false,
             history: NavigationHistory::new(start_page),
             swipe: navigation_gestures::SwipeTracker::new(
                 navigation_gestures::system_allows_swipes,
             ),
             scroll_moved_content_sideways: false,
+            window_was_active: false,
             swipe_arrow_exit: None,
             whiteboard_cameras: HashMap::new(),
+            whiteboard_previews: RefCell::new(HashMap::new()),
+            preview_growth: None,
+            preview_drawings: RefCell::new(HashMap::new()),
+            preview_origin: None,
+            preview_return: None,
+            board_pens: whiteboard_strokes::BoardPens::default(),
+            board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
             pane: pane::Pane::new(start_page, caret),
@@ -889,7 +1048,17 @@ impl Editor {
             hovered_row_box: None,
             row_range_preview: HashSet::new(),
             block_menu: None,
+            preview_menu: None,
+            link_card: None,
+            media_menu: None,
+            media_resize: None,
+            preview_resize: None,
             link_editor: None,
+            image_link_editor: None,
+            web_images: linked_images::WebImages::default(),
+            linked_images_from_web: true,
+            sync: sync::DeviceSync::default(),
+            keep_full_size_images: false,
             equation_editor: None,
             date_editor: None,
             settings_panel: None,
@@ -902,6 +1071,7 @@ impl Editor {
             sidebar_keyboard_page: None,
             sidebar_selection: Vec::new(),
             sidebar_hover_trail: hover_trail::HoverTrail::default(),
+            sidebar_pills: sidebar_pills::SidebarPills::default(),
             page_link_hover_trail: hover_trail::HoverTrail::default(),
             menu_hover_trail: hover_trail::HoverTrail::default(),
             cover_images: HashMap::new(),
@@ -917,6 +1087,9 @@ impl Editor {
             today: CalendarDate::today(),
             notice: None,
             toast: None,
+            transfers: Vec::new(),
+            next_transfer: 0,
+            cover_loading: None,
             tabs: crate::tabs::Tabs::new(None),
             tab_bar_hidden: false,
             tab_bar_revealed: false,
@@ -955,10 +1128,13 @@ impl Editor {
             shift_held: false,
             page_menu: None,
             row_menu: None,
+            table_cell_editing: None,
+            table_menu: None,
             copied_rows: None,
             asked_row_copy: None,
             text_system: cx.text_system().clone(),
             page_palette: None,
+            page_history: None,
             workspace_name_field: None,
             text_menu_popup: None,
             text_menu_place: Rc::default(),
@@ -1077,6 +1253,20 @@ impl Editor {
         }));
     }
 
+    /// Saves the tabs, then closes the workspace (see
+    /// [`Editor::close_workspace`]), once: when the app quits or when the
+    /// editor's window closes, whichever comes first.
+    pub(super) fn run_closing_steps(&mut self, cx: &mut Context<Self>) {
+        if self.closing_steps_done {
+            return;
+        }
+        self.closing_steps_done = true;
+        // Nothing more is received while the workspace closes.
+        self.stop_sync();
+        self.save_tabs();
+        self.close_workspace(cx);
+    }
+
     /// Quitting: hides the app at once, so quitting feels instant, erases
     /// the decrypted copies of opened files, then closes the workspace,
     /// which saves and, for at most [`CLOSING_TIME_LIMIT`], deletes the
@@ -1090,6 +1280,9 @@ impl Editor {
         cx.hide();
         file_blocks::forget_opened_files();
         self.log_page_repairs();
+        self.log_sync_copy_check();
+        self.finish_board_text(cx);
+        self.finish_table_cell(cx);
         // A reminder set a moment before quitting is handed over too.
         self.schedule_reminders();
         // The editor goes right after: it keeps an empty workspace meanwhile.
@@ -1135,12 +1328,18 @@ impl Editor {
     fn save_now(&mut self) {
         self.save_task = None;
         let started = Instant::now();
+        let had_changes = self.workspace.has_unsaved_changes();
         let result = self.workspace.save_changes();
         if let Some(test) = &self.typing_test {
             test.borrow_mut().save_times.push(started.elapsed());
         }
         match result {
-            Ok(()) => self.unsaved_since = None,
+            Ok(()) => {
+                self.unsaved_since = None;
+                if had_changes {
+                    self.sync.changes_saved();
+                }
+            }
             Err(error) => self.show_notice(format!(
                 "your changes couldn't be saved ({error}): Atelier tries again at the next change"
             )),
@@ -1161,6 +1360,34 @@ impl Editor {
                 "page {} was repaired as it opened: {broken_rule}",
                 page_id.0
             );
+        }
+    }
+
+    /// Compares the workspace's index (its tree, titles, favourites…)
+    /// and then saved documents with their sync copies for a moment and
+    /// writes what differs in the log: ids and kinds of difference only,
+    /// never the text. Nothing is shown to the user: the copies aren't
+    /// used yet.
+    fn log_sync_copy_check(&self) {
+        match self.workspace.check_sync_copies(SYNC_COPY_CHECK_TIME_LIMIT) {
+            Ok(check) => {
+                if let Some(difference) = &check.workspace {
+                    log::error!("the sync copy of the workspace differs from it: {difference:?}");
+                }
+                for found in &check.differences {
+                    log::error!(
+                        "the sync copy of document {} differs from it: {:?}",
+                        found.document.0,
+                        found.difference
+                    );
+                }
+                log::info!(
+                    "sync copies: the workspace and {} documents checked, {} differ",
+                    check.checked,
+                    check.differences.len()
+                );
+            }
+            Err(error) => log::warn!("sync copies: the check failed: {error}"),
         }
     }
 
@@ -1774,6 +2001,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.board_text_line_break(cx) || self.table_cell_line_break(cx) {
+            return;
+        }
         let enter_does_it = self.has_focused_field()
             || self.confirmation.is_some()
             || self.slash_menu.is_some()
@@ -1804,21 +2034,22 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_sidebar_drag(cx)
-            || self.cancel_card_press(cx)
-            || self.finish_card_marquee(cx)
             || self.cancel_row_drag(cx)
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
+            || self.cancel_preview_resize(cx)
+            || self.cancel_media_resize(cx)
             || self.cancel_column_drag(cx)
             || self.cancel_option_drag(cx)
             || self.cancel_tab_drag(cx)
             || self.close_cover_picker(cx)
+            || self.close_page_history(cx)
             || self.close_import_dialog(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
             || self.escape_open_block_menu(cx)
-            || self.escape_card_selection(cx)
+            || self.escape_board(cx)
             || self.close_text_menu_popup(cx)
             || self.finish_marquee(cx)
             || self.close_shortcuts_list(cx)
@@ -1836,7 +2067,11 @@ impl Editor {
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
+            || self.sync.panel.take().is_some()
+            || self.preview_menu.take().is_some()
+            || self.media_menu.take().is_some()
             || self.row_menu.take().is_some()
+            || self.table_menu.take().is_some()
             || self.slash_menu.take().is_some()
             || self.mention_menu.take().is_some()
             || self.pane.block_selection.take().is_some()
@@ -1912,10 +2147,29 @@ impl Editor {
         let Some(clipboard) = cx.read_from_clipboard() else {
             return;
         };
+        // An image (copied from a browser) or files (copied in the Finder)
+        // go below the cursor's block, as when dropped.
+        if self.paste_media(&clipboard, cx) {
+            return;
+        }
         // An address pasted over selected text makes it a link.
         if clipboard.metadata().is_none()
             && let Some(pasted_text) = clipboard.text()
             && self.paste_link_over_selection(&pasted_text, cx)
+        {
+            return;
+        }
+        // The address of an image, pasted in an empty paragraph, shows it.
+        if clipboard.metadata().is_none()
+            && let Some(pasted_text) = clipboard.text()
+            && self.paste_image_address(&pasted_text, cx)
+        {
+            return;
+        }
+        // Any other web address is pasted as a link.
+        if clipboard.metadata().is_none()
+            && let Some(pasted_text) = clipboard.text()
+            && self.paste_address_as_link(&pasted_text, cx)
         {
             return;
         }
@@ -2012,7 +2266,9 @@ impl Editor {
     /// are in the core: `Page::tab`); other blocks stay. The cursor stays
     /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.complete_mention_menu_date(cx)
+        if self.move_to_board_cell(true, cx)
+            || self.move_to_table_cell(true, cx)
+            || self.complete_mention_menu_date(cx)
             || self.date_panel_tab(true, cx)
             || self.omnisearch_tab(cx)
             || self.has_focused_field()
@@ -2041,7 +2297,9 @@ impl Editor {
 
     /// Shift+Tab: moves the block one level up.
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.date_panel_tab(false, cx)
+        if self.move_to_board_cell(false, cx)
+            || self.move_to_table_cell(false, cx)
+            || self.date_panel_tab(false, cx)
             || self.has_focused_field()
             || self.indent_selected_blocks(true, cx)
         {
@@ -2201,23 +2459,36 @@ impl Editor {
         self.set_caret(Caret::new(0, 0), cx);
     }
 
-    fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+    fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        // A board opened from a preview shrinks back into it first.
+        if self.start_preview_return(window, cx) {
+            return;
+        }
+        self.go_back_now(cx);
+    }
+
+    /// Goes back to the previous document at once.
+    pub(super) fn go_back_now(&mut self, cx: &mut Context<Self>) {
+        self.drop_opening_picture();
         self.close_fields(cx);
         self.close_panel(cx);
         let place_left = self.scroll_place();
         if let Some(step) = self.history.go_back(place_left) {
             self.show_current_document(cx);
             self.pane.pending_scroll_place = step.place;
+            self.restore_place_of_page_kept();
         }
     }
 
     fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.drop_opening_picture();
         self.close_fields(cx);
         self.close_panel(cx);
         let place_left = self.scroll_place();
         if let Some(step) = self.history.go_forward(place_left) {
             self.show_current_document(cx);
             self.pane.pending_scroll_place = step.place;
+            self.restore_place_of_page_kept();
         }
     }
 
@@ -2339,9 +2610,25 @@ impl Editor {
     /// ancestors unfold in the sidebar.
     fn show_current_document(&mut self, cx: &mut Context<Self>) {
         self.pending_timing = Some(("page opened", Instant::now()));
+        // A preview growing or a board shrinking back belongs to the document
+        // being left. (A board opened out of its preview keeps its growth
+        // until it takes over, and a preview shrinking back starts after.)
+        self.preview_return = None;
+        if self
+            .preview_growth
+            .as_ref()
+            .is_some_and(|growth| growth.is_growing())
+        {
+            self.preview_growth = None;
+        }
         // A new document leaves the messages about the previous one.
         self.notice = None;
         self.toast = None;
+        // What is being typed on a board, or in a page's table, is part of
+        // it.
+        self.finish_board_text(cx);
+        self.finish_table_cell(cx);
+        self.table_menu = None;
         // Leaving a document saves it at once, rather than 1 second later.
         self.save_now();
         self.save_tabs();
@@ -2533,6 +2820,7 @@ impl Editor {
         let chosen_kind = match chosen_item {
             SlashMenuItem::Block(kind) => kind,
             SlashMenuItem::NewPage => return self.create_sub_page(block_index, cx),
+            SlashMenuItem::NewTable => return self.place_table(block_index, cx),
             SlashMenuItem::NewDatabase => return self.create_sub_database(block_index, cx),
             SlashMenuItem::NewInlineDatabase => {
                 // Where its data comes from is chosen in the palette.
@@ -2542,10 +2830,19 @@ impl Editor {
             SlashMenuItem::NewImage => {
                 return self.choose_block_file(block_index, "Choose an image", cx);
             }
+            SlashMenuItem::NewLinkedImage => {
+                return self.open_image_link_editor(block_index, cx);
+            }
             SlashMenuItem::NewFile => {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
+            SlashMenuItem::NewWhiteboardPreview => {
+                // Which board, and which scene of it, is chosen in the palette.
+                let target = page_palette::PreviewTarget::New { block_index };
+                let purpose = page_palette::PalettePurpose::PreviewBoard { target };
+                return self.open_page_palette(purpose, None, cx);
+            }
             SlashMenuItem::Import => {
                 let destination = ImportDestination::Under(self.pane.shown_page);
                 return self.open_import_dialog(destination, cx);
@@ -2622,6 +2919,10 @@ impl Editor {
                     let in_new_tab = std::mem::take(&mut self.press_wants_new_tab);
                     self.follow_link(page, in_new_tab, cx);
                 }
+                InlineObject::Scene { whiteboard, scene } => {
+                    let in_new_tab = std::mem::take(&mut self.press_wants_new_tab);
+                    self.follow_scene_link(whiteboard, scene, in_new_tab, cx);
+                }
                 InlineObject::Equation => {
                     self.open_equation_editor_on(block_index, object_start, cx)
                 }
@@ -2636,8 +2937,20 @@ impl Editor {
         {
             return self.open_link(&url, cx);
         }
+        // So does a click on a URL block's address.
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && self.url_block_text_at_point(block_index, event.position)
+            && self.open_url_block(block_index, cx)
+        {
+            return;
+        }
         // Cmd+click (Ctrl+click) on a link opens it.
         if event.modifiers.secondary(cx) && self.open_link_at(block_index, clicked_offset, cx) {
+            return;
+        }
+        // On a URL block it opens the address (a plain click edits it).
+        if event.modifiers.secondary(cx) && self.open_url_block(block_index, cx) {
             return;
         }
         self.pane.is_selecting = true;
@@ -2713,12 +3026,7 @@ impl Editor {
             }
             return;
         }
-        if self.has_card_press() {
-            self.update_card_press(event, cx);
-            return;
-        }
-        if self.has_card_marquee() {
-            self.update_card_marquee(event, cx);
+        if self.follow_board_pointer(event, cx) {
             return;
         }
         if self.pane.row_drag.is_some() {
@@ -2757,6 +3065,18 @@ impl Editor {
             }
             return;
         }
+        if self.preview_resize.is_some() {
+            if button_is_held {
+                self.update_preview_resize(event.position, cx);
+            }
+            return;
+        }
+        if self.media_resize.is_some() {
+            if button_is_held {
+                self.update_media_resize(event.position, cx);
+            }
+            return;
+        }
         if self.pane.block_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.update_block_drag(event.position, cx);
@@ -2771,6 +3091,9 @@ impl Editor {
         }
         if self.pane.is_selecting && event.pressed_button == Some(MouseButton::Left) {
             self.extend_text_selection(event.position, cx);
+        }
+        if event.pressed_button.is_none() {
+            self.follow_link_hover(event.position, cx);
         }
     }
 
@@ -2810,6 +3133,8 @@ impl Editor {
         self.finish_row_drag(cx);
         self.finish_card_drag(cx);
         self.finish_column_resize(cx);
+        self.finish_preview_resize(cx);
+        self.finish_media_resize(cx);
         self.finish_column_drag(cx);
         self.finish_option_drag(cx);
         self.finish_tab_drag(cx);
@@ -2891,12 +3216,22 @@ impl Editor {
         // Before loading them: a page showing more databases than the
         // workspace keeps loaded pages must not push itself out of memory.
         // The other pane's page too, while the side panel is open.
+        // So does what a board beside the panel shows.
         let other_pane_page = self.parked_pane.as_ref().map(|pane| pane.shown_page);
+        let board_documents = self.board_documents_in_view();
+        // The boards the page previews stay in memory like its databases.
+        let previewed_boards = self.previewed_whiteboards();
+        self.forget_removed_previews();
         self.workspace.set_pages_in_view(
             std::iter::once(page_id)
                 .chain(other_pane_page)
+                .chain(board_documents)
+                .chain(previewed_boards.iter().copied())
                 .chain(inline_databases.iter().copied()),
         );
+        for board_id in previewed_boards {
+            self.workspace.open_whiteboard(board_id);
+        }
         for database_id in inline_databases {
             self.workspace.open_database(database_id);
         }
@@ -3076,7 +3411,10 @@ impl Editor {
             return;
         }
         scroll_test.frames_left -= 1;
-        self.pane.block_list.scroll_by(px(SCROLL_TEST_STEP));
+        match &mut self.pane.whiteboard {
+            Some(view) => view.run_scroll_test_step(SCROLL_TEST_FRAMES - scroll_test.frames_left),
+            None => self.pane.block_list.scroll_by(px(SCROLL_TEST_STEP)),
+        }
         window.request_animation_frame();
     }
 
@@ -3126,6 +3464,14 @@ impl Editor {
             self.page().blocks.get(item_index).map(|block| block.kind)
         {
             self.keep_image_decoded(image, decoded_images::ImageUse::Block, cx);
+        }
+        if item_index < block_count
+            && matches!(
+                self.page().blocks[item_index].kind,
+                BlockKind::LinkedImage { .. }
+            )
+        {
+            self.keep_linked_image_ready(item_index, cx);
         }
         self.keep_gallery_covers_decoded(item_index, cx);
         let item_content = if item_index < block_count {
@@ -3259,9 +3605,10 @@ impl Editor {
                 Some(&ListItem::Board { database, .. }) => {
                     self.render_board(ViewsOwner::Database(database), cx)
                 }
-                Some(ListItem::Backlinks(_)) => self
-                    .render_backlinks(cx)
-                    .unwrap_or_else(|| div().into_any_element()),
+                Some(ListItem::Backlinks(_)) => div()
+                    .children(self.render_linked_pages(cx))
+                    .children(self.render_backlinks(cx))
+                    .into_any_element(),
                 _ => div()
                     .id("page-tail")
                     .h(px(PAGE_TAIL_HEIGHT))
@@ -3294,18 +3641,21 @@ impl Editor {
                 .into_any_element();
         }
         // The line where dragged blocks would land, above this item.
-        let drop_line = self.drop_line_depth(item_index).map(|depth| {
-            div()
-                .absolute()
-                .top(px(-2.))
-                .left(px(
-                    theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * depth as f32
-                ))
-                .right(px(theme::PAGE_SIDE_PADDING))
-                .h(px(3.))
-                .rounded(px(2.))
-                .bg(theme::palette(cx).accent)
-        });
+        let drop_line = self
+            .drop_line_depth(item_index)
+            .or_else(|| self.file_drop_line_depth(item_index, cx))
+            .map(|depth| {
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .left(px(
+                        theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * depth as f32
+                    ))
+                    .right(px(theme::PAGE_SIDE_PADDING))
+                    .h(px(3.))
+                    .rounded(px(2.))
+                    .bg(theme::palette(cx).accent)
+            });
         div()
             .w_full()
             .flex()
@@ -3336,18 +3686,6 @@ impl Editor {
                     // Hovering anywhere on the row, margin included, shows
                     // its drag handle.
                     .group(DRAG_HANDLE_GROUP)
-                    // Image files dropped on a block go below it (the
-                    // title's area makes them the cover instead).
-                    .when(
-                        item_index > 0 && item_index < block_count && !self.is_read_only(),
-                        |column| {
-                            column.on_drop(cx.listener(
-                                move |editor, paths: &gpui::ExternalPaths, _, cx| {
-                                    editor.drop_files(item_index, paths, cx);
-                                },
-                            ))
-                        },
-                    )
                     .w(px(theme::PAGE_WIDTH))
                     .max_w_full()
                     .px(px(theme::PAGE_SIDE_PADDING))
@@ -3475,8 +3813,22 @@ impl Editor {
         if let BlockKind::Image { image } = kind {
             return self.render_image_block(block_index, image, cx);
         }
+        if let BlockKind::LinkedImage { preview, full } = kind {
+            return self.render_linked_image_block(block_index, preview, full, cx);
+        }
+        if let BlockKind::WhiteboardEmbed {
+            whiteboard,
+            scene,
+            frame,
+        } = kind
+        {
+            return self.render_whiteboard_preview_block(block_index, whiteboard, scene, frame, cx);
+        }
         if let BlockKind::File { file, size } = kind {
             return self.render_file_block(block_index, file, size, cx);
+        }
+        if kind == BlockKind::Table {
+            return self.render_table_block(block_index, cx);
         }
         if kind == BlockKind::Divider {
             return div()
@@ -3583,6 +3935,7 @@ impl Editor {
                     CalendarDate::now(),
                     self.workspace.settings().default_reminder_time,
                 )),
+                whole_link: kind == BlockKind::Url && !block.text.is_empty(),
             },
             is_ticked_todo,
             theme::palette(cx),
@@ -3601,12 +3954,17 @@ impl Editor {
                 let title = self.mention_title(page);
                 Some((start, label.end - title.len(), path))
             })
+            .chain(block_text.scenes().map(|(label, whiteboard, scene)| {
+                let title = self.scene_title(whiteboard, scene);
+                (label.start, label.end - title.len(), "icons/scenes.svg")
+            }))
             .collect();
         let icon_color = theme::palette(cx).icon;
         // Where the pointer shows a hand: mentions and links.
         let clickable_ranges: Vec<Range<usize>> = block_text
             .mentions()
             .map(|(label, _)| label)
+            .chain(block_text.scenes().map(|(label, ..)| label))
             .chain(
                 marks
                     .iter()
@@ -3619,9 +3977,13 @@ impl Editor {
         // text has been laid out: the layout is ready to use when it paints.
         let text_layout = styled_text.layout().clone();
         let block_layouts = self.pane.block_layouts.clone();
-        // Selected blocks hide the cursor: keys act on the blocks.
-        let draws_caret =
-            has_caret && self.selected_range().is_empty() && self.pane.block_selection.is_none();
+        // Selected blocks hide the cursor: keys act on the blocks. So do a
+        // typed cell of a table and its menu.
+        let draws_caret = has_caret
+            && self.selected_range().is_empty()
+            && self.pane.block_selection.is_none()
+            && self.table_cell_editing.is_none()
+            && self.table_menu.is_none();
         let reveals_caret = has_caret && self.pane.reveal_caret_in_frame;
         let caret_offset = block_text.displayed_offset(self.pane.caret.offset);
         let caret_look = self.pane.caret_look;
@@ -3797,7 +4159,12 @@ impl Editor {
             .id(("block", block_index))
             .pt(metrics.space_above + px(1.))
             .pb(px(1.))
-            .cursor(CursorStyle::IBeam)
+            // Over a link (its card shown), a click opens it.
+            .cursor(if self.hovers_link_of(block_index) {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, event, window, cx| {
@@ -4030,8 +4397,12 @@ impl Editor {
             | BlockKind::Divider
             | BlockKind::Page { .. }
             | BlockKind::DatabaseView { .. }
+            | BlockKind::Table
             | BlockKind::Image { .. }
+            | BlockKind::LinkedImage { .. }
             | BlockKind::File { .. }
+            | BlockKind::WhiteboardEmbed { .. }
+            | BlockKind::Url
             | BlockKind::Equation
             | BlockKind::Code => None,
         }
@@ -4165,6 +4536,8 @@ struct TextHighlights<'rooms> {
     /// Now, and the time a date without one rings: what tells a reminder
     /// still to come from one that has passed.
     reminder_clock: Option<(CalendarDate, TimeOfDay)>,
+    /// The whole text is a link (a URL block).
+    whole_link: bool,
 }
 
 /// The pieces of a block's text that are drawn the same way: cut wherever
@@ -4184,6 +4557,7 @@ fn text_runs(
         marked: marked_range,
         equation_rooms,
         reminder_clock,
+        whole_link,
     } = highlights;
     let mut style_changes = vec![0, text_length];
     for range in selected_range.iter().chain(marked_range.iter()) {
@@ -4212,9 +4586,10 @@ fn text_runs(
                     .any(|mark| mark.style == style && mark.range.contains(&run_start))
             };
             let is_code = has_style(TextStyle::Code);
-            let is_link = marks
-                .iter()
-                .any(|mark| mark.style.is_link() && mark.range.contains(&run_start));
+            let is_link = whole_link
+                || marks
+                    .iter()
+                    .any(|mark| mark.style.is_link() && mark.range.contains(&run_start));
             let is_mention = marks.iter().any(|mark| {
                 mark.style.mentioned_page().is_some() && mark.range.contains(&run_start)
             });
@@ -4335,12 +4710,16 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Toggle { .. } => "Toggle",
         BlockKind::Quote => "Quote",
         BlockKind::Callout => "Type something…",
+        BlockKind::Url => "Paste or type a web address…",
         BlockKind::Code => "Code",
         BlockKind::Divider
         | BlockKind::Page { .. }
         | BlockKind::DatabaseView { .. }
+        | BlockKind::Table
         | BlockKind::Image { .. }
-        | BlockKind::File { .. } => "",
+        | BlockKind::LinkedImage { .. }
+        | BlockKind::File { .. }
+        | BlockKind::WhiteboardEmbed { .. } => "",
         BlockKind::Equation => r"LaTeX, like \frac{a}{b}",
     }
 }
@@ -4580,6 +4959,7 @@ impl Editor {
         self.pane.page_scroll_top = self.pane.block_list.logical_scroll_top();
         self.sync_block_list();
         self.prepare_caret_reveal();
+        self.advance_placed_block_reveal(window);
         self.advance_block_flash(window);
         self.reset_block_layouts();
         self.pane.caret_look = self.advance_caret_motion(Instant::now(), window, cx);
@@ -4607,6 +4987,21 @@ impl Editor {
         self.pane.selected_blocks = self.selected_group().unwrap_or(0..0);
     }
 
+    /// A listener for a key that acts on a whiteboard's selection
+    /// (`on_board`, which returns `false` when there is nothing for it to
+    /// do there), and on the page otherwise.
+    fn board_or_page_action<A: Action>(
+        cx: &mut Context<Self>,
+        on_board: impl Fn(&mut Self, &mut Context<Self>) -> bool + 'static,
+        on_page: impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |editor, action: &A, window, cx| {
+            if !on_board(editor, cx) && editor.keys_go_to_page() {
+                on_page(editor, action, window, cx);
+            }
+        })
+    }
+
     fn page_action<A: Action>(
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) + 'static,
@@ -4626,6 +5021,7 @@ impl Render for Editor {
         }
         self.today = CalendarDate::today();
         self.frame_number += 1;
+        self.follow_window_activation(window, cx);
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
         self.favourite_row_bounds.borrow_mut().clear();
@@ -4639,6 +5035,7 @@ impl Render for Editor {
         // draws itself with its own (see `side_panel`).
         self.put_in_place(false);
         self.keep_open_documents_valid(cx);
+        self.advance_preview_growth(window, cx);
         let wanted = self.tab_bar_is_wanted();
         if self.tab_bar_motion.advance(wanted, Instant::now()) {
             window.request_animation_frame();
@@ -4647,11 +5044,12 @@ impl Render for Editor {
             self.tab_bar_motion.settle();
         }
         let showing_whiteboard = self.shows_whiteboard();
-        if let Some(view) = &self.pane.whiteboard {
-            // Neither the board nor the page under it may leave memory.
-            self.workspace
-                .set_pages_in_view([view.id, self.pane.shown_page]);
-            self.advance_whiteboard_glide(window);
+        if showing_whiteboard {
+            self.prepare_whiteboard_for_frame(cx);
+            self.fit_typed_board_text(cx);
+            self.advance_whiteboard_glide(window, cx);
+            self.finish_preview_growth();
+            self.advance_board_marks(window, cx);
             self.forget_last_frame_bounds();
             self.reset_block_layouts();
         } else if self.on_new_tab {
@@ -4680,11 +5078,20 @@ impl Render for Editor {
             || self.trash_panel_open
             || self.feedback_menu_open
             || self.page_menu.is_some()
+            || self.sync.panel.is_some()
             || self.is_moving_a_page_with_the_palette()
             || self.sidebar_drag_is_over_sidebar();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
+        self.sidebar_pills
+            .follow(self.sidebar_is_in_pills(), frame_time);
+        if cx.reduce_motion() {
+            self.sidebar_pills.settle();
+        }
+        if self.sidebar_pills.is_moving(frame_time) {
+            window.request_animation_frame();
+        }
         let sidebar_is_fading = self.sidebar_hover_trail.advance(frame_time);
         let page_links_are_fading = self.page_link_hover_trail.advance(frame_time);
         let menu_buttons_are_fading = self.menu_hover_trail.advance(frame_time);
@@ -4713,11 +5120,13 @@ impl Render for Editor {
         if self.sidebar_motion.is_animating() || self.sidebar_folds.is_animating() {
             window.request_animation_frame();
         }
-        let side_panel = if showing_whiteboard {
-            None
+        let side_panel = self.render_side_panel(window, cx);
+        let (page_panel, board_panel) = if showing_whiteboard {
+            (None, side_panel)
         } else {
-            self.render_side_panel(window, cx)
+            (side_panel, None)
         };
+        let board_has_keys = self.board_has_keys();
 
         let content = div()
             .relative()
@@ -4732,6 +5141,9 @@ impl Render for Editor {
             // the screen, and the app-wide ones (Quit) still work.
             .key_context(if self.screen_covers_the_page() {
                 "CoveredEditor"
+            } else if board_has_keys {
+                // A board takes its tools with a letter.
+                "Editor Board"
             } else {
                 "Editor"
             })
@@ -4755,11 +5167,27 @@ impl Render for Editor {
                     editor.on_navigation_button(NavigationDirection::Forward, window, cx);
                 }),
             )
+            // Space held over a board turns the pointer into a hand.
+            .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
+                editor.board_key_down(event, cx);
+            }))
+            .on_key_up(cx.listener(|editor, event: &gpui::KeyUpEvent, _, cx| {
+                editor.board_key_up(event, cx);
+            }))
             .when(self.screen_covers_the_page(), |root| {
                 root.on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
                     let is_escape = event.keystroke.key == "escape";
                     if is_escape {
                         editor.close_covering_screen(cx);
+                    }
+                    // The editor's own shortcuts are off under a screen, so
+                    // the field's editing keys are read here.
+                    if editor.typing_goes_to_field()
+                        && let Some(key) = text_field::field_key_of(&event.keystroke)
+                    {
+                        editor.field_key(key, cx);
+                        cx.stop_propagation();
+                        return;
                     }
                     // A screen with a field (the shortcuts' search) lets
                     // the typing through to it.
@@ -4783,22 +5211,44 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::delete_word_backward))
             .on_action(Self::page_action(cx, Self::delete_word_forward))
             .on_action(Self::page_action(cx, Self::delete_to_block_start))
-            .on_action(Self::page_action(cx, Self::left))
-            .on_action(Self::page_action(cx, Self::right))
+            .on_action(Self::board_or_page_action(
+                cx,
+                |editor, cx| editor.nudge_on_board(-1., 0., false, cx),
+                Self::left,
+            ))
+            .on_action(Self::board_or_page_action(
+                cx,
+                |editor, cx| editor.nudge_on_board(1., 0., false, cx),
+                Self::right,
+            ))
             // Up, Down and Enter also reach a whiteboard: they drive its
             // cards' menu when the keyboard opened it.
             .on_action(cx.listener(|editor, action: &Up, window, cx| {
-                if !editor.move_card_menu_highlight(false, cx) && editor.keys_go_to_page() {
+                if !editor.move_card_menu_highlight(false, cx)
+                    && !editor.nudge_on_board(0., -1., false, cx)
+                    && editor.keys_go_to_page()
+                {
                     editor.up(action, window, cx);
                 }
             }))
             .on_action(cx.listener(|editor, action: &Down, window, cx| {
-                if !editor.move_card_menu_highlight(true, cx) && editor.keys_go_to_page() {
+                if !editor.move_card_menu_highlight(true, cx)
+                    && !editor.nudge_on_board(0., 1., false, cx)
+                    && editor.keys_go_to_page()
+                {
                     editor.down(action, window, cx);
                 }
             }))
-            .on_action(Self::page_action(cx, Self::select_left))
-            .on_action(Self::page_action(cx, Self::select_right))
+            .on_action(Self::board_or_page_action(
+                cx,
+                |editor, cx| editor.nudge_on_board(-1., 0., true, cx),
+                Self::select_left,
+            ))
+            .on_action(Self::board_or_page_action(
+                cx,
+                |editor, cx| editor.nudge_on_board(1., 0., true, cx),
+                Self::select_right,
+            ))
             .on_action(Self::page_action(cx, Self::word_left))
             .on_action(Self::page_action(cx, Self::word_right))
             .on_action(Self::page_action(cx, Self::select_word_left))
@@ -4807,9 +5257,16 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::block_end))
             .on_action(Self::page_action(cx, Self::select_to_block_start))
             .on_action(Self::page_action(cx, Self::select_to_block_end))
-            .on_action(Self::page_action(cx, Self::select_all))
+            .on_action(Self::board_or_page_action(
+                cx,
+                Self::select_all_on_board,
+                Self::select_all,
+            ))
             .on_action(cx.listener(|editor, action: &Enter, window, cx| {
-                if !editor.pick_highlighted_card_menu_line(cx) && editor.keys_go_to_page() {
+                if !editor.pick_highlighted_card_menu_line(cx)
+                    && !editor.enter_on_board(cx)
+                    && editor.keys_go_to_page()
+                {
                     editor.enter(action, window, cx);
                 }
             }))
@@ -4821,29 +5278,47 @@ impl Render for Editor {
                 }
             }))
             .on_action(Self::page_action(cx, Self::insert_line_break))
-            .on_action(Self::page_action(cx, Self::copy))
-            .on_action(Self::page_action(cx, Self::cut))
-            .on_action(Self::page_action(cx, Self::paste))
+            .on_action(Self::board_or_page_action(
+                cx,
+                Self::copy_from_board,
+                Self::copy,
+            ))
+            .on_action(Self::board_or_page_action(
+                cx,
+                Self::cut_from_board,
+                Self::cut,
+            ))
+            .on_action(Self::board_or_page_action(
+                cx,
+                Self::paste_on_board,
+                Self::paste,
+            ))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(Self::page_action(cx, Self::toggle_todo))
             .on_action(Self::page_action(cx, Self::indent))
             .on_action(Self::page_action(cx, Self::outdent))
-            .on_action(Self::page_action(cx, |editor, _: &SelectBlockUp, _, cx| {
-                if !editor.has_focused_field() {
-                    editor.extend_block_selection(false, cx);
-                }
-            }))
-            .on_action(Self::page_action(
+            .on_action(Self::board_or_page_action(
                 cx,
+                |editor, cx| editor.nudge_on_board(0., -1., true, cx),
+                |editor, _: &SelectBlockUp, _, cx| {
+                    if !editor.has_focused_field() {
+                        editor.extend_block_selection(false, cx);
+                    }
+                },
+            ))
+            .on_action(Self::board_or_page_action(
+                cx,
+                |editor, cx| editor.nudge_on_board(0., 1., true, cx),
                 |editor, _: &SelectBlockDown, _, cx| {
                     if !editor.has_focused_field() {
                         editor.extend_block_selection(true, cx);
                     }
                 },
             ))
-            .on_action(Self::page_action(
+            .on_action(Self::board_or_page_action(
                 cx,
+                Self::duplicate_on_board,
                 |editor, _: &DuplicateBlocks, _, cx| {
                     if !editor.has_focused_field() {
                         editor.close_block_menu(cx);
@@ -4882,6 +5357,7 @@ impl Render for Editor {
                     cx.notify();
                 }
             }))
+            .map(|root| Self::with_board_tool_actions(root, cx))
             .on_action(cx.listener(|editor, _: &NewTab, _, cx| editor.open_new_tab(cx)))
             .on_action(cx.listener(|editor, _: &NewPage, _, cx| {
                 editor.create_top_level_page(cx);
@@ -4930,6 +5406,9 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
                 editor.toggle_settings(cx);
             }))
+            .on_action(cx.listener(|editor, _: &OpenPageHistory, _, cx| {
+                editor.open_page_history(cx);
+            }))
             .on_action(cx.listener(|editor, _: &ToggleSidebar, _, cx| {
                 editor.sidebar_motion.toggle_pinned();
                 cx.notify();
@@ -4947,11 +5426,15 @@ impl Render for Editor {
                     editor.open_page_palette(page_palette::PalettePurpose::Search, None, cx);
                 }
             }))
-            .on_action(Self::page_action(cx, |editor, _: &MoveBlocksUp, _, cx| {
-                editor.move_blocks_vertically(false, cx);
-            }))
-            .on_action(Self::page_action(
+            // On a board: in front of everything, and behind.
+            .on_action(Self::board_or_page_action(
                 cx,
+                |editor, cx| editor.reorder_on_board(LayerMove::ToFront, cx),
+                |editor, _: &MoveBlocksUp, _, cx| editor.move_blocks_vertically(false, cx),
+            ))
+            .on_action(Self::board_or_page_action(
+                cx,
+                |editor, cx| editor.reorder_on_board(LayerMove::ToBack, cx),
                 |editor, _: &MoveBlocksDown, _, cx| {
                     editor.move_blocks_vertically(true, cx);
                 },
@@ -5020,8 +5503,8 @@ impl Render for Editor {
                 material::app_background(sidebar_layout.page_left, self.page_top())
             })
             .children(showing_whiteboard.then(|| {
-                // The board fills the window: a pinned sidebar is
-                // transparent, so the board shows through it.
+                // The board fills the window: a pinned sidebar lies over
+                // it.
                 div()
                     .absolute()
                     .top_0()
@@ -5038,13 +5521,46 @@ impl Render for Editor {
                             .flex_col()
                             // Under the tab bar, when it has its room.
                             .pt(px(self.tab_bar_room()))
-                            .child(self.render_top_bar(window, cx))
+                            .children(self.render_board_top_bar(window, cx))
                             .children(self.render_read_only_banner(cx))
                             .children(self.render_notice(cx))
                             .children(self.render_trash_bar(cx)),
                     )
-                    // The board's title field receives typed text.
-                    .child(self.render_input_fallback(cx))
+                    // The board's fields receive typed text.
+                    .when(!self.draws_unfocused_pane(), |board| {
+                        board.child(self.render_input_fallback(cx))
+                    })
+                    // A press on the board gives it the keyboard back from
+                    // the side panel, before anything inside handles it.
+                    .capture_any_mouse_down(cx.listener(|editor, _, _, cx| {
+                        editor.focus_pane(false, cx);
+                    }))
+            }))
+            // The side panel opens over a board where it would over a page.
+            // It floats there, so nothing clips its shadow; a centred one
+            // is centred in all the room beside the sidebar.
+            .children(showing_whiteboard.then(|| {
+                let page_area_bounds = self.page_area_bounds.clone();
+                let margin = if self.panel_centred && self.parked_pane.is_some() {
+                    0.
+                } else {
+                    theme::FLOATING_SIDEBAR_INSET
+                };
+                div()
+                    .absolute()
+                    .left(px(board_left))
+                    .top(px(self.tab_bar_room() + margin))
+                    .right(px(margin))
+                    .bottom(px(margin))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| page_area_bounds.set(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .children(board_panel)
             }))
             // The strip above the page and the pinned sidebar moves the
             // window. Not over a board: the board reaches the window's top
@@ -5096,6 +5612,37 @@ impl Render for Editor {
                                     // the side panel grows into the page.
                                     .opacity(self.panel_motion.page_content_opacity())
                                     .on_scroll(cx.listener(Self::scroll_table_sideways))
+                                    // Files dropped anywhere on the page
+                                    // (margins and the room below the last
+                                    // block included) go where the drop line
+                                    // is; on the title's area or the cover,
+                                    // an image becomes the cover instead.
+                                    .when(self.takes_dropped_files(), |page_area| {
+                                        page_area
+                                            .on_drag_move(cx.listener(
+                                                |editor,
+                                                 event: &gpui::DragMoveEvent<
+                                                    gpui::ExternalPaths,
+                                                >,
+                                                 _,
+                                                 cx| {
+                                                    let inside = event
+                                                        .bounds
+                                                        .contains(&event.event.position);
+                                                    let paths = event.drag(cx).clone();
+                                                    editor.follow_file_drag(
+                                                        inside.then_some(event.event.position),
+                                                        &paths,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .on_drop(cx.listener(
+                                                |editor, paths: &gpui::ExternalPaths, _, cx| {
+                                                    editor.drop_files_at_line(paths, cx);
+                                                },
+                                            ))
+                                    })
                                     .child(
                                         list(
                                             self.pane.block_list.clone(),
@@ -5112,7 +5659,7 @@ impl Render for Editor {
                                     }),
                             )
                             .children(self.render_database_drop_outline(cx))
-                            .children(side_panel)
+                            .children(page_panel)
                     })
                     .child({
                         // Measures the page's area, for the page a side
@@ -5132,20 +5679,32 @@ impl Render for Editor {
             .child(self.render_tab_bar_reveal(sidebar_layout.page_left, cx))
             .children(self.render_tab_bar(sidebar_layout.page_left, window, cx))
             .child(self.render_sidebar(window, cx))
+            .children(self.render_board_drag_cursor())
             .children(self.render_tab_drag_cursor())
             .children(self.render_panel_resize_cursor())
+            .children(self.render_preview_resize_cursor())
+            .children(self.render_media_resize_cursor())
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
+            .children(self.render_preview_growth(cx))
+            .children(self.render_preview_menu(cx))
+            .children(self.render_media_menu(cx))
+            .children(self.render_link_card(cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_sync_panel(cx))
             .children(self.render_row_menu(cx))
+            .children(self.render_table_menu(cx))
             .children(self.render_card_menu(cx))
             .children(self.render_page_palette(window, cx))
+            .children(self.render_page_history(cx))
             .children(self.render_text_menu(window, cx))
             .children(self.render_link_editor(cx))
+            .children(self.render_image_link_editor(cx))
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))
             .children(self.render_toast(window.viewport_size(), cx))
+            .children(self.render_transfer_status(window.viewport_size(), cx))
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
             .children(self.render_document_drag_label(cx))
@@ -5379,6 +5938,14 @@ mod tests {
         });
     }
 
+    #[test]
+    fn the_slash_menu_offers_no_url_block_which_turn_into_still_does() {
+        assert!(
+            !super::SlashMenuItem::all().contains(&super::SlashMenuItem::Block(BlockKind::Url))
+        );
+        assert!(super::block_menu::turn_into_kinds().contains(&BlockKind::Url));
+    }
+
     #[gpui::test]
     fn a_slash_in_code_opens_no_menu(cx: &mut TestAppContext) {
         let code = &[(BlockKind::Title, "T", 0), (BlockKind::Code, "", 0)];
@@ -5423,5 +5990,28 @@ mod tests {
         });
         cx.simulate_keystrokes("down");
         editor.read_with(cx, |editor, _| assert_eq!(editor.pane.caret.block, 2));
+    }
+
+    #[gpui::test]
+    fn closing_the_last_window_saves_the_last_changes(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.db");
+        let open = || {
+            atelier_core::Workspace::open(atelier_core::SqlitePageStore::open(&path).unwrap())
+                .unwrap()
+        };
+        let mut workspace = open();
+        let page = workspace.create_page("Trip");
+        workspace.save_changes().unwrap();
+        // Only the window holds the editor, as in the app.
+        let (_, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, page, Caret::new(0, 4));
+        // Typed less than a second before closing: not saved yet.
+        cx.simulate_input("s");
+        cx.update(|window, _| window.remove_window());
+        let app: &mut TestAppContext = cx;
+        app.update(|cx| cx.shutdown());
+        let mut reopened = open();
+        assert_eq!(reopened.open_page(page).unwrap().title(), "Trips");
     }
 }

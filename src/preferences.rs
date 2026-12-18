@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use atelier_core::{ConnectorRoute, PageOpening};
+
 use crate::startup::app_data_folder;
 #[cfg(test)]
 use crate::theme::Tint;
@@ -22,7 +24,13 @@ const TINT_NAME: &str = "tint";
 const APPEARANCE_NAME: &str = "appearance";
 const WINDOW_BUTTONS_SIDE_NAME: &str = "window_buttons_side";
 const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
+const ARROWS_SNAP_NAME: &str = "whiteboard_auto_snap";
+const BOARD_PAGES_OPEN_NAME: &str = "whiteboard_pages_open";
+const BOARD_ARROW_ROUTE_NAME: &str = "whiteboard_new_arrows";
 const SIDE_PANEL_WIDTH_NAME: &str = "side_panel_width";
+const LINKED_IMAGES_FROM_WEB_NAME: &str = "linked_images_from_web";
+const KEEP_FULL_SIZE_IMAGES_NAME: &str = "keep_full_size_images";
+const SYNC_ON_LOCAL_NETWORK_NAME: &str = "sync_on_local_network";
 
 /// What the user chose for this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +48,71 @@ pub struct DevicePreferences {
     /// The side panel's width in pixels, as it was last dragged to (ADR
     /// 0048); `None` until then, when it covers half of the page.
     pub side_panel_width: Option<u32>,
+    /// What every whiteboard does unless told otherwise.
+    pub board_options: BoardOptions,
+    /// Whether a linked image is loaded from the web when its page is
+    /// shown (on by default, ADR 0080). Off, only the saved copies show,
+    /// and no request is made.
+    pub linked_images_from_web: bool,
+    /// Whether a linked image keeps its full-size copy as soon as it is
+    /// loaded (off by default, ADR 0080).
+    pub keep_full_size_images: bool,
+    /// Whether the workspace syncs with its other devices on this network
+    /// (on by default, ADR 0083 §8).
+    pub sync_on_local_network: bool,
+}
+
+/// The options of the whiteboards (ADR 0071).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoardOptions {
+    /// Where a page of a board opens: in the side panel by default.
+    pub pages_open: PageOpening,
+    /// The shape of an arrow drawn with A or from a dot of an element.
+    pub arrow_route: ConnectorRoute,
+    /// Whether an arrow released near a dot of an element holds on it
+    /// ("Auto snap", on by default, ADR 0069).
+    pub arrows_snap: bool,
+}
+
+impl Default for BoardOptions {
+    fn default() -> Self {
+        Self {
+            pages_open: PageOpening::SidePanel,
+            arrow_route: ConnectorRoute::Curved,
+            arrows_snap: true,
+        }
+    }
+}
+
+/// The words of the file for where pages open.
+const PAGE_OPENING_KEYS: [(PageOpening, &str); 3] = [
+    (PageOpening::SidePanel, "side_panel"),
+    (PageOpening::Centre, "centre"),
+    (PageOpening::FullPage, "full_page"),
+];
+
+/// The words of the file for the shape of new arrows.
+const ARROW_ROUTE_KEYS: [(ConnectorRoute, &str); 3] = [
+    (ConnectorRoute::Curved, "curved"),
+    (ConnectorRoute::Elbow, "elbow"),
+    (ConnectorRoute::Straight, "straight"),
+];
+
+/// The word standing for `choice` in `keys`, which has them all.
+fn key_of<Choice: Copy + PartialEq>(
+    keys: &[(Choice, &'static str)],
+    choice: Choice,
+) -> &'static str {
+    keys.iter()
+        .find(|(listed, _)| *listed == choice)
+        .map_or("", |(_, key)| key)
+}
+
+/// The choice `key` stands for in `keys`, if any.
+fn choice_of<Choice: Copy>(keys: &[(Choice, &'static str)], key: &str) -> Option<Choice> {
+    keys.iter()
+        .find(|(_, listed)| *listed == key)
+        .map(|(choice, _)| *choice)
 }
 
 impl Default for DevicePreferences {
@@ -50,6 +123,10 @@ impl Default for DevicePreferences {
             window_buttons_side: WindowButtonsSide::default(),
             automatic_updates: true,
             side_panel_width: None,
+            board_options: BoardOptions::default(),
+            linked_images_from_web: true,
+            keep_full_size_images: false,
+            sync_on_local_network: true,
         }
     }
 }
@@ -84,6 +161,36 @@ impl DevicePreferences {
                     "off" => preferences.automatic_updates = false,
                     _ => {}
                 },
+                ARROWS_SNAP_NAME => match value.trim() {
+                    "on" => preferences.board_options.arrows_snap = true,
+                    "off" => preferences.board_options.arrows_snap = false,
+                    _ => {}
+                },
+                BOARD_PAGES_OPEN_NAME => {
+                    if let Some(choice) = choice_of(&PAGE_OPENING_KEYS, value.trim()) {
+                        preferences.board_options.pages_open = choice;
+                    }
+                }
+                BOARD_ARROW_ROUTE_NAME => {
+                    if let Some(choice) = choice_of(&ARROW_ROUTE_KEYS, value.trim()) {
+                        preferences.board_options.arrow_route = choice;
+                    }
+                }
+                LINKED_IMAGES_FROM_WEB_NAME => match value.trim() {
+                    "on" => preferences.linked_images_from_web = true,
+                    "off" => preferences.linked_images_from_web = false,
+                    _ => {}
+                },
+                KEEP_FULL_SIZE_IMAGES_NAME => match value.trim() {
+                    "on" => preferences.keep_full_size_images = true,
+                    "off" => preferences.keep_full_size_images = false,
+                    _ => {}
+                },
+                SYNC_ON_LOCAL_NETWORK_NAME => match value.trim() {
+                    "on" => preferences.sync_on_local_network = true,
+                    "off" => preferences.sync_on_local_network = false,
+                    _ => {}
+                },
                 SIDE_PANEL_WIDTH_NAME => {
                     if let Ok(width) = value.trim().parse() {
                         preferences.side_panel_width = Some(width);
@@ -98,11 +205,36 @@ impl DevicePreferences {
     fn to_text(self) -> String {
         let mut text = format!(
             "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
-             {AUTOMATIC_UPDATES_NAME} = {}\n",
+             {AUTOMATIC_UPDATES_NAME} = {}\n{ARROWS_SNAP_NAME} = {}\n\
+             {BOARD_PAGES_OPEN_NAME} = {}\n{BOARD_ARROW_ROUTE_NAME} = {}\n\
+             {LINKED_IMAGES_FROM_WEB_NAME} = {}\n{KEEP_FULL_SIZE_IMAGES_NAME} = {}\n\
+             {SYNC_ON_LOCAL_NETWORK_NAME} = {}\n",
             self.tint.storage_key(),
             self.appearance.storage_key(),
             self.window_buttons_side.storage_key(),
             if self.automatic_updates { "on" } else { "off" },
+            if self.board_options.arrows_snap {
+                "on"
+            } else {
+                "off"
+            },
+            key_of(&PAGE_OPENING_KEYS, self.board_options.pages_open),
+            key_of(&ARROW_ROUTE_KEYS, self.board_options.arrow_route),
+            if self.linked_images_from_web {
+                "on"
+            } else {
+                "off"
+            },
+            if self.keep_full_size_images {
+                "on"
+            } else {
+                "off"
+            },
+            if self.sync_on_local_network {
+                "on"
+            } else {
+                "off"
+            },
         );
         if let Some(width) = self.side_panel_width {
             text.push_str(&format!("{SIDE_PANEL_WIDTH_NAME} = {width}\n"));
@@ -167,6 +299,25 @@ mod tests {
         let file = PreferencesFile::at(folder.path().join("nested/preferences.txt"));
         file.save(sage()).unwrap();
         assert_eq!(file.load(), sage());
+    }
+
+    #[test]
+    fn the_options_of_the_whiteboards_survive_a_save() {
+        let defaults = DevicePreferences::from_text("whiteboard_pages_open = elsewhere");
+        assert_eq!(defaults.board_options, BoardOptions::default());
+        for (pages_open, _) in PAGE_OPENING_KEYS {
+            for (arrow_route, _) in ARROW_ROUTE_KEYS {
+                let chosen = DevicePreferences {
+                    board_options: BoardOptions {
+                        pages_open,
+                        arrow_route,
+                        arrows_snap: false,
+                    },
+                    ..DevicePreferences::default()
+                };
+                assert_eq!(DevicePreferences::from_text(&chosen.to_text()), chosen);
+            }
+        }
     }
 
     #[test]
@@ -317,5 +468,43 @@ mod tests {
         let file = PreferencesFile::at(folder.path().join("preferences.txt"));
         file.save(sage()).unwrap();
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn linked_images_load_from_the_web_and_keep_light_copies_by_default() {
+        let preferences = DevicePreferences::default();
+        assert!(preferences.linked_images_from_web);
+        assert!(!preferences.keep_full_size_images);
+    }
+
+    #[test]
+    fn the_choices_about_linked_images_are_saved_and_read_back() {
+        let preferences = DevicePreferences {
+            linked_images_from_web: false,
+            keep_full_size_images: true,
+            ..DevicePreferences::default()
+        };
+        assert_eq!(
+            DevicePreferences::from_text(&preferences.to_text()),
+            preferences
+        );
+        let unreadable = DevicePreferences::from_text("linked_images_from_web = maybe\n");
+        assert!(
+            unreadable.linked_images_from_web,
+            "an unknown word keeps the default"
+        );
+    }
+
+    #[test]
+    fn sync_is_on_by_default_and_turning_it_off_is_remembered() {
+        assert!(DevicePreferences::default().sync_on_local_network);
+        let preferences = DevicePreferences {
+            sync_on_local_network: false,
+            ..DevicePreferences::default()
+        };
+        assert_eq!(
+            DevicePreferences::from_text(&preferences.to_text()),
+            preferences
+        );
     }
 }

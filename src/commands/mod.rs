@@ -48,6 +48,10 @@ pub(crate) struct Command {
     /// cursor or deleting a character are not listed: they only make
     /// sense from the keyboard.
     pub(crate) in_palette: bool,
+    /// Whether the Cmd+K search also lists it, among the pages, when what
+    /// is typed matches its name: for the few commands people look for by
+    /// name without knowing about Tab ("history").
+    pub(crate) found_by_search: bool,
     /// Whether it changes the workspace (typing, the clipboard's cut and
     /// paste, undo, the blocks' type and place, text styles). In a
     /// read-only workspace (ADR 0039) the palette doesn't list it, and the
@@ -73,6 +77,8 @@ pub(crate) enum CommandGroup {
     Blocks,
     /// Text styles.
     TextStyle,
+    /// The tools of a whiteboard.
+    Whiteboards,
     /// Going from page to page.
     Navigation,
     /// The window and the app.
@@ -81,7 +87,7 @@ pub(crate) enum CommandGroup {
 
 impl CommandGroup {
     /// Every group, in the order of the list of shortcuts.
-    pub(crate) const ALL: [CommandGroup; 9] = [
+    pub(crate) const ALL: [CommandGroup; 10] = [
         CommandGroup::Writing,
         CommandGroup::Moving,
         CommandGroup::Selecting,
@@ -89,6 +95,7 @@ impl CommandGroup {
         CommandGroup::Editing,
         CommandGroup::Blocks,
         CommandGroup::TextStyle,
+        CommandGroup::Whiteboards,
         CommandGroup::Navigation,
         CommandGroup::App,
     ];
@@ -103,6 +110,7 @@ impl CommandGroup {
             CommandGroup::Editing => "Editing",
             CommandGroup::Blocks => "Blocks",
             CommandGroup::TextStyle => "Text style",
+            CommandGroup::Whiteboards => "Whiteboards",
             CommandGroup::Navigation => "Navigation",
             CommandGroup::App => "App",
         }
@@ -116,6 +124,9 @@ pub(crate) enum Scope {
     App,
     /// In an editor window (the `"Editor"` key context).
     Editor,
+    /// On a whiteboard, while nothing is typed (the `"Board"` key
+    /// context): single letters.
+    Board,
 }
 
 /// A default shortcut, and the systems it exists on.
@@ -184,6 +195,25 @@ const fn editor(
         keys,
         scope: Scope::Editor,
         in_palette: false,
+        found_by_search: false,
+        changes_workspace: false,
+    }
+}
+
+/// A command of the whiteboards, run by a letter.
+const fn board(
+    name: &'static str,
+    action: fn() -> Box<dyn Action>,
+    keys: &'static [DefaultKey],
+) -> Command {
+    Command {
+        name,
+        group: CommandGroup::Whiteboards,
+        action,
+        keys,
+        scope: Scope::Board,
+        in_palette: false,
+        found_by_search: false,
         changes_workspace: false,
     }
 }
@@ -192,6 +222,12 @@ impl Command {
     /// The same command, listed in the Cmd+K palette.
     const fn in_palette(mut self) -> Command {
         self.in_palette = true;
+        self
+    }
+
+    /// The same command, also listed by the Cmd+K search.
+    const fn found_by_search(mut self) -> Command {
+        self.found_by_search = true;
         self
     }
 
@@ -616,6 +652,35 @@ pub(crate) static COMMANDS: &[Command] = &[
         &[all("secondary-shift-e")],
     )
     .changes_workspace(),
+    // The tools of a whiteboard (ADR 0067).
+    board("Pointer", || Box::new(editor::TakePointer), &[all("v")]),
+    board(
+        "Frame the selection, or the centre",
+        || Box::new(editor::FrameSelection),
+        &[all("f")],
+    ),
+    // Typed alone, `+` and `-` are the keys that type them, wherever they
+    // are (see `keyboard`); `0` keeps its place, like every digit.
+    board("Zoom in", || Box::new(editor::ZoomInOnBoard), &[all("+")]),
+    board("Zoom out", || Box::new(editor::ZoomOutOnBoard), &[all("-")]),
+    board(
+        "Zoom to 100%",
+        || Box::new(editor::ZoomBoardToFullSize),
+        &[all("0")],
+    ),
+    board("Text tool", || Box::new(editor::TakeText), &[all("t")]),
+    board("Square", || Box::new(editor::TakeRectangle), &[all("r")]),
+    board("Circle", || Box::new(editor::TakeEllipse), &[all("o")]),
+    board("Arrow", || Box::new(editor::TakeArrow), &[all("a")]),
+    board("Line", || Box::new(editor::TakeLine), &[all("l")]),
+    board("Section", || Box::new(editor::TakeSection), &[all("s")]),
+    board("Pen", || Box::new(editor::TakePen), &[all("p")]),
+    board(
+        "Highlighter",
+        || Box::new(editor::TakeHighlighter),
+        &[all("h")],
+    ),
+    board("Eraser", || Box::new(editor::TakeEraser), &[all("e")]),
     // The link field with text selected, the search otherwise.
     editor(
         Navigation,
@@ -774,6 +839,14 @@ pub(crate) static COMMANDS: &[Command] = &[
     .in_palette(),
     editor(
         AppGroup,
+        "Page history",
+        || Box::new(editor::OpenPageHistory),
+        &[],
+    )
+    .in_palette()
+    .found_by_search(),
+    editor(
+        AppGroup,
         "Keyboard shortcuts",
         || Box::new(editor::ShowKeyboardShortcuts),
         &[],
@@ -838,12 +911,16 @@ pub(crate) fn bind_keys_for(layout: &KeyboardLayout, cx: &mut App) {
         KeyBindingContextPredicate::parse("Editor")
             .expect("the context name is valid")
             .into();
+    let board_context: Rc<KeyBindingContextPredicate> = KeyBindingContextPredicate::parse("Board")
+        .expect("the context name is valid")
+        .into();
     let mut bindings = Vec::new();
     let mut labels: HashMap<&'static str, Vec<SharedString>> = HashMap::new();
     for command in COMMANDS {
         let context = match command.scope {
             Scope::App => None,
             Scope::Editor => Some(editor_context.clone()),
+            Scope::Board => Some(board_context.clone()),
         };
         for keys in command.keys_on(layout.os()) {
             let shortcut = layout

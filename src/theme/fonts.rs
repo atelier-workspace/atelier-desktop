@@ -90,8 +90,12 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         | BlockKind::Divider
         | BlockKind::Page { .. }
         | BlockKind::DatabaseView { .. }
+        | BlockKind::Table
         | BlockKind::Image { .. }
-        | BlockKind::File { .. } => (16., 24., FontWeight::NORMAL, 3.),
+        | BlockKind::LinkedImage { .. }
+        | BlockKind::File { .. }
+        | BlockKind::Url
+        | BlockKind::WhiteboardEmbed { .. } => (16., 24., FontWeight::NORMAL, 3.),
         BlockKind::Code | BlockKind::Equation => (14., 22., FontWeight::NORMAL, 6.),
     };
     BlockMetrics {

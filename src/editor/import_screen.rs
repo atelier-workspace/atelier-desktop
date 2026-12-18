@@ -41,20 +41,23 @@ pub(crate) enum ImportSource {
     WorkspaceBackup,
     /// A bundle of objects: its `.zip`, or the folder it was unpacked into.
     ObjectBundle,
+    /// An Atelier file (`.atelier`), exported by Atelier itself.
+    AtelierFile,
 }
 
 impl ImportSource {
     /// Every source, in the order of the import window's tabs.
-    pub(crate) const ALL: [ImportSource; 4] = [
+    pub(crate) const ALL: [ImportSource; 5] = [
         Self::HtmlExport,
         Self::MarkdownFolder,
         Self::WorkspaceBackup,
         Self::ObjectBundle,
+        Self::AtelierFile,
     ];
 
     /// Whether a folder can be picked, besides archives.
     pub(crate) fn takes_a_folder(self) -> bool {
-        self != Self::HtmlExport
+        !matches!(self, Self::HtmlExport | Self::AtelierFile)
     }
 
     /// What the system's file dialog asks for.
@@ -82,7 +85,7 @@ impl PendingImport {
     /// saying why, when it isn't an export of the source.
     pub(crate) fn job(&self, destination: ImportDestination) -> Result<ImportJob, String> {
         let mut export = match self.source {
-            ImportSource::HtmlExport => ExportFiles::new(),
+            ImportSource::HtmlExport | ImportSource::AtelierFile => ExportFiles::new(),
             // Archives among the files are attachments.
             ImportSource::MarkdownFolder
             | ImportSource::WorkspaceBackup
@@ -101,6 +104,7 @@ impl PendingImport {
             ImportSource::MarkdownFolder => ImportJob::markdown_folder(export, destination),
             ImportSource::WorkspaceBackup => ImportJob::workspace_backup(export, destination),
             ImportSource::ObjectBundle => ImportJob::object_bundle(export, destination),
+            ImportSource::AtelierFile => ImportJob::atelier_file(export, destination),
         };
         job.map_err(|error| error.to_string())
     }
@@ -197,7 +201,9 @@ impl Editor {
         self.workspace
             .start_undo_step_as(Actor::Import, caret, EditKind::Other);
         let report = run.job.finish(&mut self.workspace);
+        let web_covers = report.web_covers.clone();
         self.import_report = Some(report);
+        self.fetch_imported_covers(web_covers, cx);
         true
     }
 

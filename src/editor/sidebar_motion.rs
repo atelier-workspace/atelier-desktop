@@ -1,7 +1,11 @@
 //! How the sidebar moves (ADR 0015): hidden, floating over the page while the
 //! pointer is at the left edge, or pinned with Cmd+S.
 //!
-//! This module holds no drawing. It keeps the state and the two springs, and
+//! Over a whiteboard, a pinned sidebar stays where it is beside a page
+//! (ADR 0072). The window buttons are always the sidebar's: they leave and
+//! come back with it, over a page as over a board.
+//!
+//! This module holds no drawing. It keeps the state and the springs, and
 //! gives the editor a [`SidebarLayout`] for each frame, so every rule of the
 //! motion can be tested without a window. A spring keeps its velocity when
 //! its target changes, so a transition can reverse midway.
@@ -34,7 +38,6 @@ const EXIT_DAMPING_RATIO: f32 = 1.4;
 const LONGEST_STEP_SECONDS: f32 = 0.05;
 const STEPS_PER_SECOND: f32 = 240.;
 /// The window buttons never touch the page that pushes them.
-const WINDOW_BUTTONS_WIDTH: f32 = 60.;
 const WINDOW_BUTTONS_TO_PAGE_GAP: f32 = 12.;
 
 /// Where the sidebar is.
@@ -125,6 +128,14 @@ impl SidebarMotion {
         }
     }
 
+    /// Everything in its place at once: the UI tests don't wait for the
+    /// real clock.
+    #[cfg(test)]
+    pub(super) fn finish(&mut self) {
+        self.reveal.settle();
+        self.pin.settle();
+    }
+
     /// Whether the pointer is over the sidebar, as it shows now.
     pub(super) fn pointer_is_over(&self) -> bool {
         let layout = self.layout();
@@ -173,6 +184,12 @@ impl SidebarMotion {
         }
     }
 
+    /// Where the free part of a whiteboard starts once the sidebar is at
+    /// rest.
+    pub(super) fn board_free_left(&self) -> f32 {
+        theme::BOARD_LEFT_BESIDE_SIDEBAR * self.pin.target
+    }
+
     /// Moves the animation to `now`.
     pub(super) fn advance(&mut self, now: Instant) {
         if self.open_at.is_some_and(|open_at| now >= open_at) {
@@ -218,29 +235,37 @@ impl SidebarMotion {
 
     /// Where everything goes in this frame.
     pub(super) fn layout(&self) -> SidebarLayout {
+        let between = |from: f32, to: f32, amount: f32| from + (to - from) * amount;
         let pin_amount = self.pin.value.clamp(0., 1.);
         let floating_amount = 1. - pin_amount;
-        let panel_inset =
-            theme::FLOATING_SIDEBAR_INSET * floating_amount + theme::PAGE_INSET * pin_amount;
+        let panel_inset = between(theme::FLOATING_SIDEBAR_INSET, theme::PAGE_INSET, pin_amount);
         let panel_padding = theme::FLOATING_SIDEBAR_PADDING * floating_amount;
-        let panel_width = theme::FLOATING_SIDEBAR_WIDTH
-            + (theme::SIDEBAR_WIDTH - theme::FLOATING_SIDEBAR_WIDTH) * pin_amount;
+        let panel_width = between(
+            theme::FLOATING_SIDEBAR_WIDTH,
+            theme::SIDEBAR_WIDTH,
+            pin_amount,
+        );
         // Only the floating sidebar settles past its place: the pinned one
         // stays on the window's edge.
         let overshoot = (self.reveal.value - 1.).max(0.) * floating_amount;
         let sidebar_offset = (self.reveal.value.min(1.) - 1. + overshoot) * HIDDEN_DISTANCE;
-        let page_left =
-            theme::PAGE_INSET + (theme::PINNED_PAGE_LEFT - theme::PAGE_INSET) * pin_amount;
+        let page_left = between(theme::PAGE_INSET, theme::PINNED_PAGE_LEFT, pin_amount);
         let (pinned_x, pinned_y) = theme::WINDOW_BUTTONS_PINNED;
         let (floating_x, floating_y) = theme::WINDOW_BUTTONS_FLOATING;
+        // In the sidebar, when it is in place.
+        let buttons_in_panel = (
+            between(floating_x, pinned_x, pin_amount),
+            between(floating_y, pinned_y, pin_amount),
+        );
         let window_buttons = match self.window_buttons_owner {
-            WindowButtonsOwner::Sidebar => (
-                floating_x + (pinned_x - floating_x) * pin_amount + sidebar_offset,
-                floating_y + (pinned_y - floating_y) * pin_amount,
-            ),
+            WindowButtonsOwner::Sidebar => {
+                (buttons_in_panel.0 + sidebar_offset, buttons_in_panel.1)
+            }
             WindowButtonsOwner::Background => (
-                pinned_x.min(page_left - WINDOW_BUTTONS_WIDTH - WINDOW_BUTTONS_TO_PAGE_GAP),
-                pinned_y,
+                buttons_in_panel
+                    .0
+                    .min(page_left - theme::WINDOW_BUTTONS_WIDTH - WINDOW_BUTTONS_TO_PAGE_GAP),
+                buttons_in_panel.1,
             ),
         };
         SidebarLayout {
@@ -338,6 +363,25 @@ mod tests {
         assert_eq!(motion.mode(), SidebarMode::Hidden);
         assert_eq!(motion.layout().page_left, theme::PAGE_INSET);
         assert!(motion.layout().panel_left + motion.layout().panel_width < 0.);
+    }
+
+    #[test]
+    fn the_window_buttons_leave_and_come_back_with_the_sidebar() {
+        let now = Instant::now();
+        let mut motion = SidebarMotion::new();
+        assert_eq!(motion.layout().window_buttons, theme::WINDOW_BUTTONS_PINNED);
+        motion.toggle_pinned();
+        assert_eq!(motion.board_free_left(), 0.);
+        let now = settle(&mut motion, now);
+        let out_of_the_window = motion.layout().window_buttons.0 + theme::WINDOW_BUTTONS_WIDTH;
+        assert!(out_of_the_window < 0.);
+        motion.toggle_pinned();
+        settle(&mut motion, now);
+        assert_eq!(motion.layout().window_buttons, theme::WINDOW_BUTTONS_PINNED);
+        assert_eq!(
+            motion.layout().page_left - theme::PAGE_INSET,
+            motion.board_free_left()
+        );
     }
 
     #[test]

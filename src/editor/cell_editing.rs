@@ -28,8 +28,11 @@ use gpui::{
 
 use super::Editor;
 use super::option_drag::{OptionLine, listed_options, option_lines, status_group_name};
+use super::page_history;
+use super::settings::SettingsFocus;
 use super::table::option_pill;
 use super::text_field::{FieldKey, TextField};
+use super::whiteboard_view::WhiteboardView;
 use crate::theme;
 
 /// The cell being edited, and what has been typed in it.
@@ -112,12 +115,16 @@ impl Editor {
     pub(super) fn has_focused_field(&self) -> bool {
         self.page_palette.is_some()
             || self.workspace_name_field.is_some()
-            || self.whiteboard_title_field().is_some()
+            || self.page_history_name_field().is_some()
+            || self.whiteboard_field().is_some()
             || self.cell_editor.is_some()
+            || self.table_cell_editing.is_some()
             || self.block_menu_search_is_typed()
             || self.property_menu.is_some()
             || self.view_menu.is_some()
             || self.link_editor.is_some()
+            || self.image_link_editor.is_some()
+            || self.cover_link_is_open()
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
             || self.settings_panel.is_some()
@@ -149,14 +156,27 @@ impl Editor {
         if let Some(workspace_name_field) = &self.workspace_name_field {
             return Some(workspace_name_field);
         }
-        if let Some(title_field) = self.whiteboard_title_field() {
-            return Some(title_field);
+        if let Some(version_name_field) = self.page_history_name_field() {
+            return Some(version_name_field);
+        }
+        if let Some(whiteboard_field) = self.whiteboard_field() {
+            return Some(whiteboard_field);
         }
         if let Some(block_menu) = &self.block_menu {
             return Some(&block_menu.search_field);
         }
         if let Some(link_editor) = &self.link_editor {
             return Some(&link_editor.field);
+        }
+        if let Some(image_link_editor) = &self.image_link_editor {
+            return Some(&image_link_editor.field);
+        }
+        if let Some(picker) = self
+            .cover_picker
+            .as_ref()
+            .filter(|picker| picker.tab == super::cover_picker::CoverPickerTab::Link)
+        {
+            return Some(&picker.link_field);
         }
         if let Some(equation_editor) = &self.equation_editor {
             return Some(&equation_editor.field);
@@ -165,10 +185,10 @@ impl Editor {
             return Some(date_editor.field());
         }
         if let Some(settings_panel) = &self.settings_panel {
-            return Some(if settings_panel.reminder_time_has_focus {
-                &settings_panel.reminder_time_field
-            } else {
-                &settings_panel.search_field
+            return Some(match settings_panel.focus {
+                SettingsFocus::Search => &settings_panel.search_field,
+                SettingsFocus::ReminderTime => &settings_panel.reminder_time_field,
+                SettingsFocus::DeviceName => &settings_panel.device_name_field,
             });
         }
         if let Some(shortcuts_list) = &self.shortcuts_list {
@@ -185,7 +205,8 @@ impl Editor {
             None => self
                 .cell_editor
                 .as_ref()
-                .map(|cell_editor| &cell_editor.field),
+                .map(|cell_editor| &cell_editor.field)
+                .or_else(|| Some(self.table_cell_editing.as_ref()?.field())),
         }
     }
 
@@ -196,19 +217,36 @@ impl Editor {
         if let Some(workspace_name_field) = &mut self.workspace_name_field {
             return Some(workspace_name_field);
         }
-        if let Some(title_field) = self
+        if let Some(version_name_field) = self
+            .page_history
+            .as_mut()
+            .and_then(page_history::PageHistory::name_field_mut)
+        {
+            return Some(version_name_field);
+        }
+        if let Some(whiteboard_field) = self
             .pane
             .whiteboard
             .as_mut()
-            .and_then(|view| view.title_field.as_mut())
+            .and_then(WhiteboardView::field_mut)
         {
-            return Some(title_field);
+            return Some(whiteboard_field);
         }
         if let Some(block_menu) = &mut self.block_menu {
             return Some(&mut block_menu.search_field);
         }
         if let Some(link_editor) = &mut self.link_editor {
             return Some(&mut link_editor.field);
+        }
+        if let Some(image_link_editor) = &mut self.image_link_editor {
+            return Some(&mut image_link_editor.field);
+        }
+        if let Some(picker) = self
+            .cover_picker
+            .as_mut()
+            .filter(|picker| picker.tab == super::cover_picker::CoverPickerTab::Link)
+        {
+            return Some(&mut picker.link_field);
         }
         if let Some(equation_editor) = &mut self.equation_editor {
             return Some(&mut equation_editor.field);
@@ -217,10 +255,10 @@ impl Editor {
             return Some(date_editor.field_mut());
         }
         if let Some(settings_panel) = &mut self.settings_panel {
-            return Some(if settings_panel.reminder_time_has_focus {
-                &mut settings_panel.reminder_time_field
-            } else {
-                &mut settings_panel.search_field
+            return Some(match settings_panel.focus {
+                SettingsFocus::Search => &mut settings_panel.search_field,
+                SettingsFocus::ReminderTime => &mut settings_panel.reminder_time_field,
+                SettingsFocus::DeviceName => &mut settings_panel.device_name_field,
             });
         }
         if let Some(shortcuts_list) = &mut self.shortcuts_list {
@@ -237,7 +275,8 @@ impl Editor {
             None => self
                 .cell_editor
                 .as_mut()
-                .map(|cell_editor| &mut cell_editor.field),
+                .map(|cell_editor| &mut cell_editor.field)
+                .or_else(|| Some(self.table_cell_editing.as_mut()?.field_mut())),
         }
     }
 
@@ -276,17 +315,29 @@ impl Editor {
         if self.page_palette.is_some() {
             return self.choose_in_page_palette(None, window, cx);
         }
-        if self.finish_renaming_workspace(cx) {
+        if self.finish_renaming_workspace(cx) || self.finish_naming_page_version(cx) {
             return;
         }
         if self.finish_renaming_whiteboard() {
             return cx.notify();
+        }
+        if self.confirm_image_address(cx)
+            || self.finish_renaming_scene(cx)
+            || self.board_text_enter(cx)
+        {
+            return;
         }
         if self.pick_highlighted_block_menu_line(cx) {
             return;
         }
         if self.link_editor.is_some() {
             return self.apply_link(cx);
+        }
+        if self.image_link_editor.is_some() {
+            return self.apply_image_link(cx);
+        }
+        if self.cover_link_is_open() {
+            return self.apply_cover_link(cx);
         }
         if self.equation_editor.is_some() {
             return self.apply_equation(cx);
@@ -309,6 +360,9 @@ impl Editor {
                 return self.add_highlighted_view(cx);
             }
             return self.close_view_menu(cx);
+        }
+        if self.table_cell_enter(cx) {
+            return;
         }
         let highlighted = self
             .cell_editor
@@ -345,6 +399,11 @@ impl Editor {
 
     /// Escape in a field: saves it and closes it.
     pub(super) fn field_escape(&mut self, cx: &mut Context<Self>) {
+        // A name being typed for a version is given up; the history window
+        // stays.
+        if self.cancel_naming_page_version(cx) {
+            return;
+        }
         if self.block_menu.is_some() {
             return self.escape_block_menu(cx);
         }
@@ -358,11 +417,15 @@ impl Editor {
     /// Up and Down while a field has the focus: move the highlight of an
     /// options menu.
     pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.move_board_caret(down, cx) {
+            return;
+        }
         if self.move_in_date_calendar(if down { 7 } else { -7 }, cx)
             || self.move_page_palette_highlight(down, cx)
             || self.move_icon_highlight(down, cx)
             || self.move_block_menu_highlight(down, cx)
             || self.move_new_view_highlight(down, cx)
+            || self.move_table_caret(down, cx)
         {
             return;
         }
@@ -435,8 +498,16 @@ impl Editor {
         if self.finish_renaming_whiteboard() {
             cx.notify();
         }
+        self.finish_renaming_scene(cx);
+        self.finish_board_text(cx);
+        if let Some(view) = &mut self.pane.whiteboard {
+            view.image_address = None;
+        }
         self.close_block_menu(cx);
+        self.close_preview_menu(cx);
+        self.close_media_menu(cx);
         self.close_link_editor(cx);
+        self.close_image_link_editor(cx);
         self.save_equation_field();
         self.close_date_editor(cx);
         self.close_settings(cx);
@@ -447,6 +518,7 @@ impl Editor {
         self.close_view_menu(cx);
         self.close_view_tab_menu(cx);
         self.finish_cell_edit(cx);
+        self.finish_table_cell(cx);
     }
 
     // --- Text input (IME) -------------------------------------------------------
