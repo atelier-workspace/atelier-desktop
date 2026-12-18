@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use atelier_core::{DocumentId, ExportFormat, ExportJob};
+use atelier_core::{ATELIER_FILE_EXTENSION, DocumentId, ExportFormat, ExportJob};
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, Task, div, prelude::*, px};
 
 use super::{Editor, displayed_title};
@@ -121,11 +121,7 @@ impl Editor {
         let Some(dialog) = self.export_dialog.take() else {
             return;
         };
-        let suggested_name = format!(
-            "{} ({})",
-            folder_name(&dialog.label),
-            format_name(dialog.format)
-        );
+        let suggested_name = suggested_name(&dialog.label, dialog.format);
         let starting_folder = default_export_folder();
         let chosen = cx.prompt_for_new_path(&starting_folder, Some(&suggested_name));
         cx.notify();
@@ -330,6 +326,11 @@ impl Editor {
                             "export-format-html",
                             "Web pages that open in any browser, offline.",
                         ))
+                        .child(format_choice(
+                            ExportFormat::Atelier,
+                            "export-format-atelier",
+                            "One file to import into Atelier, here or on another computer, with nothing lost.",
+                        ))
                         .child(
                             div()
                                 .id("export-not-encrypted")
@@ -431,6 +432,18 @@ fn format_name(format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::Markdown => "Markdown",
         ExportFormat::Html => "HTML",
+        ExportFormat::Atelier => "Atelier",
+    }
+}
+
+/// What the save dialog proposes: a folder named after the document and
+/// the format, or for an Atelier file, the document's name and extension.
+fn suggested_name(label: &str, format: ExportFormat) -> String {
+    match format {
+        ExportFormat::Atelier => format!("{}.{ATELIER_FILE_EXTENSION}", folder_name(label)),
+        ExportFormat::Markdown | ExportFormat::Html => {
+            format!("{} ({})", folder_name(label), format_name(format))
+        }
     }
 }
 
@@ -527,6 +540,48 @@ mod tests {
         assert!(destination.join("Trip/Temples.md").exists());
         click("export-dismiss", cx);
         assert!(!is_drawn("export-finished", cx));
+    }
+
+    #[test]
+    fn an_atelier_file_is_proposed_under_the_document_s_name() {
+        assert_eq!(
+            suggested_name("Trip: Japan", ExportFormat::Atelier),
+            "Trip  Japan.atelier"
+        );
+        assert_eq!(suggested_name("Trip", ExportFormat::Html), "Trip (HTML)");
+    }
+
+    #[gpui::test]
+    fn an_atelier_file_export_writes_one_file_that_imports_back(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let trip = workspace.create_page("Trip");
+        workspace.create_sub_page(trip, 1, "Temples").unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, trip, Caret::new(0, 0));
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("Trip.atelier");
+        editor.update(cx, |editor, cx| {
+            editor.open_export_dialog_for_document(trip, cx);
+        });
+        cx.run_until_parked();
+        click("export-format-atelier", cx);
+        editor.update(cx, |editor, cx| {
+            let dialog = editor.export_dialog.take().unwrap();
+            assert_eq!(dialog.format, ExportFormat::Atelier);
+            editor.start_export(dialog, destination.clone(), cx);
+            while !editor.work_on_export(cx) {}
+        });
+        assert!(destination.is_file());
+
+        let mut export = atelier_core::ExportFiles::new();
+        export.add_zip_file(&destination).unwrap();
+        let job = atelier_core::ImportJob::atelier_file(
+            export,
+            atelier_core::ImportDestination::TopLevel,
+        )
+        .unwrap();
+        let mut other = Workspace::new();
+        let report = job.finish(&mut other);
+        assert_eq!(report.created.len(), 2);
     }
 
     #[gpui::test]

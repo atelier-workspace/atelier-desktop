@@ -524,6 +524,14 @@ const IMPORT_LOGOS: &[(&str, &[u8])] = &[
         "import-logos/object-bundle.svg",
         include_bytes!("../assets/import-logos/object-bundle.svg"),
     ),
+    (
+        "import-logos/large/atelier-file.png",
+        include_bytes!("../assets/import-logos/large/atelier-file.png"),
+    ),
+    (
+        "import-logos/atelier-file.png",
+        include_bytes!("../assets/import-logos/atelier-file.png"),
+    ),
 ];
 
 /// Every file shipped inside the app, with its path.
