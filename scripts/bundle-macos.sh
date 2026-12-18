@@ -117,7 +117,14 @@ staging="${bundle_dir}/dmg-staging"
 mkdir -p "${staging}"
 cp -R "${app}" "${staging}/"
 ln -s /Applications "${staging}/Applications"
-hdiutil create -volname "Atelier" -srcfolder "${staging}" -ov -format UDZO "${dmg}" > /dev/null
+# The volume's size is given rather than guessed: hdiutil's own guess from
+# -srcfolder came out too small on GitHub's macOS runners ("create failed -
+# No space left on device" with room left on the disk, v0.1.0). A fifth
+# more than the app, plus a margin for the file system, is enough.
+staging_megabytes="$(du -sm "${staging}" | cut -f1)"
+volume_megabytes=$((staging_megabytes * 12 / 10 + 20))
+hdiutil create -volname "Atelier" -srcfolder "${staging}" -size "${volume_megabytes}m" \
+    -ov -format UDZO "${dmg}" > /dev/null
 rm -rf "${staging}"
 
 step "Done"
