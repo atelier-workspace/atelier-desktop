@@ -36,6 +36,7 @@ impl ImportSource {
             Self::MarkdownFolder => "import-tab-obsidian",
             Self::WorkspaceBackup => "import-tab-appflowy",
             Self::ObjectBundle => "import-tab-anytype",
+            Self::AtelierFile => "import-tab-atelier",
         }
     }
 
@@ -46,6 +47,7 @@ impl ImportSource {
             Self::MarkdownFolder => "onboarding-source-obsidian",
             Self::WorkspaceBackup => "onboarding-source-appflowy",
             Self::ObjectBundle => "onboarding-source-anytype",
+            Self::AtelierFile => "onboarding-source-atelier",
         }
     }
 
@@ -56,6 +58,7 @@ impl ImportSource {
             Self::MarkdownFolder => "import-logos/markdown-folder.svg",
             Self::WorkspaceBackup => "import-logos/workspace-backup.svg",
             Self::ObjectBundle => "import-logos/object-bundle.svg",
+            Self::AtelierFile => "import-logos/atelier-file.png",
         }
     }
 
@@ -66,6 +69,7 @@ impl ImportSource {
             Self::MarkdownFolder => "import-logos/large/markdown-folder.png",
             Self::WorkspaceBackup => "import-logos/large/workspace-backup.png",
             Self::ObjectBundle => "import-logos/large/object-bundle.png",
+            Self::AtelierFile => "import-logos/large/atelier-file.png",
         }
     }
 
@@ -81,6 +85,7 @@ impl ImportSource {
             Self::MarkdownFolder => "Obsidian",
             Self::WorkspaceBackup => "AppFlowy",
             Self::ObjectBundle => "Anytype",
+            Self::AtelierFile => "Atelier",
         }
     }
 
@@ -102,6 +107,10 @@ impl ImportSource {
                 "In Anytype, export your space as Any-Block v2, with files, and take the \
                  .zip you get."
             }
+            Self::AtelierFile => {
+                "In Atelier, export a page or a whiteboard in the Atelier format, and take \
+                 the .atelier file you get. Everything comes back as it was."
+            }
         }
     }
 
@@ -112,6 +121,7 @@ impl ImportSource {
             Self::MarkdownFolder => "Drop your vault folder or its .zip here",
             Self::WorkspaceBackup => "Drop the backup .zip here",
             Self::ObjectBundle => "Drop the exported .zip here",
+            Self::AtelierFile => "Drop the .atelier file here",
         }
     }
 }
