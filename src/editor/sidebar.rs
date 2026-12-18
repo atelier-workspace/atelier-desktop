@@ -594,6 +594,7 @@ impl Editor {
             .flex_col()
             .children(self.render_import_status(cx))
             .children(self.render_export_status(cx))
+            .children(self.render_sync_line(cx))
             .child(
                 div()
                     .h(px(theme::SIDEBAR_FOOTER_ICONS_HEIGHT))
