@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use atelier_core::{ReceivedChanges, SyncPacketError};
-use atelier_sync::{DeviceId, Refusal, SyncConfig, SyncEvent, SyncService};
+use atelier_sync::{Answered, DeviceId, Refusal, SyncConfig, SyncEvent, SyncService};
 use gpui::{Context, IntoElement, Task, div, prelude::*, px};
 
 use super::Editor;
@@ -126,8 +126,13 @@ impl Editor {
         for event in events {
             match event {
                 SyncEvent::Request(request) => match request.answer(&mut self.workspace) {
-                    Ok(Some(received)) if !received.is_empty() => {
+                    Ok(Answered::Changes(received)) if !received.is_empty() => {
                         self.after_changes_received(&received, cx);
+                    }
+                    Ok(Answered::Asset(asset_id)) => {
+                        // Drawn empty while it was missing: read it again.
+                        self.decoded_images.forget_image(asset_id);
+                        cx.notify();
                     }
                     Ok(_) => {}
                     Err(error) => log::error!("sync: the workspace couldn't answer: {error}"),
