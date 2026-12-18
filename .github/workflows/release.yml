@@ -94,6 +94,26 @@ jobs:
             atelier-core
             atelier-desktop
 
+      # The release build of GPUI and the disk image filled the macOS
+      # runner's disk ("hdiutil: create failed - No space left on device",
+      # v0.1.0): remove the SDKs we never use before building, and every
+      # Xcode but the selected one (a few of them, over 10 GB each).
+      - name: Free disk space
+        if: runner.os == 'macOS'
+        run: |
+          df -h /
+          sudo rm -rf "${ANDROID_HOME:-/nonexistent}" "${HOME}/Library/Android" \
+            "${HOME}/.dotnet" /usr/local/share/dotnet "${HOME}/.ghcup" || true
+          xcrun simctl delete all || true
+          selected_xcode="$(xcode-select -p | sed 's#/Contents/Developer$##')"
+          selected_xcode="$(cd "${selected_xcode}" && pwd -P)"
+          for xcode in /Applications/Xcode*.app; do
+            [[ -L "${xcode}" ]] && continue
+            [[ "$(cd "${xcode}" && pwd -P)" == "${selected_xcode}" ]] && continue
+            sudo rm -rf "${xcode}"
+          done
+          df -h /
+
       - name: Build the macOS disk image
         if: runner.os == 'macOS'
         env:
