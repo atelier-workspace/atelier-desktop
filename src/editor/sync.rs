@@ -9,17 +9,62 @@
 //! workspace. Its events are read every [`EVENTS_EVERY`], on the
 //! interface's thread: merging a few changes takes milliseconds there.
 
-use std::time::Duration;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
-use atelier_core::{ReceivedChanges, SyncDevice, SyncDeviceId};
-use atelier_sync::{Answered, DeviceId, Refusal, SyncConfig, SyncEvent, SyncService};
-use gpui::{Context, Task};
+use atelier_core::{AssetId, DocumentId, ReceivedChanges, SyncDevice, SyncDeviceId};
+use atelier_sync::{
+    Answered, DeviceId, Direction, Refusal, SyncConfig, SyncEvent, SyncService, Transfer,
+    Transferred,
+};
+use gpui::{Context, Pixels, Point, Task};
 
 use super::Editor;
 use crate::startup;
 
 /// How often the service's events are read.
 const EVENTS_EVERY: Duration = Duration::from_millis(100);
+
+/// How long the sync shows as busy after a transfer ends: on the local
+/// network most take a few milliseconds, too short to be seen.
+const BUSY_AT_LEAST: Duration = Duration::from_millis(800);
+
+/// How many transfers the sync's panel lists.
+const RECENT_TRANSFERS: usize = 12;
+
+/// Something that went between this device and another, as the sync's
+/// panel lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RecentTransfer {
+    pub(super) device: DeviceId,
+    pub(super) direction: Direction,
+    pub(super) item: TransferredItem,
+    /// Whether it went through (else it is on its way).
+    pub(super) done: bool,
+}
+
+/// One document, or one image or file, of a transfer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TransferredItem {
+    Document(DocumentId),
+    Asset { asset_id: AssetId, bytes: usize },
+}
+
+impl TransferredItem {
+    /// The items of a transfer: one per document.
+    fn of(transferred: &Transferred) -> Vec<TransferredItem> {
+        match transferred {
+            Transferred::Changes { documents, .. } => documents
+                .iter()
+                .map(|document| TransferredItem::Document(*document))
+                .collect(),
+            Transferred::Asset { asset_id, bytes } => vec![TransferredItem::Asset {
+                asset_id: *asset_id,
+                bytes: *bytes,
+            }],
+        }
+    }
+}
 
 /// The sync of the open workspace on this device.
 pub(super) struct DeviceSync {
@@ -47,6 +92,16 @@ pub(super) struct DeviceSync {
     /// The device whose "Remove" was clicked, waiting for the second
     /// click that confirms it.
     pub(super) confirming_removal: Option<SyncDeviceId>,
+    /// How many transfers are on their way with each device.
+    pub(super) transferring: HashMap<DeviceId, usize>,
+    /// Until when the sync shows as busy, at least.
+    pub(super) busy_until: Option<Instant>,
+    /// The last transfers, newest first.
+    pub(super) recent: VecDeque<RecentTransfer>,
+    /// Where the sync's panel is open (the click on its icon).
+    pub(super) panel: Option<Point<Pixels>>,
+    /// The state the sidebar's icon shows, to redraw when it changes.
+    pub(super) shown_state: Option<super::sync_panel::SyncState>,
 }
 
 impl Default for DeviceSync {
@@ -62,6 +117,11 @@ impl Default for DeviceSync {
             listed: Vec::new(),
             removed_here: false,
             confirming_removal: None,
+            transferring: HashMap::new(),
+            busy_until: None,
+            recent: VecDeque::new(),
+            panel: None,
+            shown_state: None,
         }
     }
 }
@@ -135,13 +195,17 @@ impl Editor {
         let on = self.sync.on;
         let this_device = self.sync.this_device;
         let listed = std::mem::take(&mut self.sync.listed);
+        let recent = std::mem::take(&mut self.sync.recent);
         let removed_here = self.sync.removed_here;
+        let panel = self.sync.panel;
         // Dropping the service stops its thread.
         self.sync = DeviceSync {
             on,
             this_device,
             listed,
+            recent,
             removed_here,
+            panel,
             ..DeviceSync::default()
         };
     }
@@ -252,6 +316,11 @@ impl Editor {
 
     /// Reads and answers the service's events.
     fn read_sync_events(&mut self, cx: &mut Context<Self>) {
+        let state = self.sync_state().map(|(state, _)| state);
+        if state != self.sync.shown_state {
+            self.sync.shown_state = state;
+            cx.notify();
+        }
         let mut events = Vec::new();
         if let Some(service) = &self.sync.service {
             while let Some(event) = service.try_event() {
@@ -279,17 +348,36 @@ impl Editor {
                 SyncEvent::Connected(device) => {
                     log::info!("sync: connected to {device}");
                     self.sync.devices.push(device);
+                    self.device_seen(device);
                     cx.notify();
                 }
                 SyncEvent::Disconnected(device) => {
                     log::info!("sync: disconnected from {device}");
                     self.sync.devices.retain(|connected| *connected != device);
+                    self.sync.transferring.remove(&device);
+                    // What was on its way with it didn't arrive.
+                    self.sync
+                        .recent
+                        .retain(|transfer| transfer.device != device || transfer.done);
+                    self.device_seen(device);
+                    cx.notify();
+                }
+                SyncEvent::Transferring { device, transfer } => {
+                    self.transfer_started(device, &transfer);
+                    cx.notify();
+                }
+                SyncEvent::Transferred { device, transfer } => {
+                    self.transfer_ended(device, &transfer);
                     cx.notify();
                 }
                 SyncEvent::Refused { device, refusal } => {
-                    log::warn!("sync: {device} refused: {refusal:?}");
-                    self.sync.refused = Some((device, refusal));
-                    cx.notify();
+                    if super::sync_settings::needs_the_user(&refusal) {
+                        log::warn!("sync: {device} refused: {refusal:?}");
+                        self.sync.refused = Some((device, refusal));
+                        cx.notify();
+                    } else {
+                        log::info!("sync: {device} refused: {refusal:?}");
+                    }
                 }
                 SyncEvent::ThisDeviceRemoved => {
                     if let Some(this_device) = self.sync.this_device
@@ -308,6 +396,53 @@ impl Editor {
                 SyncEvent::WorkspaceFound { .. } => {}
             }
         }
+    }
+
+    /// Keeps when `device` was last connected, on this device only.
+    fn device_seen(&mut self, device: DeviceId) {
+        let now = super::trash::seconds_since_1970();
+        match self.workspace.sync_device_seen(device.sync_id(), now) {
+            Ok(()) => self.read_sync_devices(),
+            Err(error) => log::warn!("sync: when a device was seen couldn't be kept: {error}"),
+        }
+    }
+
+    /// A transfer starts: the sync is busy, and its items are listed first
+    /// in the panel, on their way.
+    pub(super) fn transfer_started(&mut self, device: DeviceId, transfer: &Transfer) {
+        *self.sync.transferring.entry(device).or_default() += 1;
+        for item in TransferredItem::of(&transfer.what) {
+            // Listed once, as it last went (sent or received).
+            self.sync.recent.retain(|recent| recent.item != item);
+            self.sync.recent.push_front(RecentTransfer {
+                device,
+                direction: transfer.direction,
+                item,
+                done: false,
+            });
+        }
+        self.sync.recent.truncate(RECENT_TRANSFERS);
+    }
+
+    /// A transfer went through: its items are ticked, and the sync shows
+    /// as busy a little longer.
+    pub(super) fn transfer_ended(&mut self, device: DeviceId, transfer: &Transfer) {
+        if let Some(count) = self.sync.transferring.get_mut(&device) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.sync.transferring.remove(&device);
+            }
+        }
+        let items = TransferredItem::of(&transfer.what);
+        for recent in &mut self.sync.recent {
+            if recent.device == device
+                && recent.direction == transfer.direction
+                && items.contains(&recent.item)
+            {
+                recent.done = true;
+            }
+        }
+        self.sync.busy_until = Some(Instant::now() + BUSY_AT_LEAST);
     }
 
     /// After changes from another device were merged: the open document
@@ -428,7 +563,7 @@ mod tests {
             editor.start_sync(cx);
             assert!(editor.sync.service.is_none());
             assert_eq!(editor.sync_status(), vec!["This workspace doesn't sync."]);
-            assert_eq!(editor.sync_summary(), None);
+            assert_eq!(editor.sync_state(), None);
         });
     }
 
@@ -438,7 +573,7 @@ mod tests {
         editor.update(cx, |editor, cx| {
             editor.set_sync_on(false, cx);
             assert!(editor.sync_status().is_empty());
-            assert_eq!(editor.sync_summary(), None);
+            assert_eq!(editor.sync_state(), None);
         });
     }
 }

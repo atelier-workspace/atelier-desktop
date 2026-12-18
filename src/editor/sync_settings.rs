@@ -1,7 +1,6 @@
-//! What the app shows of the sync (ADR 0087): Settings › Sync (the
-//! switch, this device's name, the workspace's other devices with
-//! "Remove"), and a short line at the sidebar's foot that says whether
-//! this device is synced. The sync itself is in `sync`.
+//! Settings › Sync (ADR 0087): the switch, this device's name, the
+//! workspace's other devices with "Remove". The sync itself is in
+//! `sync`; its icon and panel in `sync_panel`.
 
 use atelier_core::{SyncDevice, SyncDeviceId, SyncPacketError};
 use atelier_sync::{DeviceId, Refusal};
@@ -13,110 +12,7 @@ use super::text_field::TextField;
 use super::updates_settings::choice_row;
 use crate::theme;
 
-/// How many devices the sidebar's line names before it only counts them.
-const NAMED_IN_SUMMARY: usize = 2;
-
-/// Where the sync stands, for the sidebar's line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SyncState {
-    /// Connected to at least one other device: what is saved reaches it.
-    Synced,
-    /// Running, with no other device around.
-    Alone,
-    /// Not running although it should: a problem, or this device was
-    /// removed.
-    Stopped,
-}
-
-/// The sidebar's line: where the sync stands, and in words.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct SyncSummary {
-    pub(super) state: SyncState,
-    pub(super) words: String,
-}
-
 impl Editor {
-    /// What the sidebar's line says, `None` when it shows nothing: sync
-    /// turned off, or a workspace that doesn't sync.
-    pub(super) fn sync_summary(&self) -> Option<SyncSummary> {
-        if !self.sync.on {
-            return None;
-        }
-        let summary = |state, words: &str| {
-            Some(SyncSummary {
-                state,
-                words: words.to_string(),
-            })
-        };
-        if self.sync.removed_here {
-            return summary(SyncState::Stopped, "Removed from this workspace");
-        }
-        if self.sync.problem.is_some() {
-            return summary(SyncState::Stopped, "Sync stopped");
-        }
-        self.sync.service.as_ref()?;
-        let connected = &self.sync.devices;
-        if connected.is_empty() {
-            return summary(SyncState::Alone, "No other device around");
-        }
-        if connected.len() > NAMED_IN_SUMMARY {
-            let words = format!("Synced with {} devices", connected.len());
-            return summary(SyncState::Synced, &words);
-        }
-        let names: Vec<String> = connected
-            .iter()
-            .map(|device| self.device_label(*device))
-            .collect();
-        summary(
-            SyncState::Synced,
-            &format!("Synced with {}", names.join(" and ")),
-        )
-    }
-
-    /// A connected device's name in the list, or its short id until it
-    /// named itself.
-    fn device_label(&self, device: DeviceId) -> String {
-        self.sync
-            .listed
-            .iter()
-            .find(|listed| listed.id == device.sync_id() && !listed.name.is_empty())
-            .map_or_else(|| device.to_string(), |listed| listed.name.clone())
-    }
-
-    /// The line at the sidebar's foot; a click opens Settings › Sync.
-    pub(super) fn render_sync_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let summary = self.sync_summary()?;
-        let palette = theme::palette(cx);
-        let dot_colour: Hsla = match summary.state {
-            SyncState::Synced => palette.accent,
-            SyncState::Alone => palette.dot,
-            SyncState::Stopped => palette.danger,
-        };
-        Some(
-            div()
-                .id("sync-line")
-                .debug_selector(|| "sync-line".to_string())
-                .mx(px(theme::SIDEBAR_CONTENT_INSET))
-                .px(px(4.))
-                .py(px(2.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(4.))
-                .text_size(px(12.))
-                .text_color(palette.text_muted)
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(palette.hover))
-                .child(div().flex_none().size(px(6.)).rounded_full().bg(dot_colour))
-                .child(div().truncate().child(summary.words))
-                .on_click(cx.listener(|editor, _, window, cx| {
-                    window.focus(&editor.focus_handle, cx);
-                    editor.open_sync_settings(cx);
-                }))
-                .into_any_element(),
-        )
-    }
-
     /// Opens the Settings panel on its Sync section.
     pub(super) fn open_sync_settings(&mut self, cx: &mut Context<Self>) {
         if self.settings_panel.is_none() {
@@ -389,6 +285,17 @@ fn device_index(device: SyncDeviceId) -> usize {
     usize::from_le_bytes(device.0[..8].try_into().unwrap_or_default())
 }
 
+/// Whether a refusal is worth telling the user: one that asks them to
+/// do something (update Atelier) or explains a device left out. A device
+/// of another workspace is not: another Atelier nearby (the user's other
+/// workspace, a neighbour's) is the usual case, and nothing to fix.
+pub(super) fn needs_the_user(refusal: &Refusal) -> bool {
+    !matches!(
+        refusal,
+        Refusal::NotThisWorkspace | Refusal::Packet(SyncPacketError::NotThisWorkspace)
+    )
+}
+
 /// What Settings › Sync says of a refused device.
 fn refusal_line(device: DeviceId, refusal: &Refusal) -> String {
     match refusal {
@@ -417,9 +324,19 @@ mod tests {
     use atelier_core::{BlockKind, Caret};
     use gpui::TestAppContext;
 
+    #[test]
+    fn a_device_of_another_workspace_is_not_worth_telling() {
+        assert!(!needs_the_user(&Refusal::NotThisWorkspace));
+        assert!(!needs_the_user(&Refusal::Packet(
+            SyncPacketError::NotThisWorkspace
+        )));
+        assert!(needs_the_user(&Refusal::OtherProtocol));
+        assert!(needs_the_user(&Refusal::Removed));
+    }
+
     #[gpui::test]
-    fn a_removed_device_says_so_and_its_line_opens_the_sync_settings(cx: &mut TestAppContext) {
-        let (editor, cx) = open_editor(
+    fn the_off_choice_stays_inside_the_settings(cx: &mut TestAppContext) {
+        let (_editor, cx) = open_editor(
             cx,
             &[
                 (BlockKind::Title, "Garden", 0),
@@ -427,29 +344,16 @@ mod tests {
             ],
             Caret::new(1, 0),
         );
-        editor.update(cx, |editor, cx| {
-            editor.sync.removed_here = true;
-            cx.notify();
-        });
-        editor.read_with(cx, |editor, _| {
-            assert_eq!(
-                editor.sync_summary(),
-                Some(SyncSummary {
-                    state: SyncState::Stopped,
-                    words: "Removed from this workspace".to_string(),
-                })
-            );
-            assert!(editor.sync_status()[0].starts_with("This device was removed"));
-        });
+        cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
-        let line = cx
-            .debug_bounds("sync-line")
-            .expect("the sidebar shows the line");
-        cx.simulate_click(line.center(), gpui::Modifiers::none());
-        editor.read_with(cx, |editor, _| {
-            let panel = editor.settings_panel.as_ref().expect("Settings opened");
-            assert_eq!(panel.search_field.text(), "Sync");
-        });
+        let panel = cx.debug_bounds("settings-panel").expect("drawn");
+        let off = cx.debug_bounds("settings-sync-on-1").expect("drawn");
+        assert!(
+            off.right() <= panel.right(),
+            "Off ends at {:?}, the panel at {:?}",
+            off.right(),
+            panel.right()
+        );
     }
 
     #[test]
@@ -458,6 +362,7 @@ mod tests {
             id: SyncDeviceId([1; 32]),
             name: String::new(),
             removed: false,
+            last_seen: None,
         };
         assert_eq!(device_name(&device), "Unnamed device");
     }

@@ -594,7 +594,6 @@ impl Editor {
             .flex_col()
             .children(self.render_import_status(cx))
             .children(self.render_export_status(cx))
-            .children(self.render_sync_line(cx))
             .child(
                 div()
                     .h(px(theme::SIDEBAR_FOOTER_ICONS_HEIGHT))
@@ -605,7 +604,14 @@ impl Editor {
                     // included.
                     .justify_between()
                     .px(px(theme::SIDEBAR_CONTENT_INSET))
-                    .child(self.render_settings_entry(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(self.render_settings_entry(cx))
+                            .children(self.render_sync_icon(cx)),
+                    )
                     .when(!self.is_read_only(), |footer| {
                         footer
                             .child(

@@ -271,6 +271,22 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/clock.svg",
         include_bytes!("../assets/icons/clock.svg"),
     ),
+    (
+        "icons/cloud.svg",
+        include_bytes!("../assets/icons/cloud.svg"),
+    ),
+    (
+        "icons/cloud-check.svg",
+        include_bytes!("../assets/icons/cloud-check.svg"),
+    ),
+    (
+        "icons/cloud-exclamation-point.svg",
+        include_bytes!("../assets/icons/cloud-exclamation-point.svg"),
+    ),
+    (
+        "icons/cloud-sync.svg",
+        include_bytes!("../assets/icons/cloud-sync.svg"),
+    ),
     ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
     (
         "icons/copy-plus.svg",

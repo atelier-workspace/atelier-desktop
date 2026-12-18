@@ -16,6 +16,10 @@ pub const TOOLTIP_SHORTCUT_GAP: f32 = 8.;
 
 /// Width of a menu (Figma "Menu").
 pub const MENU_WIDTH: f32 = 230.;
+
+/// The width of the sync's panel: a device's name and when it was seen
+/// on one line.
+pub const SYNC_PANEL_WIDTH: f32 = 300.;
 /// Space between a menu's edges and its buttons, left and right.
 pub const MENU_PADDING_X: f32 = 6.;
 /// Space between a menu's edges and its buttons, top and bottom.
