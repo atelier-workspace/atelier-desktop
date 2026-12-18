@@ -16,11 +16,13 @@
 //! Each change is one undo step.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use atelier_core::{
     COVER_POSITION_MAX, CoverPattern, DocumentId, EditKind, ImageKind, MAX_IMAGE_BYTES, PageCover,
+    WebCover,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, ExternalPaths, Image, ImageFormat, MouseButton,
@@ -390,17 +392,13 @@ impl Editor {
     }
 
     /// After an import: the covers the other app kept on the web are
-    /// fetched one after the other, off the interface's thread, and each
-    /// page gets the light copy as its cover, with the address (as a cover
-    /// chosen by its link). They join one step of the import's own. Nothing
-    /// is fetched when linked images are kept off the web (Settings); a
-    /// cover that can't be fetched is left out, and the notice says how
-    /// many.
-    pub(super) fn fetch_imported_covers(
-        &mut self,
-        covers: Vec<(DocumentId, String)>,
-        cx: &mut Context<Self>,
-    ) {
+    /// fetched off the interface's thread, [`COVER_FETCHES_AT_ONCE`] at a
+    /// time, and each page gets the light copy as its cover, framed as the
+    /// other app showed it, with the address (as a cover chosen by its
+    /// link). They join one step of the import's own. Nothing is fetched
+    /// when linked images are kept off the web (Settings); a cover that
+    /// can't be fetched is left out, and the notice names its page.
+    pub(super) fn fetch_imported_covers(&mut self, covers: Vec<WebCover>, cx: &mut Context<Self>) {
         if covers.is_empty() {
             return;
         }
@@ -412,17 +410,13 @@ impl Editor {
         }
         let transfer = self.begin_transfer("Fetching the imported covers…".to_string(), cx);
         let fetching = cx.background_executor().spawn(async move {
-            covers
-                .into_iter()
-                .map(|(page, address)| {
-                    let copy = NetworkClient::new()
-                        .fetch_image(&address, MAX_IMAGE_BYTES as u64)
-                        .ok()
-                        .filter(|bytes| ImageKind::of(bytes).is_some())
-                        .and_then(|bytes| light_copy(&bytes));
-                    (page, address, copy)
-                })
-                .collect::<Vec<_>>()
+            in_parallel(covers, COVER_FETCHES_AT_ONCE, |cover| {
+                NetworkClient::new()
+                    .fetch_image(&cover.address, MAX_IMAGE_BYTES as u64)
+                    .ok()
+                    .filter(|bytes| ImageKind::of(bytes).is_some())
+                    .and_then(|bytes| light_copy(&bytes))
+            })
         });
         cx.spawn(async move |editor, cx| {
             let fetched = fetching.await;
@@ -440,30 +434,33 @@ impl Editor {
     /// import. A page that got a cover meanwhile keeps it.
     pub(super) fn apply_imported_covers(
         &mut self,
-        fetched: Vec<(DocumentId, String, Option<Vec<u8>>)>,
+        fetched: Vec<(WebCover, Option<Vec<u8>>)>,
         cx: &mut Context<Self>,
     ) {
         let caret = self.page_caret();
         self.workspace
             .start_undo_step_as(atelier_core::Actor::Import, caret, EditKind::Other);
-        let mut failed = 0;
-        for (page, address, copy) in fetched {
+        let mut failed_titles = Vec::new();
+        for (cover, copy) in fetched {
             let image = copy.and_then(|bytes| self.workspace.add_image(bytes).ok());
             let Some(image) = image else {
-                failed += 1;
+                if let Some(page) = self.workspace.page(cover.document) {
+                    failed_titles.push(page.title().to_string());
+                }
                 continue;
             };
-            self.workspace.edit_page(page, |page| {
+            self.workspace.edit_page(cover.document, |page| {
                 if page.cover.is_none() {
-                    page.cover = Some(PageCover::centered(image));
-                    page.cover_address = Some(address);
+                    page.cover = Some(PageCover::Image {
+                        image,
+                        vertical_position: cover.vertical_position.min(COVER_POSITION_MAX),
+                    });
+                    page.cover_address = Some(cover.address);
                 }
             });
         }
-        if failed > 0 {
-            self.show_notice(format!(
-                "{failed} imported covers couldn't be fetched from the web"
-            ));
+        if !failed_titles.is_empty() {
+            self.show_notice(failed_covers_notice(&failed_titles));
         }
         cx.notify();
     }
@@ -1137,6 +1134,86 @@ impl Editor {
     }
 }
 
+/// How many covers are fetched at once after an import: enough that one
+/// slow server doesn't hold the others back, few enough not to flood the
+/// network.
+const COVER_FETCHES_AT_ONCE: usize = 4;
+
+/// Runs `work` on every item, at most `at_once` at a time, each on a
+/// thread of its own, and gives each item with its result, in the items'
+/// order. Meant for slow waits (the network), not for computing.
+fn in_parallel<Item: Sync, Output: Send>(
+    items: Vec<Item>,
+    at_once: usize,
+    work: impl Fn(&Item) -> Output + Sync,
+) -> Vec<(Item, Output)> {
+    let next_index = AtomicUsize::new(0);
+    let outputs: Vec<Mutex<Option<Output>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let workers = at_once.clamp(1, items.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                // Each worker takes the next item left, until none is.
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let output = work(item);
+                    *outputs[index]
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(output);
+                }
+            });
+        }
+    });
+    items
+        .into_iter()
+        .zip(outputs)
+        .map(|(item, output)| {
+            let output = output
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .expect("every item was worked on before the threads ended");
+            (item, output)
+        })
+        .collect()
+}
+
+/// How many pages the notice of failed covers names; the others are
+/// counted.
+const FAILED_COVERS_NAMED: usize = 3;
+
+/// The notice after some imported covers couldn't be fetched: it names the
+/// first pages, so that they can get a cover by hand.
+fn failed_covers_notice(titles: &[String]) -> String {
+    let quoted: Vec<String> = titles
+        .iter()
+        .map(|title| {
+            let title = if title.is_empty() { "Untitled" } else { title };
+            format!("“{title}”")
+        })
+        .collect();
+    let pages = match quoted.as_slice() {
+        [] => return String::new(),
+        [only] => return format!("The cover of {only} couldn't be fetched from the web"),
+        [first, second] => format!("{first} and {second}"),
+        _ if quoted.len() <= FAILED_COVERS_NAMED => {
+            let (last, before) = quoted.split_last().expect("several pages");
+            format!("{} and {last}", before.join(", "))
+        }
+        _ => {
+            let others = quoted.len() - FAILED_COVERS_NAMED;
+            let pages = if others == 1 { "page" } else { "pages" };
+            format!(
+                "{} and {others} other {pages}",
+                quoted[..FAILED_COVERS_NAMED].join(", ")
+            )
+        }
+    };
+    format!("The covers of {pages} couldn't be fetched from the web")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1389,31 +1466,82 @@ mod tests {
         editor.update(cx, |editor, cx| {
             let page = editor.history.current_document();
             let other = editor.workspace.create_page("Other");
+            let web_cover = |document, address: &str| WebCover {
+                document,
+                address: address.to_string(),
+                vertical_position: 22,
+            };
             editor.apply_imported_covers(
                 vec![
                     (
-                        page,
-                        "https://images.example.com/sky.png".to_string(),
+                        web_cover(page, "https://images.example.com/sky.png"),
                         Some(square_png()),
                     ),
                     (
-                        other,
-                        "https://images.example.com/gone.png".to_string(),
+                        web_cover(other, "https://images.example.com/gone.png"),
                         None,
                     ),
                 ],
                 cx,
             );
             let shown = editor.workspace.page(page).unwrap();
-            assert!(matches!(shown.cover, Some(PageCover::Image { .. })));
+            assert!(matches!(
+                shown.cover,
+                Some(PageCover::Image {
+                    vertical_position: 22,
+                    ..
+                })
+            ));
             assert_eq!(
                 shown.cover_address.as_deref(),
                 Some("https://images.example.com/sky.png")
             );
             assert_eq!(editor.workspace.page(other).unwrap().cover, None);
-            assert!(editor.notice.is_some(), "the cover that failed is counted");
+            let notice = editor.notice.as_ref().map(ToString::to_string);
+            assert!(
+                notice.as_deref().unwrap_or_default().contains("“Other”"),
+                "the page whose cover failed is named: {notice:?}"
+            );
             assert_eq!(editor.workspace.validate(), Ok(()));
         });
+    }
+
+    #[test]
+    fn imported_covers_are_fetched_a_few_at_a_time_in_their_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = AtomicUsize::new(0);
+        let most_at_once = AtomicUsize::new(0);
+        let results = in_parallel((0..20).collect(), 4, |number: &usize| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most_at_once.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
+            running.fetch_sub(1, Ordering::SeqCst);
+            number * 10
+        });
+        let expected: Vec<(usize, usize)> = (0..20).map(|number| (number, number * 10)).collect();
+        assert_eq!(results, expected);
+        let most_at_once = most_at_once.load(Ordering::SeqCst);
+        assert!(
+            (2..=4).contains(&most_at_once),
+            "several at once, never more than 4: {most_at_once}"
+        );
+    }
+
+    #[test]
+    fn the_notice_of_failed_covers_names_their_pages() {
+        let titles = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            failed_covers_notice(&titles(&["Abzu"])),
+            "The cover of “Abzu” couldn't be fetched from the web"
+        );
+        assert_eq!(
+            failed_covers_notice(&titles(&["Abzu", ""])),
+            "The covers of “Abzu” and “Untitled” couldn't be fetched from the web"
+        );
+        assert_eq!(
+            failed_covers_notice(&titles(&["Abzu", "Gris", "Hades", "Omno", "Journey"])),
+            "The covers of “Abzu”, “Gris”, “Hades” and 2 other pages couldn't be fetched from the web"
+        );
     }
 
     #[gpui::test]
