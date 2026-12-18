@@ -68,8 +68,16 @@ const PIXELS_PER_SCROLL_LINE: f32 = 40.;
 const SCROLL_ZOOM_SPEED: f32 = 0.01;
 
 /// How much one notch of a mouse wheel zooms: the zoom is multiplied by
-/// this for each line scrolled.
-const WHEEL_ZOOM_PER_LINE: f32 = 1.15;
+/// this.
+const WHEEL_ZOOM_PER_NOTCH: f32 = 1.1;
+
+/// The zoom of a wheel's scroll of `lines`: one notch at most per event.
+/// macOS speeds a quick turn up to many lines in one event (more than ten);
+/// counted as lines, a flick would jump from one end of the zoom to the
+/// other. Spinning faster still zooms faster, as there are more events.
+fn wheel_zoom(lines: f32) -> f32 {
+    WHEEL_ZOOM_PER_NOTCH.powf(lines.clamp(-1., 1.))
+}
 
 /// What a scroll does to a board.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,8 +92,9 @@ enum BoardScroll {
 ///
 /// A trackpad (and a Magic Mouse) scrolls by pixels: it moves around, and
 /// zooms with Cmd. A mouse wheel scrolls by lines, so the two can be told
-/// apart: the wheel zooms, Shift+wheel (or a wheel tilted sideways) moves
-/// sideways, Option+wheel moves up and down, Cmd+wheel zooms too.
+/// apart: the wheel zooms (see [`wheel_zoom`]), Shift+wheel (or a wheel
+/// tilted sideways) moves sideways, Option+wheel moves up and down,
+/// Cmd+wheel zooms too.
 fn board_scroll(delta: ScrollDelta, modifiers: Modifiers) -> BoardScroll {
     match delta {
         ScrollDelta::Pixels(pixels) => {
@@ -98,7 +107,7 @@ fn board_scroll(delta: ScrollDelta, modifiers: Modifiers) -> BoardScroll {
         ScrollDelta::Lines(lines) => {
             let sideways_only = lines.y == 0. && lines.x != 0.;
             if modifiers.platform {
-                BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE.powf(lines.y))
+                BoardScroll::Zoom(wheel_zoom(lines.y))
             } else if modifiers.shift || sideways_only {
                 // macOS already turns Shift+wheel into a sideways scroll;
                 // other systems may not.
@@ -110,7 +119,7 @@ fn board_scroll(delta: ScrollDelta, modifiers: Modifiers) -> BoardScroll {
                     lines.y * PIXELS_PER_SCROLL_LINE,
                 ))
             } else {
-                BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE.powf(lines.y))
+                BoardScroll::Zoom(wheel_zoom(lines.y))
             }
         }
     }
@@ -1140,15 +1149,34 @@ pub(super) mod tests {
     fn a_mouse_wheel_zooms_in_when_rolled_up_and_out_when_rolled_down() {
         assert_eq!(
             board_scroll(lines(0., 1.), Modifiers::none()),
-            BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE)
+            BoardScroll::Zoom(WHEEL_ZOOM_PER_NOTCH)
         );
         assert_eq!(
-            board_scroll(lines(0., -2.), Modifiers::none()),
-            BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE.powi(-2))
+            board_scroll(lines(0., -1.), Modifiers::none()),
+            BoardScroll::Zoom(1. / WHEEL_ZOOM_PER_NOTCH)
         );
         assert_eq!(
             board_scroll(lines(0., 1.), Modifiers::command()),
-            BoardScroll::Zoom(WHEEL_ZOOM_PER_LINE)
+            BoardScroll::Zoom(WHEEL_ZOOM_PER_NOTCH)
+        );
+    }
+
+    #[test]
+    fn a_wheel_sped_up_by_the_system_zooms_one_notch_per_event() {
+        // macOS speeds a quick turn of the wheel up: 12 lines in one event
+        // would zoom 5 times at once.
+        assert_eq!(
+            board_scroll(lines(0., 12.), Modifiers::none()),
+            BoardScroll::Zoom(WHEEL_ZOOM_PER_NOTCH)
+        );
+        assert_eq!(
+            board_scroll(lines(0., -7.5), Modifiers::command()),
+            BoardScroll::Zoom(1. / WHEEL_ZOOM_PER_NOTCH)
+        );
+        // Part of a notch zooms by part of a step.
+        assert_eq!(
+            board_scroll(lines(0., 0.5), Modifiers::none()),
+            BoardScroll::Zoom(WHEEL_ZOOM_PER_NOTCH.sqrt())
         );
     }
 
@@ -1252,7 +1280,7 @@ pub(super) mod tests {
             scroll(pointer, lines(0., 1.), Modifiers::none(), cx);
         }
         let zoomed = camera(&editor, cx);
-        assert!((zoomed.zoom - WHEEL_ZOOM_PER_LINE.powi(6)).abs() < 1e-4);
+        assert!((zoomed.zoom - WHEEL_ZOOM_PER_NOTCH.powi(6)).abs() < 1e-4);
         let still_under = zoomed.to_canvas(pointer, bounds);
         assert!((still_under.x - under_pointer.x).abs() < 1e-2);
         assert!((still_under.y - under_pointer.y).abs() < 1e-2);
@@ -1273,9 +1301,14 @@ pub(super) mod tests {
     fn the_mouse_wheel_never_zooms_past_the_zoom_range(cx: &mut TestAppContext) {
         let (editor, cx, _) = open_cities(cx);
         let middle = cx.debug_bounds("whiteboard-canvas").unwrap().center();
-        scroll(middle, lines(0., 200.), Modifiers::none(), cx);
+        // Far more notches than the range holds, each way.
+        for _ in 0..30 {
+            scroll(middle, lines(0., 3.), Modifiers::none(), cx);
+        }
         assert_eq!(camera(&editor, cx).zoom, theme::WHITEBOARD_ZOOM_RANGE.1);
-        scroll(middle, lines(0., -400.), Modifiers::none(), cx);
+        for _ in 0..60 {
+            scroll(middle, lines(0., -3.), Modifiers::none(), cx);
+        }
         assert_eq!(camera(&editor, cx).zoom, theme::WHITEBOARD_ZOOM_RANGE.0);
     }
 
