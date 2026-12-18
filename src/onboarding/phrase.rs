@@ -45,7 +45,8 @@ const EXPLANATIONS: [(&str, &str); 3] = [
 
 /// What the three screens keep, from one to another.
 pub(super) struct Phrase {
-    new_workspace: Box<NewWorkspace>,
+    /// `None` once given to "Join a workspace on this network".
+    pub(super) new_workspace: Option<Box<NewWorkspace>>,
     /// Where the new workspace's key goes.
     vault: Box<dyn KeyVault>,
     pub(super) words: Vec<&'static str>,
@@ -70,7 +71,7 @@ impl Phrase {
     pub(super) fn new(new_workspace: Box<NewWorkspace>, vault: Box<dyn KeyVault>) -> Self {
         Self {
             words: new_workspace.phrase().words(),
-            new_workspace,
+            new_workspace: Some(new_workspace),
             vault,
             copied: false,
             asked: random_places(),
@@ -200,6 +201,21 @@ impl Onboarding {
         cx.notify();
     }
 
+    /// "Join a workspace on this network": asks for the phrase of the
+    /// workspace to join instead (ADR 0086), and closes the onboarding.
+    pub(super) fn join_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new_workspace) = self.phrase.new_workspace.take() else {
+            return;
+        };
+        let vault = std::mem::replace(&mut self.phrase.vault, crate::startup::this_device_vault());
+        crate::open_phrase_window(
+            crate::key_screens::PhraseTarget::Join(Some(new_workspace)),
+            vault,
+            cx,
+        );
+        window.remove_window();
+    }
+
     /// Creates the workspace and opens it, once the words are checked. A
     /// failed creation is said on the screen, and can be tried again with
     /// the same phrase.
@@ -207,7 +223,10 @@ impl Onboarding {
         if !self.phrase.is_verified() {
             return;
         }
-        match self.phrase.new_workspace.create(self.phrase.vault.as_mut()) {
+        let Some(new_workspace) = &mut self.phrase.new_workspace else {
+            return;
+        };
+        match new_workspace.create(self.phrase.vault.as_mut()) {
             Ok(workspace) => {
                 match ready_to_show(workspace) {
                     Ok((workspace, start_page)) => {

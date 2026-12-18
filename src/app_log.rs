@@ -161,7 +161,7 @@ impl Log for FileLogger {
         }
         let message = record.args().to_string();
         if is_closed_window_noise(record.target(), &message)
-            || is_network_chatter(record.target(), record.level())
+            || is_sync_chatter(record.target(), record.level())
         {
             return;
         }
@@ -189,10 +189,13 @@ fn is_closed_window_noise(target: &str, message: &str) -> bool {
     target == "gpui::window" && message == "window not found"
 }
 
-/// The libraries sync runs on (ADR 0083): they describe every packet and
-/// every mDNS answer, hundreds of lines a minute. Only their warnings and
-/// errors are kept; what sync does is logged by the app (`sync: …`).
-const NETWORK_LIBRARIES: [&str; 11] = [
+/// The libraries sync runs on (ADR 0083): they describe every packet,
+/// every mDNS answer and every merge, hundreds of lines a minute. Only
+/// their warnings and errors are kept; what sync does is logged by the app
+/// (`sync: …`).
+const CHATTY_LIBRARIES: [&str; 13] = [
+    "loro",
+    "loro_internal",
     "iroh",
     "swarm_discovery",
     "noq",
@@ -206,11 +209,11 @@ const NETWORK_LIBRARIES: [&str; 11] = [
     "tracing",
 ];
 
-/// Whether a record is a network library's chatter (see
-/// [`NETWORK_LIBRARIES`]).
-fn is_network_chatter(target: &str, level: Level) -> bool {
+/// Whether a record is a sync library's chatter (see
+/// [`CHATTY_LIBRARIES`]).
+fn is_sync_chatter(target: &str, level: Level) -> bool {
     level > Level::Warn
-        && NETWORK_LIBRARIES.iter().any(|library| {
+        && CHATTY_LIBRARIES.iter().any(|library| {
             target == *library
                 || target
                     .strip_prefix(library)
@@ -270,14 +273,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_network_libraries_keep_only_their_warnings() {
-        assert!(is_network_chatter("iroh::socket", Level::Debug));
-        assert!(is_network_chatter("iroh_mdns_address_lookup", Level::Info));
-        assert!(is_network_chatter("swarm_discovery::sender", Level::Debug));
-        assert!(!is_network_chatter("iroh::socket", Level::Warn));
-        assert!(!is_network_chatter("atelier::editor::sync", Level::Info));
+    fn the_sync_libraries_keep_only_their_warnings() {
+        assert!(is_sync_chatter("loro_internal::txn", Level::Debug));
+        assert!(is_sync_chatter("iroh::socket", Level::Debug));
+        assert!(is_sync_chatter("iroh_mdns_address_lookup", Level::Info));
+        assert!(is_sync_chatter("swarm_discovery::sender", Level::Debug));
+        assert!(!is_sync_chatter("iroh::socket", Level::Warn));
+        assert!(!is_sync_chatter("atelier::editor::sync", Level::Info));
         // Only whole names: a library whose name starts the same is kept.
-        assert!(!is_network_chatter("irohmatic", Level::Info));
+        assert!(!is_sync_chatter("irohmatic", Level::Info));
     }
 
     #[test]

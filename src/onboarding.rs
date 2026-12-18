@@ -34,6 +34,10 @@ use phrase::Phrase;
 const WELCOME_TEXT: &str = "Your pages, databases and whiteboards, kept on this computer and \
     encrypted. No account, and nothing to sign up to.";
 
+/// The link of the first screen for a workspace that already exists on
+/// another device (ADR 0086).
+const JOIN_LABEL: &str = "Already use Atelier on another computer? Join its workspace";
+
 /// Puts the onboarding window above the others, so that it is seen at
 /// launch. Call it once the window is open, while it is the only one.
 ///
@@ -238,7 +242,7 @@ impl Onboarding {
     }
 
     /// The first screen.
-    fn welcome(&self, cx: &gpui::App) -> impl IntoElement {
+    fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .debug_selector(|| "onboarding-welcome".to_string())
             .flex()
@@ -253,6 +257,20 @@ impl Onboarding {
                 div()
                     .text_color(theme::palette(cx).text_muted)
                     .child(WELCOME_TEXT),
+            )
+            .child(
+                div()
+                    .id("onboarding-join")
+                    .debug_selector(|| "onboarding-join".to_string())
+                    .mt(px(10.))
+                    .text_size(px(13.))
+                    .text_color(theme::palette(cx).accent)
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child(JOIN_LABEL)
+                    .on_click(cx.listener(|onboarding, _, window, cx| {
+                        onboarding.join_instead(window, cx);
+                    })),
             )
     }
 
@@ -420,6 +438,29 @@ mod tests {
         assert!(cx.debug_bounds("onboarding-welcome").is_some());
         assert!(cx.debug_bounds("onboarding-back").is_none());
         assert!(cx.debug_bounds("onboarding-words").is_none());
+    }
+
+    #[gpui::test]
+    fn the_welcome_screen_offers_to_join_a_workspace_instead(cx: &mut TestAppContext) {
+        let (root, onboarding, cx) = new_onboarding(cx);
+        click("onboarding-join", cx);
+
+        // The empty folder goes to the phrase window, which joins.
+        assert!(onboarding.read_with(cx, |onboarding, _| {
+            onboarding.phrase.new_workspace.is_none()
+        }));
+        let phrase_windows = cx
+            .windows()
+            .into_iter()
+            .filter(|window| {
+                window
+                    .downcast::<crate::key_screens::UnlockScreen>()
+                    .is_some()
+            })
+            .count();
+        assert_eq!(phrase_windows, 1);
+        // Nothing was written: the folder still waits for a workspace.
+        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
     }
 
     /// Every screen after the welcome, by the name of its content.
