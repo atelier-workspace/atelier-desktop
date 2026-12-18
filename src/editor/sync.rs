@@ -147,6 +147,8 @@ impl Editor {
                     self.sync.refused = Some((device, refusal));
                     cx.notify();
                 }
+                // Only a device joining is told which workspace it is.
+                SyncEvent::WorkspaceFound { .. } => {}
             }
         }
     }

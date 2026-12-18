@@ -55,6 +55,12 @@ pub enum Startup {
     /// No workspace yet: the onboarding shows its recovery phrase, then
     /// creates it.
     Onboarding(Box<NewWorkspace>, Box<dyn KeyVault>),
+    /// No workspace yet, and `--join` (development builds): asks for the
+    /// recovery phrase of a workspace to join (ADR 0086).
+    Join(Box<NewWorkspace>, Box<dyn KeyVault>),
+    /// A workspace joined from another device, whose pages didn't come
+    /// yet: the join window waits for them.
+    WaitingForPages(Box<Workspace>, Box<dyn KeyVault>),
     /// The recovery phrase is needed: the key isn't on this computer, or
     /// the keys file is missing.
     AskPhrase(Box<LockedFolder>, Box<dyn KeyVault>),
@@ -121,6 +127,7 @@ pub fn open_from_args() -> Startup {
     let mut args = std::env::args().skip(1);
     let mut workspace_folder = None;
     let mut insecure_dev_keys = false;
+    let mut join = false;
     let mut simulation = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -138,6 +145,7 @@ pub fn open_from_args() -> Startup {
             }
             "--workspace" => workspace_folder = args.next().map(PathBuf::from),
             "--insecure-dev-keys" => insecure_dev_keys = true,
+            "--join" => join = true,
             "--simulate-update" => {
                 simulation = Some(Simulation::Update(UpdateSimulation::Succeeds));
             }
@@ -167,6 +175,9 @@ pub fn open_from_args() -> Startup {
     // A development build opening a folder of its own choosing goes
     // straight to the editor: the onboarding is for real workspaces.
     let startup = match startup {
+        Startup::Onboarding(new, vault) if join && !BUILD_KIND.is_installed_app() => {
+            Startup::Join(new, vault)
+        }
         Startup::Onboarding(new, vault) if chosen_folder && !BUILD_KIND.is_installed_app() => {
             create_without_onboarding(*new, vault, &folder)
         }
@@ -262,6 +273,11 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
     };
     let failed_in_folder = |failure: OpenFailure| failure_in_folder(failure, folder);
     match opened {
+        OpenedFolder::Unlocked(workspace)
+            if workspace.is_waiting_for_its_pages().unwrap_or(false) =>
+        {
+            Startup::WaitingForPages(Box::new(workspace), vault)
+        }
         OpenedFolder::Unlocked(workspace) => match ready_to_show(workspace) {
             Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
             Err(failure) => failed_in_folder(failure),

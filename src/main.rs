@@ -34,6 +34,7 @@ mod editor;
 mod fonts;
 mod haptics;
 mod icon_search;
+mod join_screen;
 mod key_screens;
 mod last_version;
 mod navigation;
@@ -138,6 +139,16 @@ fn main() {
                 }
                 Startup::Onboarding(new_workspace, vault) => {
                     open_onboarding_window(new_workspace, vault, cx);
+                }
+                Startup::Join(new_workspace, vault) => {
+                    open_phrase_window(
+                        key_screens::PhraseTarget::Join(Some(new_workspace)),
+                        vault,
+                        cx,
+                    );
+                }
+                Startup::WaitingForPages(workspace, vault) => {
+                    open_join_window(join_screen::JoinStart::Receive(workspace), vault, cx);
                 }
                 Startup::AskPhrase(locked, vault) => {
                     open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
@@ -452,6 +463,31 @@ fn open_phrase_window(
             window.focus(&focus_handle, cx);
         })
         .ok();
+}
+
+/// Opens the window of a device joining a workspace (see `join_screen`),
+/// or says why it can't look for the other devices.
+fn open_join_window(
+    start: join_screen::JoinStart,
+    mut vault: Box<dyn atelier_core::KeyVault>,
+    cx: &mut App,
+) {
+    match start.start(vault.as_mut()) {
+        Ok(state) => {
+            open_small_window(size(px(560.), px(360.)), cx, |window, cx| {
+                cx.new(|cx| join_screen::JoinScreen::new(state, vault, window, cx))
+            });
+        }
+        Err(error) => open_message_window(
+            "Atelier can't look for your other devices",
+            format!(
+                "{} Nothing was changed: open Atelier again to try once more.",
+                key_screens::sentence(&error)
+            ),
+            None,
+            cx,
+        ),
+    }
 }
 
 /// The content of the message window.
