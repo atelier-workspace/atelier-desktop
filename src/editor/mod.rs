@@ -163,6 +163,7 @@ mod sidebar_keyboard;
 mod sidebar_motion;
 mod sidebar_pills;
 mod sync;
+mod sync_panel;
 mod sync_settings;
 mod tab_bar;
 mod table;
@@ -2058,6 +2059,7 @@ impl Editor {
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
+            || self.sync.panel.take().is_some()
             || self.preview_menu.take().is_some()
             || self.media_menu.take().is_some()
             || self.row_menu.take().is_some()
@@ -5067,6 +5069,7 @@ impl Render for Editor {
             || self.trash_panel_open
             || self.feedback_menu_open
             || self.page_menu.is_some()
+            || self.sync.panel.is_some()
             || self.is_moving_a_page_with_the_palette()
             || self.sidebar_drag_is_over_sidebar();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
@@ -5673,6 +5676,7 @@ impl Render for Editor {
             .children(self.render_media_menu(cx))
             .children(self.render_link_card(cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_sync_panel(cx))
             .children(self.render_row_menu(cx))
             .children(self.render_table_menu(cx))
             .children(self.render_card_menu(cx))
