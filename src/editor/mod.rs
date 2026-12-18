@@ -190,6 +190,7 @@ mod whiteboard_marks;
 mod whiteboard_menu;
 mod whiteboard_opening;
 mod whiteboard_options;
+mod whiteboard_panning;
 mod whiteboard_previews;
 mod whiteboard_scenes;
 mod whiteboard_spawn;
@@ -572,6 +573,9 @@ pub struct Editor {
     /// then theirs, not a swipe. Read and cleared by
     /// [`Editor::follow_swipe`], which hears the event last.
     scroll_moved_content_sideways: bool,
+    /// Whether the window was in front at the last drawing: Space held over
+    /// a board is forgotten when it goes to the back.
+    window_was_active: bool,
     /// The swipe's arrow sliding back out after the fingers left.
     swipe_arrow_exit: Option<navigation_gestures::SwipeArrowExit>,
     /// How each board was framed when the user left it, for this session.
@@ -1013,6 +1017,7 @@ impl Editor {
                 navigation_gestures::system_allows_swipes,
             ),
             scroll_moved_content_sideways: false,
+            window_was_active: false,
             swipe_arrow_exit: None,
             whiteboard_cameras: HashMap::new(),
             whiteboard_previews: RefCell::new(HashMap::new()),
@@ -5013,6 +5018,7 @@ impl Render for Editor {
         }
         self.today = CalendarDate::today();
         self.frame_number += 1;
+        self.follow_window_activation(window, cx);
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
         self.favourite_row_bounds.borrow_mut().clear();
@@ -5158,6 +5164,13 @@ impl Render for Editor {
                     editor.on_navigation_button(NavigationDirection::Forward, window, cx);
                 }),
             )
+            // Space held over a board turns the pointer into a hand.
+            .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
+                editor.board_key_down(event, cx);
+            }))
+            .on_key_up(cx.listener(|editor, event: &gpui::KeyUpEvent, _, cx| {
+                editor.board_key_up(event, cx);
+            }))
             .when(self.screen_covers_the_page(), |root| {
                 root.on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
                     let is_escape = event.keystroke.key == "escape";

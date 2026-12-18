@@ -233,6 +233,9 @@ pub(super) struct WhiteboardView {
     pub(super) tool: BoardTool,
     /// What the held button is doing.
     pub(super) gesture: Option<BoardGesture>,
+    /// Whether Space is held: a press then moves the board (see
+    /// `whiteboard_panning`).
+    pub(super) space_held: bool,
     /// The board as the gesture going on changes it, drawn instead of the
     /// workspace's.
     preview: Option<Rc<Whiteboard>>,
@@ -409,6 +412,7 @@ impl WhiteboardView {
             camera,
             tool: BoardTool::default(),
             gesture: None,
+            space_held: false,
             preview: None,
             preview_version: 0,
             pointer: None,
@@ -781,6 +785,21 @@ impl Editor {
                     window.focus(&editor.focus_handle, cx);
                     editor.on_board_right_mouse_down(event, cx);
                 }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|editor, event: &MouseDownEvent, window, cx| {
+                    window.focus(&editor.focus_handle, cx);
+                    editor.start_board_pan(MouseButton::Middle, event.position, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|editor, _, _, cx| editor.finish_board_pan(MouseButton::Middle, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|editor, _, _, cx| editor.finish_board_pan(MouseButton::Middle, cx)),
             )
             .on_scroll(cx.listener(|editor, event: &ScrollEvent, window, cx| {
                 editor.with_pane(false, |editor| {

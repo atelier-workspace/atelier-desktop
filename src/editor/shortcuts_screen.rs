@@ -81,6 +81,23 @@ const POINTER_SHORTCUTS: &[(&str, &[&str])] = &[
         "Go forward",
         &["Swipe left with two fingers", "Mouse forward button"],
     ),
+    (
+        "Move around a whiteboard",
+        &[
+            "Scroll with two fingers",
+            "Space + drag",
+            "Drag with the middle button",
+        ],
+    ),
+    (
+        "Zoom a whiteboard",
+        &["Pinch", "Mouse wheel", "Cmd or Ctrl + scroll"],
+    ),
+    ("Move a whiteboard sideways", &["Shift + mouse wheel"]),
+    (
+        "Move a whiteboard up and down",
+        &["Option or Alt + mouse wheel"],
+    ),
 ];
 
 /// The list of shortcuts, while open.

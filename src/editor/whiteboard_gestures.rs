@@ -35,6 +35,7 @@ use super::Editor;
 use super::sidebar_drag::SidebarPlace;
 use super::whiteboard_documents::ContentPart;
 use super::whiteboard_elements::arrow_dot_place;
+use super::whiteboard_panning::BoardPan;
 use super::whiteboard_strokes::DrawnLine;
 use super::whiteboard_text::{BoardTextPlace, free_text_size};
 use super::whiteboard_tools::BoardTool;
@@ -85,6 +86,9 @@ pub(super) enum BoardGesture {
     },
     /// Selecting in the text being typed.
     SelectText,
+    /// Moving the board itself: Space held with the left button, or the
+    /// middle button.
+    Pan(BoardPan),
 }
 
 /// Elements pressed, then moved.
@@ -278,6 +282,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        // Space held: the press takes the board, whatever is under it.
+        if self.space_holds_board() {
+            return self.start_board_pan(MouseButton::Left, event.position, cx);
+        }
         if self.press_typed_text(event, cx) {
             return;
         }
@@ -621,14 +629,22 @@ impl Editor {
             }
             return false;
         }
-        if event.pressed_button != Some(MouseButton::Left) {
+        let held_button = match &view.gesture {
+            Some(BoardGesture::Pan(pan)) => pan.button,
+            _ => MouseButton::Left,
+        };
+        if event.pressed_button != Some(held_button) {
             // The release was missed (outside the window).
             view.gesture = None;
             view.set_preview(None);
             cx.notify();
             return true;
         }
-        self.update_board_gesture(event, cx);
+        if matches!(view.gesture, Some(BoardGesture::Pan(_))) {
+            self.follow_board_pan(event.position);
+        } else {
+            self.update_board_gesture(event, cx);
+        }
         cx.notify();
         true
     }
@@ -697,6 +713,7 @@ impl Editor {
         {
             Some(BoardGesture::Move(moving)) => moving.offset.is_some(),
             Some(BoardGesture::DragTool { is_dragged, .. }) => *is_dragged,
+            Some(BoardGesture::Pan(_)) => true,
             _ => false,
         }
     }
@@ -817,7 +834,7 @@ impl Editor {
                     editing.field.place_caret(offset, true);
                 }
             }
-            Some(BoardGesture::Move(_)) | None => {}
+            Some(BoardGesture::Move(_) | BoardGesture::Pan(_)) | None => {}
         }
         self.refresh_board_preview();
     }
@@ -1001,7 +1018,7 @@ impl Editor {
         cx.notify();
         match gesture {
             BoardGesture::Move(element_move) => self.finish_element_move(board, element_move, cx),
-            BoardGesture::Marquee(_) | BoardGesture::SelectText => {}
+            BoardGesture::Marquee(_) | BoardGesture::SelectText | BoardGesture::Pan(_) => {}
             BoardGesture::Resize {
                 element,
                 start,
