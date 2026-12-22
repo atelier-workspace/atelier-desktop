@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use atelier_core::{KeyVault, NewWorkspace, RECOVERY_PHRASE_WORD_COUNT};
 use gpui::{
     App, AsyncApp, ClipboardItem, Context, CursorStyle, FontWeight, KeyDownEvent, SharedString,
-    Task, Window, div, prelude::*, px, svg,
+    Window, div, prelude::*, px, svg,
 };
 use zeroize::Zeroizing;
 
 use super::Onboarding;
-use crate::editor::{blink_opacity, until_next_fade};
+use crate::editor::CaretBlink;
 use crate::key_screens::{button, sentence, title};
 use crate::startup::ready_to_show;
 use crate::theme;
@@ -58,11 +58,7 @@ pub(super) struct Phrase {
     typed: [Zeroizing<String>; ASKED_WORD_COUNT],
     /// The field the keyboard writes in.
     active_field: usize,
-    /// When the keyboard or the mouse last moved the caret: its blink starts
-    /// over from solid.
-    last_activity: Instant,
-    /// Wakes the window when the caret's next fade starts.
-    blink_timer: Option<Task<()>>,
+    caret_blink: CaretBlink,
     /// Why the workspace couldn't be created.
     error: Option<SharedString>,
 }
@@ -77,16 +73,14 @@ impl Phrase {
             asked: random_places(),
             typed: Default::default(),
             active_field: 0,
-            last_activity: Instant::now(),
-            blink_timer: None,
+            caret_blink: CaretBlink::default(),
             error: None,
         }
     }
 
     /// Shows the caret solid again, as after any move.
     pub(super) fn wake_caret(&mut self) {
-        self.last_activity = Instant::now();
-        self.blink_timer = None;
+        self.caret_blink.restart(Instant::now());
     }
 
     /// Whether what was typed in field `field` is the word asked for.
@@ -112,23 +106,11 @@ impl Onboarding {
     /// How visible the caret is in this frame, asking for the next one the
     /// way the editor's caret does.
     pub(super) fn blink_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        let since_activity = self.phrase.last_activity.elapsed();
-        let wait = until_next_fade(since_activity);
-        if wait.is_zero() {
-            window.request_animation_frame();
-            self.phrase.blink_timer = None;
-        } else if self.phrase.blink_timer.is_none() {
-            self.phrase.blink_timer = Some(cx.spawn(async move |onboarding, cx| {
-                cx.background_executor().timer(wait).await;
-                onboarding
-                    .update(cx, |onboarding, cx| {
-                        onboarding.phrase.blink_timer = None;
-                        cx.notify();
-                    })
-                    .ok();
-            }));
-        }
-        blink_opacity(since_activity)
+        let find: fn(&mut Self) -> &mut CaretBlink =
+            |onboarding| &mut onboarding.phrase.caret_blink;
+        self.phrase
+            .caret_blink
+            .advance(Instant::now(), false, find, window, cx)
     }
 
     /// Copies the words, and empties the clipboard later if it still holds

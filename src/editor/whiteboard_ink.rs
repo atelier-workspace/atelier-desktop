@@ -12,7 +12,7 @@
 //!   `whiteboard_textures`), seen from near enough to notice it.
 
 use atelier_core::{CanvasPoint, FULL_PRESSURE_FORCE, Stroke, StrokeTool};
-use gpui::{Path, PathBuilder, PathVertex, Pixels, Point, point, px};
+use gpui::{Bounds, Path, PathBuilder, PathVertex, Pixels, Point, point, px};
 
 use super::whiteboard_textures::{marker, pencil};
 
@@ -204,6 +204,34 @@ fn even_line(samples: &[InkSample], width: f32, tolerance: f32) -> Vec<PathVerte
         .build()
         .map(|path| path.vertices)
         .unwrap_or_default()
+}
+
+/// One path through each of `lines`, `width` pixels wide, their ends and
+/// their turns round. For an opaque colour: its pieces overlap.
+pub(super) fn round_line(
+    lines: impl IntoIterator<Item = Vec<Point<Pixels>>>,
+    width: f32,
+) -> Option<Path<Pixels>> {
+    let mut vertices = Vec::new();
+    for line in lines {
+        let samples: Vec<InkSample> = line
+            .into_iter()
+            .map(|place| InkSample {
+                place,
+                width,
+                darkness: 1.,
+            })
+            .collect();
+        vertices.extend(ribbon(&samples, true));
+    }
+    let first = vertices.first()?.xy_position;
+    let (top_left, bottom_right) = vertices.iter().fold((first, first), |(low, high), vertex| {
+        (low.min(&vertex.xy_position), high.max(&vertex.xy_position))
+    });
+    let mut path = Path::new(first);
+    path.bounds = Bounds::from_corners(top_left, bottom_right);
+    path.vertices = vertices;
+    Some(path)
 }
 
 /// The triangles of a line whose width changes along `line`: one quad for

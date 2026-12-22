@@ -72,6 +72,9 @@ pub(super) enum PalettePurpose {
     PlaceBoardLink,
     /// Places the chosen element at the free end of this arrow.
     SpawnAtArrow(ElementId),
+    /// Places a card showing the chosen document at the free end of this
+    /// arrow: "Link" in the menu above.
+    LinkAtArrow(ElementId),
     /// Chooses where a new view block at `block_index` of the open page
     /// takes its data from: a new database, or an existing one.
     DataSource {
@@ -341,7 +344,7 @@ impl Editor {
                     .map(PaletteChoice::Page);
                 top_level.into_iter().chain(destinations).collect()
             }
-            PalettePurpose::PlaceBoardLink => {
+            PalettePurpose::PlaceBoardLink | PalettePurpose::LinkAtArrow(_) => {
                 let board = self.pane.whiteboard.as_ref().map(|view| view.id);
                 matching_pages()
                     .filter(|&document| Some(document) != board)
@@ -416,6 +419,7 @@ impl Editor {
     /// the list of databases. `None` on a first step.
     fn previous_palette_step(&self) -> Option<PalettePurpose> {
         match self.page_palette.as_ref()?.purpose {
+            PalettePurpose::LinkAtArrow(arrow) => Some(PalettePurpose::SpawnAtArrow(arrow)),
             PalettePurpose::View { block_index, .. } => {
                 Some(PalettePurpose::DataSource { block_index })
             }
@@ -564,7 +568,7 @@ impl Editor {
             (PalettePurpose::PlaceBoardLink, PaletteChoice::Page(document)) => {
                 self.place_board_link(document, cx);
             }
-            (PalettePurpose::SpawnAtArrow(arrow), choice) => {
+            (PalettePurpose::SpawnAtArrow(arrow) | PalettePurpose::LinkAtArrow(arrow), choice) => {
                 self.spawn_at_arrow(arrow, choice, cx);
             }
             (PalettePurpose::DataSource { block_index }, PaletteChoice::NewDataSource) => {
@@ -798,7 +802,7 @@ impl Editor {
                 "Search an element or a document",
                 theme::MOVE_PALETTE_WIDTH,
             ),
-            PalettePurpose::PlaceBoardLink => (
+            PalettePurpose::PlaceBoardLink | PalettePurpose::LinkAtArrow(_) => (
                 Some("Link to a document".to_string()),
                 "Search a page, a database or a whiteboard",
                 theme::MOVE_PALETTE_WIDTH,
@@ -836,6 +840,7 @@ impl Editor {
                     }
                     PalettePurpose::Search
                     | PalettePurpose::PlaceBoardLink
+                    | PalettePurpose::LinkAtArrow(_)
                     | PalettePurpose::SpawnAtArrow(_) => "No results",
                     PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards => {
                         "No pages found"

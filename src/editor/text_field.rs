@@ -276,7 +276,7 @@ impl TextField {
         let caret_bar = || {
             div()
                 .debug_selector(|| "field-caret".to_string())
-                .w(px(1.5))
+                .w(px(theme::CARET_WIDTH))
                 .h(px(18.))
                 .flex_none()
                 .opacity(self.caret_opacity())
@@ -349,7 +349,7 @@ impl TextField {
             .child(
                 div()
                     .debug_selector(|| "field-caret".to_string())
-                    .w(px(1.5))
+                    .w(px(theme::CARET_WIDTH))
                     .h(px(18.))
                     .flex_none()
                     .opacity(self.caret_opacity())

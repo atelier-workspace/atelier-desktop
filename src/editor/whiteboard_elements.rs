@@ -28,6 +28,7 @@ use super::decoded_images::ImageUse;
 use super::file_blocks::readable_size;
 use super::tooltip;
 use super::whiteboard_gestures::BoardGesture;
+use super::whiteboard_ink::round_line;
 use super::whiteboard_siblings::action_adding_sibling;
 use super::whiteboard_strokes::render_stroke_in_hand;
 use super::whiteboard_strokes::{BoardPart, render_strokes};
@@ -165,7 +166,7 @@ impl Editor {
     ) -> Option<AnyElement> {
         let element = board.elements.get(index)?;
         if let Some(connector) = element.connector() {
-            let path = board.connector_path(element.id)?;
+            let path = board.drawn_connector_path(element.id)?;
             if !CanvasRect::around(path.iter().copied())?
                 .grown_by(theme::BOARD_LABEL_MAX_WIDTH)
                 .touches(seen)
@@ -628,7 +629,7 @@ impl Editor {
                 .element(id)
                 .is_some_and(|element| element.connector().is_some());
             if is_arrow {
-                arrows.extend(board.connector_path(id));
+                arrows.extend(board.drawn_connector_path(id));
             } else if let Some(bounds) = board.bounds_of(id).filter(|bounds| bounds.touches(seen)) {
                 frames.push(bounds);
             }
@@ -876,7 +877,7 @@ fn round_knob(id: &'static str, place: Point<Pixels>, cx: &App) -> gpui::Statefu
         .cursor(CursorStyle::Crosshair)
 }
 
-/// An arrow's line and its heads, along `path`.
+/// An arrow's line and its heads, along `path`, with round ends and turns.
 fn arrow_layer(
     connector: &Connector,
     path: Vec<CanvasPoint>,
@@ -896,17 +897,13 @@ fn arrow_layer(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let width = (theme::BOARD_ARROW_WIDTH * camera.zoom).max(1.);
-            let builder = || PathBuilder::stroke(px(width));
-            paint_line(
-                &on_screen(&path, camera, bounds),
-                false,
-                builder(),
-                color,
-                window,
-            );
-            for head in [&start_head, &end_head].into_iter().flatten() {
-                let sides = on_screen(head, camera, bounds);
-                paint_line(&sides, false, builder(), color, window);
+            let heads = [&start_head, &end_head].into_iter().flatten();
+            let lines = heads
+                .map(|head| head.as_slice())
+                .chain([path.as_slice()])
+                .map(|line| on_screen(line, camera, bounds));
+            if let Some(drawn) = round_line(lines, width) {
+                window.paint_path(drawn, color);
             }
         },
     ))

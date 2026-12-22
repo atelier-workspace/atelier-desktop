@@ -89,7 +89,7 @@ mod card_drag;
 mod card_heights;
 mod card_lift;
 mod caret_motion;
-pub(crate) use caret_motion::{blink_opacity, until_next_fade};
+pub(crate) use caret_motion::CaretBlink;
 mod cell_editing;
 mod code_edges;
 mod column_drag;
