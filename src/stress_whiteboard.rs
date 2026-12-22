@@ -14,8 +14,8 @@
 use atelier_core::{
     Block, BlockFont, BlockKind, BoardText, BoardTextSize, CanvasPoint, CanvasRect, CanvasSize,
     Connector, ConnectorEnd, ConnectorRoute, DocumentDisplay, DocumentId, DocumentKind, ElementId,
-    ElementKind, OptionColor, Shape, ShapeForm, Stroke, StrokePoint, StrokeTool, TextTable,
-    Whiteboard, WhiteboardElement, Workspace,
+    ElementKind, OptionColor, Shape, ShapeForm, Stroke, StrokeColor, StrokePoint, StrokeTool,
+    TextTable, Whiteboard, WhiteboardElement, Workspace,
 };
 
 use crate::sample::StressRandom;
@@ -239,10 +239,14 @@ pub(crate) fn add_handwriting(board: &mut Whiteboard, stroke_count: usize) {
             id: ElementId::new(),
             layer: 0,
             tool: StrokeTool::Pen,
-            color: OptionColor::Default,
+            color: StrokeColor::Named(OptionColor::Default),
             width: 48,
-            started_at: index as u64 * 300,
+            started_at: index as f64 * 0.3,
             points,
+            transform: None,
+            mask: None,
+            random_seed: 0,
+            engine: None,
         });
     }
 }

@@ -186,6 +186,7 @@ mod whiteboard_clipboard;
 mod whiteboard_documents;
 mod whiteboard_elements;
 mod whiteboard_gestures;
+mod whiteboard_ink;
 mod whiteboard_marks;
 mod whiteboard_menu;
 mod whiteboard_opening;

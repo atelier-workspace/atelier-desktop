@@ -36,7 +36,7 @@ use super::sidebar_drag::SidebarPlace;
 use super::whiteboard_documents::ContentPart;
 use super::whiteboard_elements::arrow_dot_place;
 use super::whiteboard_panning::BoardPan;
-use super::whiteboard_strokes::DrawnLine;
+use super::whiteboard_strokes::{DrawnLine, HandTool};
 use super::whiteboard_text::{BoardTextPlace, free_text_size};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
@@ -306,16 +306,14 @@ impl Editor {
         };
         match tool {
             BoardTool::Select => return self.press_on_board(event, point, cx),
-            BoardTool::Write(stroke_tool) => {
+            BoardTool::Write(hand_tool) => {
                 view.selected.clear();
-                let color = match stroke_tool {
-                    atelier_core::StrokeTool::Pen => pens.pen,
-                    atelier_core::StrokeTool::Highlighter => pens.highlighter,
+                let color = match hand_tool {
+                    HandTool::Pen => pens.pen,
+                    HandTool::Highlighter => pens.highlighter,
                 };
                 view.gesture = Some(BoardGesture::Write(DrawnLine::start(
-                    stroke_tool,
-                    color,
-                    point,
+                    hand_tool, color, point,
                 )));
             }
             BoardTool::Eraser => {

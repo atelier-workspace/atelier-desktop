@@ -15,7 +15,7 @@ use atelier_core::{
     BlockFont, BoardText, BoardTextSize, CanvasOffset, CanvasPoint, CanvasRect, CanvasSize,
     Connector, ConnectorEnd, ConnectorRoute, DOCUMENT_CARD_SIZE, DocumentDisplay, DocumentId,
     DocumentKind, ElementId, ElementKind, FILE_CARD_SIZE, NEW_TABLE_SIZE, OptionColor,
-    PropertyType, SECTION_SIZE, SHAPE_SIZE, Shape, ShapeForm, StrokeTool, TEXT_SIZE, TextTable,
+    PropertyType, SECTION_SIZE, SHAPE_SIZE, Shape, ShapeForm, TEXT_SIZE, TextTable,
     WhiteboardElement,
 };
 use gpui::{
@@ -28,6 +28,7 @@ use super::page_palette::PalettePurpose;
 use super::text_field::TextField;
 use super::tooltip;
 use super::whiteboard_gestures::BoardGesture;
+use super::whiteboard_strokes::HandTool;
 use super::whiteboard_text::{BoardTextPlace, new_table_size};
 use super::whiteboard_view::WhiteboardView;
 use crate::theme;
@@ -43,7 +44,7 @@ pub(super) enum BoardTool {
     #[default]
     Select,
     /// Writes by hand, with the pen or the highlighter.
-    Write(StrokeTool),
+    Write(HandTool),
     /// Erases the lines drawn by hand.
     Eraser,
     /// Places a shape.
@@ -113,6 +114,7 @@ fn shape_look(form: ShapeForm) -> (&'static str, &'static str) {
         ShapeForm::TriangleDown => ("icons/shape-triangle-down.svg", "Triangle down"),
         ShapeForm::Pill => ("icons/shape-pill.svg", "Pill"),
         ShapeForm::Cylinder => ("icons/shape-cylinder.svg", "Cylinder"),
+        ShapeForm::StickyNote => ("icons/shape-square.svg", "Sticky note"),
     }
 }
 
@@ -131,6 +133,7 @@ impl BoardTool {
             Self::Shape(ShapeForm::Pill) => {
                 CanvasSize::new(SHAPE_SIZE.width, theme::BOARD_PILL_HEIGHT)
             }
+            Self::Shape(ShapeForm::StickyNote) => ShapeForm::StickyNote.default_size(),
             Self::Shape(_) | Self::Arrow { .. } => SHAPE_SIZE,
             Self::Text => TEXT_SIZE,
             Self::Section => SECTION_SIZE,
@@ -218,8 +221,8 @@ impl BoardTool {
     pub(super) fn look(self) -> (&'static str, &'static str) {
         match self {
             Self::Select => ("icons/mouse-pointer-2.svg", "Select"),
-            Self::Write(StrokeTool::Pen) => ("icons/pen.svg", "Pen"),
-            Self::Write(StrokeTool::Highlighter) => ("icons/highlighter.svg", "Highlighter"),
+            Self::Write(HandTool::Pen) => ("icons/pen.svg", "Pen"),
+            Self::Write(HandTool::Highlighter) => ("icons/highlighter.svg", "Highlighter"),
             Self::Eraser => ("icons/eraser.svg", "Eraser"),
             Self::Shape(form) => shape_look(form),
             Self::Arrow { .. } => ARROWS
@@ -548,10 +551,10 @@ impl Editor {
             )
             .child(self.render_tool("whiteboard-select", BoardTool::Select, cx))
             .child(tool_separator(cx))
-            .child(self.render_tool("whiteboard-pen", BoardTool::Write(StrokeTool::Pen), cx))
+            .child(self.render_tool("whiteboard-pen", BoardTool::Write(HandTool::Pen), cx))
             .child(self.render_tool(
                 "whiteboard-highlighter",
-                BoardTool::Write(StrokeTool::Highlighter),
+                BoardTool::Write(HandTool::Highlighter),
                 cx,
             ))
             .child(self.render_tool("whiteboard-eraser", BoardTool::Eraser, cx))

@@ -37,7 +37,7 @@ use std::{
 
 use atelier_core::{
     CanvasPoint, CanvasRect, CanvasSize, Caret, ConnectorRoute, DocumentId, EditKind, ElementId,
-    PageCaret, SceneId, ShapeForm, StrokeTool, Whiteboard,
+    PageCaret, SceneId, ShapeForm, Whiteboard,
 };
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, ExternalPaths, Modifiers, MouseButton,
@@ -53,7 +53,7 @@ use super::whiteboard_documents::{ContentScroll, ContentTarget};
 use super::whiteboard_gestures::BoardGesture;
 use super::whiteboard_marks::{BoardMarks, render_board_marks};
 use super::whiteboard_menu::SelectionMenu;
-use super::whiteboard_strokes::DrawnBoard;
+use super::whiteboard_strokes::{DrawnBoard, HandTool};
 use super::whiteboard_text::BoardTextEditing;
 use super::whiteboard_tools::{BoardPopover, BoardTool};
 use super::whiteboard_zoom::{ZoomMenu, ZoomStep, board_centre_cross};
@@ -518,10 +518,10 @@ impl Editor {
             editor.take_board_tool(BoardTool::Section, cx);
         }))
         .on_action(cx.listener(|editor, _: &super::TakePen, _, cx| {
-            editor.take_board_tool(BoardTool::Write(StrokeTool::Pen), cx);
+            editor.take_board_tool(BoardTool::Write(HandTool::Pen), cx);
         }))
         .on_action(cx.listener(|editor, _: &super::TakeHighlighter, _, cx| {
-            editor.take_board_tool(BoardTool::Write(StrokeTool::Highlighter), cx);
+            editor.take_board_tool(BoardTool::Write(HandTool::Highlighter), cx);
         }))
         .on_action(cx.listener(|editor, _: &super::TakeEraser, _, cx| {
             editor.take_board_tool(BoardTool::Eraser, cx);

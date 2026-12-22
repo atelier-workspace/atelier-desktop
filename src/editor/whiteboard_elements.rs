@@ -14,8 +14,8 @@
 
 use atelier_core::{
     BlockFont, CanvasPoint, CanvasRect, Connector, DocumentDisplay, ElementId, ElementKind,
-    ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, TextTable, Whiteboard,
-    WhiteboardElement, arrowhead, path_middle,
+    ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, ShapeForm, TextTable,
+    Whiteboard, WhiteboardElement, arrowhead, path_middle,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -350,10 +350,12 @@ impl Editor {
     ) -> AnyElement {
         let zoom = view.camera.zoom;
         let outline = shape.form.outline(frame);
-        let edge_color = theme::palette(cx).board_ink(shape.color);
-        let inside = shape
-            .filled
-            .then(|| theme::palette(cx).board_fill(shape.color));
+        let palette = theme::palette(cx);
+        // A sticky note is paper stuck on the board: a richer colour, a
+        // shadow, and no line around it.
+        let is_note = shape.form == ShapeForm::StickyNote;
+        let edge_color = palette.board_ink(shape.color);
+        let inside = shape.filled.then(|| palette.board_fill(shape.color));
         let camera = Camera {
             origin: frame.origin,
             zoom,
@@ -387,7 +389,12 @@ impl Editor {
         };
         div()
             .size_full()
-            .child(over_the_board(drawing))
+            .when(is_note, |note| {
+                note.rounded(px(theme::BOARD_NOTE_RADIUS * zoom))
+                    .bg(palette.board_note(shape.color))
+                    .shadow(vec![palette.overlay_shadow(zoom.min(1.))])
+            })
+            .when(!is_note, |shape| shape.child(over_the_board(drawing)))
             .when(!shown.is_empty() || look.is_some(), |shape| {
                 shape.child(
                     div()

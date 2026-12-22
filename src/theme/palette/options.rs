@@ -6,6 +6,7 @@ use atelier_core::OptionColor;
 use gpui::Hsla;
 
 use super::Palette;
+use crate::theme;
 use crate::theme::appearance::Mode;
 use crate::theme::colour::Oklch;
 
@@ -70,10 +71,23 @@ impl Palette {
         }
     }
 
+    /// A sticky note's paper on a whiteboard: richer than a filled shape, as
+    /// a real note stands out from the sheet it is stuck on.
+    pub fn board_note(&self, color: OptionColor) -> Hsla {
+        let Some((hue, strength)) = option_hue(color) else {
+            return self.board_fill(color);
+        };
+        match self.mode {
+            Mode::Light => Oklch::new(0.92, 0.075 * strength, hue),
+            Mode::Dark => Oklch::new(0.38, 0.07 * strength, hue),
+        }
+        .to_hsla()
+    }
+
     /// The highlighter's colour: the ink, see-through, so what is under it
     /// stays readable.
     pub fn board_highlighter(&self, color: OptionColor) -> Hsla {
-        self.board_ink(color).opacity(0.35)
+        self.board_ink(color).opacity(theme::BOARD_SEE_THROUGH_INK)
     }
 
     /// The background of a whiteboard's section: its colour, light enough

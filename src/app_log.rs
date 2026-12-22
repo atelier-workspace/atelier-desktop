@@ -193,10 +193,11 @@ fn is_closed_window_noise(target: &str, message: &str) -> bool {
 /// every mDNS answer and every merge, hundreds of lines a minute. Only
 /// their warnings and errors are kept; what sync does is logged by the app
 /// (`sync: …`).
-const CHATTY_LIBRARIES: [&str; 13] = [
+const CHATTY_LIBRARIES: [&str; 14] = [
     "loro",
     "loro_internal",
     "iroh",
+    "mdns_sd",
     "swarm_discovery",
     "noq",
     "acto",
@@ -276,7 +277,7 @@ mod tests {
     fn the_sync_libraries_keep_only_their_warnings() {
         assert!(is_sync_chatter("loro_internal::txn", Level::Debug));
         assert!(is_sync_chatter("iroh::socket", Level::Debug));
-        assert!(is_sync_chatter("iroh_mdns_address_lookup", Level::Info));
+        assert!(is_sync_chatter("mdns_sd::service_daemon", Level::Debug));
         assert!(is_sync_chatter("swarm_discovery::sender", Level::Debug));
         assert!(!is_sync_chatter("iroh::socket", Level::Warn));
         assert!(!is_sync_chatter("atelier::editor::sync", Level::Info));

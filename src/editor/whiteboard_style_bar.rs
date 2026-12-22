@@ -10,13 +10,15 @@
 
 use atelier_core::{
     BlockFont, BlockKind, BoardTextSize, CanvasRect, CanvasSize, ConnectorRoute, DocumentDisplay,
-    DocumentId, DocumentKind, ElementId, ElementKind, OptionColor, Whiteboard, WhiteboardElement,
+    DocumentId, DocumentKind, ElementId, ElementKind, OptionColor, ShapeForm, StrokeColor,
+    Whiteboard, WhiteboardElement,
 };
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, div, prelude::*, px, svg};
 
 use super::Editor;
 use super::cell_editing::OPTION_COLORS;
 use super::tooltip;
+use super::whiteboard_strokes::HandTool;
 use super::whiteboard_text::{free_text_size, wrap_width_of};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
@@ -79,6 +81,10 @@ fn buttons_for(element: &WhiteboardElement) -> Vec<StyleButton> {
             })
     };
     match &element.kind {
+        // A sticky note is always filled: it is a piece of paper.
+        ElementKind::Shape(shape) if shape.form == ShapeForm::StickyNote => {
+            fonts(shape.font).collect()
+        }
         ElementKind::Shape(shape) => [button(
             "board-style-fill",
             StyleIcon::Svg("icons/paint-bucket.svg"),
@@ -272,8 +278,8 @@ impl Editor {
     fn set_board_color(&mut self, color: OptionColor, cx: &mut Context<Self>) {
         self.finish_board_text(cx);
         match self.pane.whiteboard.as_ref().map(|view| view.tool) {
-            Some(BoardTool::Write(atelier_core::StrokeTool::Pen)) => self.board_pens.pen = color,
-            Some(BoardTool::Write(atelier_core::StrokeTool::Highlighter)) => {
+            Some(BoardTool::Write(HandTool::Pen)) => self.board_pens.pen = color,
+            Some(BoardTool::Write(HandTool::Highlighter)) => {
                 self.board_pens.highlighter = color;
             }
             _ => {
@@ -316,10 +322,8 @@ impl Editor {
             return None;
         }
         let pen_color = match view.tool {
-            BoardTool::Write(atelier_core::StrokeTool::Pen) => Some(self.board_pens.pen),
-            BoardTool::Write(atelier_core::StrokeTool::Highlighter) => {
-                Some(self.board_pens.highlighter)
-            }
+            BoardTool::Write(HandTool::Pen) => Some(self.board_pens.pen),
+            BoardTool::Write(HandTool::Highlighter) => Some(self.board_pens.highlighter),
             _ => None,
         };
         if let Some(pen_color) = pen_color {
@@ -349,7 +353,10 @@ impl Editor {
             view.selected
                 .first()
                 .and_then(|&first| board.strokes.get(first))
-                .map(|stroke| stroke.color)
+                .and_then(|stroke| match stroke.color {
+                    StrokeColor::Named(color) => Some(color),
+                    StrokeColor::Rgba { .. } => None,
+                })
         });
         let has_color = view.selected.iter().any(|&selected| {
             board.element(selected).map_or_else(
@@ -628,5 +635,22 @@ mod tests {
         );
         apply(&mut table, StyleChange::RemoveColumn);
         assert_eq!(table.frame.size.width, TABLE_CELL_SIZE.width);
+    }
+
+    #[test]
+    fn a_sticky_note_offers_its_fonts_and_no_fill() {
+        let hints = |form| {
+            let shape = WhiteboardElement::new(
+                ElementKind::Shape(atelier_core::Shape::new(form)),
+                CanvasRect::new(CanvasPoint::default(), CanvasSize::new(180., 180.)),
+            );
+            let buttons = buttons_for(&shape);
+            (
+                buttons.len(),
+                buttons.iter().any(|button| button.hint == "Fill"),
+            )
+        };
+        assert_eq!(hints(ShapeForm::Rectangle), (4, true));
+        assert_eq!(hints(ShapeForm::StickyNote), (3, false));
     }
 }

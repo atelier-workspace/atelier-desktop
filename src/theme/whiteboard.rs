@@ -64,6 +64,8 @@ pub const BOARD_OUTLINE_WIDTH: f32 = 1.5;
 pub const BOARD_ARROW_WIDTH: f32 = 2.;
 /// Corner radius of a square shape, a section, a table and an image.
 pub const BOARD_SHAPE_RADIUS: f32 = 6.;
+/// Corner radius of a sticky note: paper, almost square.
+pub const BOARD_NOTE_RADIUS: f32 = 2.;
 pub const BOARD_SECTION_RADIUS: f32 = 10.;
 /// Height of a pill placed with a click: wide and low.
 pub const BOARD_PILL_HEIGHT: f32 = 54.;
@@ -127,6 +129,8 @@ pub const BOARD_NUDGE: f32 = 4.;
 /// Width of the pen's and the highlighter's lines, in canvas units.
 pub const BOARD_PEN_WIDTH: f32 = 3.;
 pub const BOARD_HIGHLIGHTER_WIDTH: f32 = 18.;
+/// How opaque a see-through ink is.
+pub const BOARD_SEE_THROUGH_INK: f32 = 0.35;
 /// How near the eraser erases, in pixels.
 pub const BOARD_ERASER_RADIUS: f32 = 8.;
 
