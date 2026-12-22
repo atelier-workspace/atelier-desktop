@@ -332,7 +332,7 @@ impl Editor {
             return Some(
                 div()
                     .absolute()
-                    .bottom(px(72.))
+                    .bottom(px(78.))
                     .left_0()
                     .right_0()
                     .flex()

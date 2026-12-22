@@ -598,6 +598,9 @@ pub struct Editor {
     /// The colours of the whiteboards' pens, kept from one board to the
     /// next.
     board_pens: whiteboard_strokes::BoardPens,
+    /// The last shape taken that has no small tool of its own in the
+    /// whiteboards' toolbar, for the session: it gets one.
+    quick_shape: atelier_core::ShapeForm,
     /// What every whiteboard does unless told otherwise.
     board_options: crate::preferences::BoardOptions,
     /// Pages whose sub-pages are shown in the sidebar.
@@ -1030,6 +1033,7 @@ impl Editor {
             preview_origin: None,
             preview_return: None,
             board_pens: whiteboard_strokes::BoardPens::default(),
+            quick_shape: whiteboard_tools::FIRST_QUICK_SHAPE,
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),

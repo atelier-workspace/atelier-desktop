@@ -143,6 +143,60 @@ fn a_shape_is_dragged_from_the_toolbar_onto_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_shapes_used_most_are_one_click_away(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    for (button, tool) in [
+        (
+            "whiteboard-quick-square",
+            BoardTool::Shape(ShapeForm::Rectangle),
+        ),
+        (
+            "whiteboard-quick-circle",
+            BoardTool::Shape(ShapeForm::Ellipse),
+        ),
+        (
+            "whiteboard-quick-shape",
+            BoardTool::Shape(ShapeForm::Diamond),
+        ),
+    ] {
+        click(button, cx);
+        assert_eq!(tool_in_hand(&editor, cx), tool);
+    }
+    click("whiteboard-quick-arrow", cx);
+    assert!(matches!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Arrow { has_head: true, .. }
+    ));
+    click("whiteboard-quick-square", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    assert!(matches!(
+        &last_element(&editor, cx).kind,
+        ElementKind::Shape(shape) if shape.form == ShapeForm::Rectangle
+    ));
+}
+
+#[gpui::test]
+fn the_last_small_tool_is_the_last_shape_taken_from_the_list(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-shapes", cx);
+    cx.run_until_parked();
+    assert!(
+        is_drawn("whiteboard-arrow-elbow", cx),
+        "arrows are there too"
+    );
+    // The cylinder.
+    click("whiteboard-shape-6", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    // A square has its own small tool: the last one doesn't change.
+    cx.simulate_keystrokes("r escape");
+    click("whiteboard-quick-shape", cx);
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Shape(ShapeForm::Cylinder)
+    );
+}
+
+#[gpui::test]
 fn dragging_with_a_shape_in_hand_draws_its_size(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     cx.simulate_keystrokes("o");
@@ -990,7 +1044,7 @@ fn an_arrow_released_near_a_dot_holds_on_it_unless_auto_snap_is_off(cx: &mut Tes
     );
 
     cx.simulate_keystrokes("escape");
-    click("whiteboard-arrows", cx);
+    click("whiteboard-shapes", cx);
     cx.run_until_parked();
     click("whiteboard-auto-snap", cx);
     cx.simulate_keystrokes("escape escape a");

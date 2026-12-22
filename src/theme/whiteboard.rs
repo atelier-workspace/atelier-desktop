@@ -115,6 +115,13 @@ pub const BOARD_PRESS_MARGIN: f32 = 6.;
 pub const BOARD_TOOL_SIZE: f32 = 34.;
 pub const BOARD_STYLE_BUTTON_SIZE: f32 = 28.;
 pub const BOARD_TOOL_ICON_SIZE: f32 = 18.;
+/// The small tools of the shapes used most: two of them, one above the
+/// other, are about as high as the others.
+pub const BOARD_SMALL_TOOL_WIDTH: f32 = 26.;
+pub const BOARD_SMALL_TOOL_HEIGHT: f32 = 19.;
+pub const BOARD_SMALL_TOOL_ICON_SIZE: f32 = 13.;
+/// Width of the narrow button that lists all the tools of a group.
+pub const BOARD_LIST_BUTTON_WIDTH: f32 = 16.;
 /// Space between the selection and its style bar.
 pub const BOARD_STYLE_BAR_GAP: f32 = 34.;
 /// Diameter of a colour in the style bar.

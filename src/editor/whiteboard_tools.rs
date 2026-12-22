@@ -5,9 +5,11 @@
 //!   size. The pointer tool then comes back. The pen, the highlighter and
 //!   the eraser stay in hand until Escape, V or another tool.
 //! - A tool can also be dragged from the toolbar and dropped on the board.
-//! - Shapes and arrows are behind one button each, which opens their list
-//!   above the toolbar. The file button lists what a file can come from:
-//!   the computer, or the address of an image.
+//! - The shapes and arrows used most are small tools of the toolbar, one
+//!   click away: the square, the circle, the arrow, and the last other shape
+//!   taken ([`Editor::quick_shape`]). The button beside them lists all of
+//!   them above the toolbar. The file button lists what a file can come
+//!   from: the computer, or the address of an image.
 //! - What the tool in hand would place follows the pointer, faded.
 //! - Everything is placed on the dots of the board.
 
@@ -117,6 +119,13 @@ fn shape_look(form: ShapeForm) -> (&'static str, &'static str) {
         ShapeForm::StickyNote => ("icons/shape-square.svg", "Sticky note"),
     }
 }
+
+/// The shapes that always have their small tool in the toolbar.
+const PINNED_SHAPES: [ShapeForm; 2] = [ShapeForm::Rectangle, ShapeForm::Ellipse];
+
+/// The shape of the last small tool before another one is taken from the
+/// list.
+pub(super) const FIRST_QUICK_SHAPE: ShapeForm = ShapeForm::Diamond;
 
 impl BoardTool {
     /// Whether a click on the board places something with it.
@@ -248,8 +257,8 @@ impl BoardTool {
 /// A list opened above the toolbar or the zoom menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BoardPopover {
+    /// Every shape and every arrow.
     Shapes,
-    Arrows,
     Files,
     /// The board's scenes (see `whiteboard_scenes`).
     Scenes,
@@ -287,6 +296,7 @@ impl Editor {
         if self.is_read_only() && tool != BoardTool::Select {
             return;
         }
+        self.remember_quick_shape(tool);
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -296,6 +306,17 @@ impl Editor {
             view.selected.clear();
         }
         cx.notify();
+    }
+
+    /// The last small tool of the toolbar becomes the shape of `tool`, when
+    /// it is one that has no small tool of its own.
+    fn remember_quick_shape(&mut self, tool: BoardTool) {
+        if let BoardTool::Shape(form) = tool
+            && ShapeForm::ALL.contains(&form)
+            && !PINNED_SHAPES.contains(&form)
+        {
+            self.quick_shape = form;
+        }
     }
 
     /// A tool of the toolbar is released: a click takes it in hand (or puts
@@ -339,6 +360,7 @@ impl Editor {
         frame: CanvasRect,
         cx: &mut Context<Self>,
     ) {
+        self.remember_quick_shape(tool);
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -509,22 +531,7 @@ impl Editor {
             return div().into_any_element();
         };
         let toolbar_bounds = view.toolbar_bounds.clone();
-        let shapes_open = view.popover == Some(BoardPopover::Shapes);
-        let arrows_open = view.popover == Some(BoardPopover::Arrows);
         let files_open = view.popover == Some(BoardPopover::Files);
-        let has_shape = matches!(view.tool, BoardTool::Shape(_));
-        let has_arrow = matches!(view.tool, BoardTool::Arrow { .. });
-        // The button of a list shows what was taken from it.
-        let shapes_icon = if has_shape {
-            view.tool.look().0
-        } else {
-            "icons/shapes.svg"
-        };
-        let arrows_icon = if has_arrow {
-            view.tool.look().0
-        } else {
-            "icons/arrow-curved.svg"
-        };
         let bar = div()
             .id("whiteboard-toolbar")
             .debug_selector(|| "whiteboard-toolbar".to_string())
@@ -559,22 +566,7 @@ impl Editor {
             ))
             .child(self.render_tool("whiteboard-eraser", BoardTool::Eraser, cx))
             .child(tool_separator(cx))
-            .child(self.render_tool_list_button(
-                "whiteboard-shapes",
-                shapes_icon,
-                "Shapes",
-                BoardPopover::Shapes,
-                shapes_open || has_shape,
-                cx,
-            ))
-            .child(self.render_tool_list_button(
-                "whiteboard-arrows",
-                arrows_icon,
-                "Arrows and lines",
-                BoardPopover::Arrows,
-                arrows_open || has_arrow,
-                cx,
-            ))
+            .child(self.render_quick_shapes(view, cx))
             .child(self.render_tool("whiteboard-text", BoardTool::Text, cx))
             .child(self.render_tool("whiteboard-section", BoardTool::Section, cx))
             .child(self.render_tool("whiteboard-table", BoardTool::Table, cx))
@@ -606,7 +598,6 @@ impl Editor {
             ));
         let list = match view.popover {
             Some(BoardPopover::Shapes) => Some(self.render_shape_list(cx)),
-            Some(BoardPopover::Arrows) => Some(self.render_arrow_list(cx)),
             Some(BoardPopover::Files) => Some(self.render_file_list(view, cx)),
             Some(BoardPopover::Scenes | BoardPopover::Options) | None => None,
         };
@@ -626,13 +617,26 @@ impl Editor {
 
     /// A tool of the toolbar: a click takes it in hand, a drag places it.
     fn render_tool(&self, id: &'static str, tool: BoardTool, cx: &mut Context<Self>) -> AnyElement {
+        self.tool_to_press(id, tool, theme::BOARD_TOOL_ICON_SIZE, cx)
+            .into_any_element()
+    }
+
+    /// The button of `tool`, its icon of `icon_size`, lit while it is in
+    /// hand.
+    fn tool_to_press(
+        &self,
+        id: &'static str,
+        tool: BoardTool,
+        icon_size: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let is_in_hand = self
             .pane
             .whiteboard
             .as_ref()
             .is_some_and(|view| view.tool == tool);
         let (icon, name) = tool.look();
-        tool_button(id, icon, is_in_hand, cx)
+        sized_tool_button(id, icon, icon_size, is_in_hand, cx)
             .tooltip(tooltip::plain(name))
             .on_mouse_down(
                 MouseButton::Left,
@@ -642,6 +646,69 @@ impl Editor {
                     editor.press_board_tool(tool, event.position, cx);
                 }),
             )
+    }
+
+    /// The small tools of the shapes and arrows used most, two by two, and
+    /// the button that lists them all.
+    fn render_quick_shapes(&self, view: &WhiteboardView, cx: &mut Context<Self>) -> AnyElement {
+        // The arrow in hand, taken from the list or not, shows here.
+        let arrow = match view.tool {
+            BoardTool::Arrow { .. } => view.tool,
+            _ => BoardTool::Arrow {
+                route: self.board_options.arrow_route,
+                has_head: true,
+            },
+        };
+        let column = |top: AnyElement, bottom: AnyElement| {
+            div().flex().flex_col().flex_none().child(top).child(bottom)
+        };
+        let square = BoardTool::Shape(ShapeForm::Rectangle);
+        let circle = BoardTool::Shape(ShapeForm::Ellipse);
+        let last_taken = BoardTool::Shape(self.quick_shape);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(column(
+                self.render_small_tool("whiteboard-quick-square", square, cx),
+                self.render_small_tool("whiteboard-quick-circle", circle, cx),
+            ))
+            .child(column(
+                self.render_small_tool("whiteboard-quick-arrow", arrow, cx),
+                self.render_small_tool("whiteboard-quick-shape", last_taken, cx),
+            ))
+            .child(self.render_all_shapes_button(view, cx))
+            .into_any_element()
+    }
+
+    /// A tool as [`render_tool`](Self::render_tool), half as high: two of
+    /// them fit in the height of the toolbar.
+    fn render_small_tool(
+        &self,
+        id: &'static str,
+        tool: BoardTool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.tool_to_press(id, tool, theme::BOARD_SMALL_TOOL_ICON_SIZE, cx)
+            .w(px(theme::BOARD_SMALL_TOOL_WIDTH))
+            .h(px(theme::BOARD_SMALL_TOOL_HEIGHT))
+            .rounded(px(5.))
+            .into_any_element()
+    }
+
+    /// The narrow button that lists every shape and every arrow.
+    fn render_all_shapes_button(
+        &self,
+        view: &WhiteboardView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_open = view.popover == Some(BoardPopover::Shapes);
+        list_button("whiteboard-shapes", is_open, cx)
+            .tooltip(tooltip::plain("All shapes and arrows"))
+            .on_click(cx.listener(|editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_board_popover(BoardPopover::Shapes, cx);
+            }))
             .into_any_element()
     }
 
@@ -672,9 +739,9 @@ impl Editor {
             .into_any_element()
     }
 
-    /// The seven shapes, in one row.
+    /// Every shape in one row, every arrow in another under it.
     fn render_shape_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = tool_list("whiteboard-shape-list", cx);
+        let mut shapes = tool_row();
         for (index, form) in ShapeForm::ALL.into_iter().enumerate() {
             const IDS: [&str; 7] = [
                 "whiteboard-shape-0",
@@ -685,20 +752,25 @@ impl Editor {
                 "whiteboard-shape-5",
                 "whiteboard-shape-6",
             ];
-            list = list.child(self.render_tool(IDS[index], BoardTool::Shape(form), cx));
+            shapes = shapes.child(self.render_tool(IDS[index], BoardTool::Shape(form), cx));
         }
-        list.into_any_element()
+        tool_list("whiteboard-shape-list", cx)
+            .flex_col()
+            .items_start()
+            .child(shapes)
+            .child(self.render_arrow_row(cx))
+            .into_any_element()
     }
 
-    /// The arrows and the line, in one row.
-    fn render_arrow_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The arrows, the line and "Auto snap", in one row.
+    fn render_arrow_row(&self, cx: &mut Context<Self>) -> AnyElement {
         const IDS: [&str; 4] = [
             "whiteboard-arrow-curved",
             "whiteboard-arrow-elbow",
             "whiteboard-arrow-straight",
             "whiteboard-arrow-line",
         ];
-        let mut list = tool_list("whiteboard-arrow-list", cx);
+        let mut list = tool_row();
         for (id, (tool, ..)) in IDS.into_iter().zip(ARROWS) {
             list = list.child(self.render_tool(id, tool, cx));
         }
@@ -855,6 +927,17 @@ fn tool_button(
     is_lit: bool,
     cx: &gpui::App,
 ) -> gpui::Stateful<gpui::Div> {
+    sized_tool_button(id, icon, theme::BOARD_TOOL_ICON_SIZE, is_lit, cx)
+}
+
+/// A button of the toolbar, its icon of `icon_size`.
+fn sized_tool_button(
+    id: &'static str,
+    icon: &'static str,
+    icon_size: f32,
+    is_lit: bool,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
     let palette = theme::palette(cx);
     let icon_color = if is_lit { palette.accent } else { palette.text };
     div()
@@ -869,12 +952,40 @@ fn tool_button(
         .cursor(CursorStyle::PointingHand)
         .hover(|style| style.bg(theme::palette(cx).hover))
         .when(is_lit, |button| button.bg(theme::palette(cx).hover))
+        .child(svg().path(icon).size(px(icon_size)).text_color(icon_color))
+}
+
+/// The narrow button beside some tools, opening the list of all of them.
+fn list_button(id: &'static str, is_lit: bool, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+    let palette = theme::palette(cx);
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .w(px(theme::BOARD_LIST_BUTTON_WIDTH))
+        .h(px(theme::BOARD_TOOL_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::palette(cx).hover))
+        .when(is_lit, |button| button.bg(palette.hover))
         .child(
             svg()
-                .path(icon)
-                .size(px(theme::BOARD_TOOL_ICON_SIZE))
-                .text_color(icon_color),
+                .path("icons/chevron-up.svg")
+                .size(px(10.))
+                .text_color(if is_lit {
+                    palette.accent
+                } else {
+                    palette.text_muted
+                }),
         )
+}
+
+/// A row of tools, in a list above the toolbar.
+fn tool_row() -> gpui::Div {
+    div().flex().items_center().gap(px(2.))
 }
 
 /// The thin line between two groups of tools.
