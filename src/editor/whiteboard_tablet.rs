@@ -12,13 +12,16 @@
 //!   becomes straight.
 //! - The lasso selects what is wholly inside the line it draws; dragged from
 //!   inside what is selected, it moves it.
+//! - What the pen and the fingers of a tablet say comes from
+//!   `crate::tablet_input`. A finger never writes: it moves the board, and
+//!   what is selected.
 
 use std::time::Duration;
 
 use atelier_core::{CanvasPoint, ElementId, Whiteboard};
 use gpui::{
-    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point,
-    Task, canvas, div, prelude::*, px, svg,
+    AnyElement, App, Context, CursorStyle, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point,
+    Task, Window, canvas, div, prelude::*, px, svg,
 };
 
 use super::whiteboard_gestures::BoardGesture;
@@ -27,6 +30,7 @@ use super::whiteboard_tools::{BoardTool, tool_box, tool_button};
 use super::whiteboard_view::WhiteboardView;
 use super::{Editor, Redo, Undo, tooltip};
 use crate::preferences::BoardOptions;
+use crate::tablet_input::TabletInput;
 use crate::theme;
 
 /// How long the pen stays still at the end of a line before it is cleaned
@@ -69,6 +73,15 @@ impl BoardTool {
             _ => false,
         }
     }
+
+    /// Whether a finger uses it. The pens, the eraser and the lasso wait for
+    /// the pen: a finger then moves the board and selects.
+    pub(super) fn places_with_a_finger(self) -> bool {
+        !matches!(
+            self,
+            Self::Select | Self::Write(_) | Self::Eraser | Self::Lasso
+        )
+    }
 }
 
 impl WhiteboardView {
@@ -94,6 +107,45 @@ impl Editor {
         if !is_on && tool.is_some_and(BoardTool::needs_tablet_mode) {
             self.take_board_tool(BoardTool::Select, cx);
         }
+    }
+
+    /// Listens to the tablet's pen and fingers while the mode is on.
+    pub(super) fn follow_tablet_mode(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.board_options.tablet_mode {
+            self.tablet_input = None;
+        } else if self.tablet_input.is_none() {
+            let editor = cx.weak_entity();
+            let finger_grabs = move |position, cx: &App| {
+                editor
+                    .upgrade()
+                    .is_some_and(|editor| editor.read(cx).finger_grabs(position))
+            };
+            let input = TabletInput::start(self.pen.clone(), finger_grabs, window, cx);
+            self.tablet_input = Some(input);
+        }
+    }
+
+    /// Whether a finger moving from `position` drags what is there: what is
+    /// selected, or what the tool in hand places. Elsewhere it moves the
+    /// board.
+    fn finger_grabs(&self, position: Point<Pixels>) -> bool {
+        let Some(view) = &self.pane.whiteboard else {
+            return false;
+        };
+        let is_on_board = view
+            .canvas_bounds()
+            .is_some_and(|bounds| bounds.contains(&position));
+        if !is_on_board {
+            return false;
+        }
+        let Some(point) = view.canvas_point(position) else {
+            return false;
+        };
+        view.tool.places_with_a_finger()
+            || self
+                .workspace
+                .whiteboard(view.id)
+                .is_some_and(|board| view.is_in_selection(board, point))
     }
 
     // --- The pen held still -------------------------------------------------------
@@ -374,7 +426,7 @@ fn ink_button(
     id: &'static str,
     icon: &'static str,
     name: &'static str,
-    cx: &gpui::App,
+    cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     tool_button(id, icon, false, cx)
         .size(px(theme::BOARD_INK_TOOL_SIZE))
@@ -382,7 +434,7 @@ fn ink_button(
 }
 
 /// The line of the lasso while it is drawn, closed by a straight dashed one.
-pub(super) fn render_lasso(view: &WhiteboardView, cx: &gpui::App) -> Option<AnyElement> {
+pub(super) fn render_lasso(view: &WhiteboardView, cx: &App) -> Option<AnyElement> {
     let Some(BoardGesture::Lasso(line)) = &view.gesture else {
         return None;
     };

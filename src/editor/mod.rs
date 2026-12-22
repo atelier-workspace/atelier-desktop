@@ -604,6 +604,8 @@ pub struct Editor {
     board_pens: whiteboard_pens::BoardPens,
     /// The tablet's pen as it is now (see `tablet_input`).
     pen: crate::tablet_input::SharedPen,
+    /// Fills `pen`, in the tablet mode only.
+    tablet_input: Option<crate::tablet_input::TabletInput>,
     /// The pen while it writes, in the tablet mode.
     watched_pen: Option<whiteboard_tablet::WatchedPen>,
     /// The last shape taken that has no small tool of its own in the
@@ -1042,6 +1044,7 @@ impl Editor {
             preview_return: None,
             board_pens: whiteboard_pens::BoardPens::default(),
             pen: crate::tablet_input::SharedPen::default(),
+            tablet_input: None,
             watched_pen: None,
             quick_shape: whiteboard_tools::FIRST_QUICK_SHAPE,
             board_options: crate::preferences::BoardOptions::default(),
@@ -5031,6 +5034,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_tablet_mode(window, cx);
         if let Some((measured, started)) = self.pending_timing.take() {
             window.on_next_frame(move |_, _| perf::report(measured, started.elapsed()));
         }

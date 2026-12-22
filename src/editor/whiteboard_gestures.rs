@@ -314,6 +314,8 @@ impl Editor {
             BoardTool::Select
         } else if pen.erases {
             BoardTool::Eraser
+        } else if pen.is_finger && !view.tool.places_with_a_finger() {
+            BoardTool::Select
         } else {
             view.tool
         };

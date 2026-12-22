@@ -2064,6 +2064,7 @@ fn the_pressure_of_the_pen_is_kept_and_its_other_end_erases(cx: &mut TestAppCont
                     tilt: None,
                 },
                 erases,
+                is_finger: false,
             });
         });
     };
@@ -2150,4 +2151,21 @@ fn the_lasso_takes_what_is_inside_then_moves_it(cx: &mut TestAppContext) {
     assert_eq!(saved(&editor, cx).strokes.iter().count(), 0);
     click("whiteboard-ink-undo", cx);
     assert_eq!(saved(&editor, cx).strokes.iter().count(), 1);
+}
+
+#[gpui::test]
+fn a_finger_never_writes_with_the_pen_in_hand(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    let square = place_square(&editor, cx).id;
+    click("whiteboard-ink-pen", cx);
+    editor.update(cx, |editor, _| {
+        editor.pen.set(PenState {
+            is_finger: true,
+            ..PenState::default()
+        });
+    });
+    press_through(&editor, &[FREE], cx);
+    lift_at(&editor, FREE, cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 0);
+    assert_eq!(selection(&editor, cx), [square], "it selects");
 }
