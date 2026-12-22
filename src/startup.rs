@@ -127,7 +127,7 @@ pub fn open_from_args() -> Startup {
     let mut args = std::env::args().skip(1);
     let mut workspace_folder = None;
     let mut insecure_dev_keys = false;
-    let mut join = false;
+    let mut new_folder_start = NewFolderStart::Editor;
     let mut simulation = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -145,7 +145,8 @@ pub fn open_from_args() -> Startup {
             }
             "--workspace" => workspace_folder = args.next().map(PathBuf::from),
             "--insecure-dev-keys" => insecure_dev_keys = true,
-            "--join" => join = true,
+            "--join" => new_folder_start = NewFolderStart::Join,
+            "--onboarding" => new_folder_start = NewFolderStart::Onboarding,
             "--simulate-update" => {
                 simulation = Some(Simulation::Update(UpdateSimulation::Succeeds));
             }
@@ -172,16 +173,10 @@ pub fn open_from_args() -> Startup {
         let _ = INSECURE_KEYS_FOLDER.set(folder.join("insecure-dev-keys"));
     }
     let startup = open_folder(&folder, this_device_vault());
-    // A development build opening a folder of its own choosing goes
-    // straight to the editor: the onboarding is for real workspaces.
-    let startup = match startup {
-        Startup::Onboarding(new, vault) if join && !BUILD_KIND.is_installed_app() => {
-            Startup::Join(new, vault)
-        }
-        Startup::Onboarding(new, vault) if chosen_folder && !BUILD_KIND.is_installed_app() => {
-            create_without_onboarding(*new, vault, &folder)
-        }
-        startup => startup,
+    let startup = if BUILD_KIND.is_installed_app() {
+        startup
+    } else {
+        development_start(startup, new_folder_start, chosen_folder, &folder)
     };
     match (startup, simulation) {
         (Startup::Ready(workspace, start_page), Some(simulation))
@@ -292,6 +287,37 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             Startup::Failed(failure) => failed_in_folder(failure),
             other => other,
         },
+    }
+}
+
+/// What a development build shows for a `--workspace` folder with no
+/// workspace yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewFolderStart {
+    /// Straight to the editor: the onboarding is for real workspaces.
+    Editor,
+    /// `--onboarding`: the onboarding, to get the recovery phrase another
+    /// device joins with.
+    Onboarding,
+    /// `--join`: the phrase of a workspace to join (ADR 0086).
+    Join,
+}
+
+/// `startup` as a development build shows it: `new_folder_start` decides
+/// for a folder with no workspace yet. Without a `chosen_folder` on the
+/// command line, only [`NewFolderStart::Join`] skips the onboarding.
+fn development_start(
+    startup: Startup,
+    new_folder_start: NewFolderStart,
+    chosen_folder: bool,
+    folder: &Path,
+) -> Startup {
+    match (startup, new_folder_start) {
+        (Startup::Onboarding(new, vault), NewFolderStart::Join) => Startup::Join(new, vault),
+        (Startup::Onboarding(new, vault), NewFolderStart::Editor) if chosen_folder => {
+            create_without_onboarding(*new, vault, folder)
+        }
+        (startup, _) => startup,
     }
 }
 
@@ -741,6 +767,32 @@ mod tests {
         assert!(matches!(
             open_folder(&folder, test_vault(root.path())),
             Startup::Ready(..)
+        ));
+    }
+
+    #[test]
+    fn a_development_folder_shows_what_its_option_asks_for() {
+        let start = |option, chosen_folder| {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("workspace");
+            let new = open_folder(&folder, test_vault(root.path()));
+            development_start(new, option, chosen_folder, &folder)
+        };
+        assert!(matches!(
+            start(NewFolderStart::Editor, true),
+            Startup::Ready(..)
+        ));
+        assert!(matches!(
+            start(NewFolderStart::Editor, false),
+            Startup::Onboarding(..)
+        ));
+        assert!(matches!(
+            start(NewFolderStart::Onboarding, true),
+            Startup::Onboarding(..)
+        ));
+        assert!(matches!(
+            start(NewFolderStart::Join, true),
+            Startup::Join(..)
         ));
     }
 }
