@@ -244,14 +244,49 @@ fn a_sticky_note_is_placed_yellow_and_written_in_at_once(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_letter_n_takes_a_sticky_note_even_an_empty_one_stays(cx: &mut TestAppContext) {
+fn the_letter_s_takes_a_sticky_note_even_an_empty_one_stays(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
-    cx.simulate_keystrokes("n");
+    cx.simulate_keystrokes("s");
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_keystrokes("escape");
     let note = last_element(&editor, cx);
     assert!(matches!(&note.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::StickyNote));
     assert_eq!(selection(&editor, cx), [note.id]);
+}
+
+#[gpui::test]
+fn each_tool_of_the_toolbar_has_its_key(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let arrow = editor.read_with(cx, |editor, _| BoardTool::Arrow {
+        route: editor.board_options.arrow_route,
+        has_head: true,
+    });
+    for (keys, label, tool) in [
+        ("r", "R", BoardTool::Shape(ShapeForm::Rectangle)),
+        ("o", "O", BoardTool::Shape(ShapeForm::Ellipse)),
+        ("x", "X", arrow),
+        ("t", "T", BoardTool::Text),
+        ("shift-s", "⇧S", BoardTool::Section),
+        ("shift-t", "⇧T", BoardTool::Table),
+        ("s", "S", BoardTool::Shape(ShapeForm::StickyNote)),
+    ] {
+        cx.simulate_keystrokes(keys);
+        assert_eq!(tool_in_hand(&editor, cx), tool, "{keys}");
+        let shown = editor.update(cx, |editor, cx| {
+            let action = editor.action_taking(tool).expect("a key");
+            crate::commands::shortcut_label(action.as_ref(), cx)
+        });
+        let label = label.replace(
+            '⇧',
+            if cfg!(target_os = "macos") {
+                "⇧"
+            } else {
+                "Shift+"
+            },
+        );
+        assert_eq!(shown.as_deref(), Some(label.as_str()));
+        cx.simulate_keystrokes("escape");
+    }
 }
 
 #[gpui::test]
@@ -565,7 +600,7 @@ fn a_handle_resizes_the_selected_element(cx: &mut TestAppContext) {
 fn a_section_carries_what_is_inside(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     let square = place_square(&editor, cx);
-    cx.simulate_keystrokes("s");
+    cx.simulate_keystrokes("shift-s");
     let from = CanvasPoint::new(54., 144.);
     drag_canvas(
         &editor,
@@ -872,7 +907,7 @@ fn a_read_only_board_changes_with_no_key(cx: &mut TestAppContext) {
     let before = saved(&editor, cx);
     shift_click_card(0, cx);
     cx.simulate_keystrokes(
-        "right shift-down secondary-d secondary-c secondary-v secondary-x backspace r",
+        "right shift-down secondary-d secondary-c secondary-v secondary-x backspace alt-right r",
     );
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     assert_eq!(saved(&editor, cx), before);
@@ -1221,7 +1256,7 @@ fn an_arrow_clicks_under_the_finger_once_for_each_dot_it_snaps_to(cx: &mut TestA
 fn resizing_a_section_outlines_what_it_holds(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     let square = place_square(&editor, cx);
-    cx.simulate_keystrokes("escape s");
+    cx.simulate_keystrokes("escape shift-s");
     let corner = CanvasPoint::new(square.frame.origin.x - 36., square.frame.origin.y - 18.);
     let end = CanvasPoint::new(corner.x + 90., corner.y + 90.);
     drag_canvas(&editor, corner, end, Modifiers::none(), cx);
@@ -1913,9 +1948,62 @@ fn a_click_on_a_dot_adds_the_same_shape_joined_by_an_arrow(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn option_and_an_arrow_key_add_a_sibling_on_that_side(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    let count = saved(&editor, cx).elements.len();
+    for (key, is_there) in [
+        (
+            "alt-right",
+            (|new, old| new.x > old.x) as fn(CanvasPoint, CanvasPoint) -> bool,
+        ),
+        ("alt-left", |new, old| new.x < old.x),
+        ("alt-up", |new, old| new.y < old.y),
+        ("alt-down", |new, old| new.y > old.y),
+    ] {
+        cx.simulate_keystrokes(key);
+        let board = saved(&editor, cx);
+        assert_eq!(board.elements.len(), count + 2, "{key}: a shape, an arrow");
+        let &[sibling] = selection(&editor, cx).as_slice() else {
+            panic!("{key}: the sibling alone is selected");
+        };
+        let sibling = board.element(sibling).unwrap();
+        assert!(
+            is_there(sibling.frame.centre(), square.frame.centre()),
+            "{key}"
+        );
+        assert_eq!(sibling.frame.size, square.frame.size);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(saved(&editor, cx).elements.len(), count, "one undo step");
+        editor.update(cx, |editor, _| {
+            editor.pane.whiteboard.as_mut().unwrap().selected = vec![square.id];
+        });
+    }
+}
+
+#[gpui::test]
+fn option_and_an_arrow_key_do_nothing_without_one_element(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let before = saved(&editor, cx);
+    cx.simulate_keystrokes("alt-right");
+    cx.simulate_keystrokes("secondary-a alt-right");
+    assert_eq!(saved(&editor, cx), before);
+}
+
+#[gpui::test]
+fn option_and_an_arrow_key_ask_what_goes_after_a_document(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    shift_click_card(0, cx);
+    cx.simulate_keystrokes("alt-down");
+    assert!(is_drawn("page-palette", cx));
+    let arrow = last_element(&editor, cx);
+    assert!(arrow.connector().is_some());
+}
+
+#[gpui::test]
 fn the_sibling_of_a_sticky_note_is_written_in_at_once(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
-    cx.simulate_keystrokes("n");
+    cx.simulate_keystrokes("s");
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_input("First");
     cx.simulate_keystrokes("escape");

@@ -28,6 +28,7 @@ use super::decoded_images::ImageUse;
 use super::file_blocks::readable_size;
 use super::tooltip;
 use super::whiteboard_gestures::BoardGesture;
+use super::whiteboard_siblings::action_adding_sibling;
 use super::whiteboard_strokes::render_stroke_in_hand;
 use super::whiteboard_strokes::{BoardPart, render_strokes};
 use super::whiteboard_text::{
@@ -838,8 +839,9 @@ fn arrow_dot(
     round_knob(id, place, cx)
         .opacity(0.65 * shown)
         .hover(|style| style.opacity(1.))
-        .tooltip(tooltip::plain(
+        .tooltip(tooltip::with_shortcut(
             "Click to add another, drag to draw an arrow",
+            Some(action_adding_sibling(side)),
         ))
         .on_mouse_down(
             MouseButton::Left,

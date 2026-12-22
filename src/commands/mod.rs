@@ -671,14 +671,24 @@ pub(crate) static COMMANDS: &[Command] = &[
     board("Text tool", || Box::new(editor::TakeText), &[all("t")]),
     board("Square", || Box::new(editor::TakeRectangle), &[all("r")]),
     board("Circle", || Box::new(editor::TakeEllipse), &[all("o")]),
-    board("Arrow", || Box::new(editor::TakeArrow), &[all("a")]),
+    board(
+        "Arrow",
+        || Box::new(editor::TakeArrow),
+        // `a` was the only one for a while.
+        &[all("x"), all("a")],
+    ),
     board("Line", || Box::new(editor::TakeLine), &[all("l")]),
     board(
         "Sticky note",
         || Box::new(editor::TakeStickyNote),
-        &[all("n")],
+        &[all("s")],
     ),
-    board("Section", || Box::new(editor::TakeSection), &[all("s")]),
+    board(
+        "Section",
+        || Box::new(editor::TakeSection),
+        &[all("shift-s")],
+    ),
+    board("Table", || Box::new(editor::TakeTable), &[all("shift-t")]),
     board("Pen", || Box::new(editor::TakePen), &[all("p")]),
     board(
         "Highlighter",
@@ -686,6 +696,28 @@ pub(crate) static COMMANDS: &[Command] = &[
         &[all("h")],
     ),
     board("Eraser", || Box::new(editor::TakeEraser), &[all("e")]),
+    // After the commands of the same keys in a text (moving by word): a
+    // later one wins, and these only exist while nothing is typed.
+    board(
+        "Add the same on the left, joined",
+        || Box::new(editor::AddSiblingLeft),
+        &[all("alt-left")],
+    ),
+    board(
+        "Add the same on the right, joined",
+        || Box::new(editor::AddSiblingRight),
+        &[all("alt-right")],
+    ),
+    board(
+        "Add the same above, joined",
+        || Box::new(editor::AddSiblingAbove),
+        &[all("alt-up")],
+    ),
+    board(
+        "Add the same below, joined",
+        || Box::new(editor::AddSiblingBelow),
+        &[all("alt-down")],
+    ),
     // The link field with text selected, the search otherwise.
     editor(
         Navigation,
@@ -1049,17 +1081,26 @@ mod tests {
     fn no_two_commands_share_a_shortcut_on_any_layout() {
         for layout in layouts() {
             // Every shortcut works in the editor, the app-wide ones too.
-            let mut owners: HashMap<String, &'static str> = HashMap::new();
+            let mut owners: HashMap<String, &'static Command> = HashMap::new();
             for command in COMMANDS {
                 for keys in command.keys_on(layout.os()) {
                     let bound = layout.adapt(keys).unwrap().keystroke.unparse(layout.os());
-                    if let Some(owner) = owners.insert(bound.clone(), command.action_name()) {
-                        panic!(
-                            "{bound} runs both {owner} and {} on {}",
-                            command.action_name(),
-                            layout.name()
-                        );
-                    }
+                    let Some(owner) = owners.insert(bound.clone(), command) else {
+                        continue;
+                    };
+                    // On a whiteboard nothing is typed: a key that moves in a
+                    // text is free there. The board's command must come after
+                    // it, since the last one bound wins.
+                    let is_free_on_boards = owner.group == CommandGroup::Moving
+                        && owner.scope == Scope::Editor
+                        && command.scope == Scope::Board;
+                    assert!(
+                        is_free_on_boards,
+                        "{bound} runs both {} and {} on {}",
+                        owner.action_name(),
+                        command.action_name(),
+                        layout.name()
+                    );
                 }
             }
         }

@@ -37,7 +37,7 @@ use std::{
 
 use atelier_core::{
     CanvasPoint, CanvasRect, CanvasSize, Caret, ConnectorRoute, DocumentId, EditKind, ElementId,
-    PageCaret, SceneId, ShapeForm, Whiteboard,
+    ElementSide, PageCaret, SceneId, ShapeForm, Whiteboard,
 };
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, ExternalPaths, Modifiers, MouseButton,
@@ -525,6 +525,21 @@ impl Editor {
         }))
         .on_action(cx.listener(|editor, _: &super::TakeSection, _, cx| {
             editor.take_board_tool(BoardTool::Section, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakeTable, _, cx| {
+            editor.take_board_tool(BoardTool::Table, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingLeft, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Left, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingRight, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Right, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingAbove, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Top, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingBelow, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Bottom, cx);
         }))
         .on_action(cx.listener(|editor, _: &super::TakePen, _, cx| {
             editor.take_board_tool(BoardTool::Write(HandTool::Pen), cx);

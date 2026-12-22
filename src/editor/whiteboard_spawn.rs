@@ -83,6 +83,17 @@ impl Editor {
         self.open_page_palette(PalettePurpose::SpawnAtArrow(arrow), pointer, cx);
     }
 
+    /// Opens the menu at the free end of `arrow`, wherever the pointer is:
+    /// the arrow was not drawn with it.
+    pub(super) fn ask_what_to_spawn_at_end(&mut self, arrow: ElementId, cx: &mut Context<Self>) {
+        let end = self.pane.whiteboard.as_ref().and_then(|view| {
+            let path = self.workspace.whiteboard(view.id)?.connector_path(arrow)?;
+            let corner = view.canvas_bounds()?.origin;
+            Some(corner + view.camera.to_view(*path.last()?))
+        });
+        self.open_page_palette(PalettePurpose::SpawnAtArrow(arrow), end, cx);
+    }
+
     /// The lines of the menu for `query`: the elements, then the documents
     /// it finds once something is typed.
     pub(super) fn spawn_choices(&self, query: &str) -> Vec<PaletteChoice> {

@@ -25,8 +25,8 @@ use atelier_core::{
     WhiteboardElement,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, Point, canvas, div,
-    prelude::*, px, svg,
+    Action, AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, Point, canvas,
+    div, prelude::*, px, svg,
 };
 
 use super::Editor;
@@ -696,7 +696,7 @@ impl Editor {
     ) -> gpui::Stateful<gpui::Div> {
         let (icon, _) = tool.look();
         let button = sized_tool_button(id, icon, icon_size, self.is_in_hand(tool), cx);
-        Self::pressed_for_tool(button, tool, cx)
+        self.pressed_for_tool(button, tool, cx)
     }
 
     /// Whether `tool` is the one a press on the board uses.
@@ -705,21 +705,51 @@ impl Editor {
         view.is_some_and(|view| view.tool == tool)
     }
 
-    /// `button`, named after `tool`, which a press on it takes.
+    /// The action that takes `tool` from the keyboard, if it has one. An
+    /// arrow has it for the route new arrows take.
+    pub(super) fn action_taking(&self, tool: BoardTool) -> Option<Box<dyn Action>> {
+        Some(match tool {
+            BoardTool::Select => Box::new(super::TakePointer),
+            BoardTool::Write(HandTool::Pen) => Box::new(super::TakePen),
+            BoardTool::Write(HandTool::Highlighter) => Box::new(super::TakeHighlighter),
+            BoardTool::Eraser => Box::new(super::TakeEraser),
+            BoardTool::Shape(ShapeForm::Rectangle) => Box::new(super::TakeRectangle),
+            BoardTool::Shape(ShapeForm::Ellipse) => Box::new(super::TakeEllipse),
+            BoardTool::Shape(ShapeForm::StickyNote) => Box::new(super::TakeStickyNote),
+            BoardTool::Arrow {
+                route,
+                has_head: true,
+            } if route == self.board_options.arrow_route => Box::new(super::TakeArrow),
+            BoardTool::Arrow {
+                route: ConnectorRoute::Straight,
+                has_head: false,
+            } => Box::new(super::TakeLine),
+            BoardTool::Text => Box::new(super::TakeText),
+            BoardTool::Section => Box::new(super::TakeSection),
+            BoardTool::Table => Box::new(super::TakeTable),
+            _ => return None,
+        })
+    }
+
+    /// `button`, named after `tool`, which a press on it takes. Its tooltip
+    /// also says the key that takes it.
     fn pressed_for_tool(
+        &self,
         button: gpui::Stateful<gpui::Div>,
         tool: BoardTool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (_, name) = tool.look();
-        button.tooltip(tooltip::plain(name)).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                window.focus(&editor.focus_handle, cx);
-                editor.press_board_tool(tool, event.position, cx);
-            }),
-        )
+        button
+            .tooltip(tooltip::with_shortcut(name, self.action_taking(tool)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&editor.focus_handle, cx);
+                    editor.press_board_tool(tool, event.position, cx);
+                }),
+            )
     }
 
     /// The sticky note tool: a small pile of notes, in the colour a new one
@@ -755,7 +785,7 @@ impl Editor {
         let button = tool_box("whiteboard-sticky-note", is_in_hand, cx)
             .w(px(theme::BOARD_NOTE_TOOL_WIDTH))
             .child(pile);
-        Self::pressed_for_tool(button, tool, cx).into_any_element()
+        self.pressed_for_tool(button, tool, cx).into_any_element()
     }
 
     /// The small tools of the shapes and arrows used most, two by two, and

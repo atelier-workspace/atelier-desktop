@@ -331,7 +331,7 @@ impl Editor {
             } else {
                 gpui::transparent_black()
             })
-            .tooltip(tooltip::plain(name))
+            .tooltip(tooltip::with_shortcut(name, self.action_taking(tool)))
             .child(
                 svg()
                     .path(icon)
