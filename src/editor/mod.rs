@@ -140,6 +140,7 @@ mod page_cover;
 mod page_history;
 mod page_menu;
 mod page_palette;
+mod pairing_request;
 mod pane;
 mod panel_motion;
 mod panel_resize;
@@ -2058,6 +2059,10 @@ impl Editor {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        // The pairing window is over everything: it closes first.
+        if self.refuse_pairing(cx) {
+            return;
+        }
         if self.has_focused_field() {
             return self.field_escape(cx);
         }
@@ -5745,7 +5750,8 @@ impl Render for Editor {
             .children(self.render_import_dialog(cx))
             .children(self.render_shortcuts_list(cx))
             .children(self.render_notification_card(cx))
-            .children(self.render_confirmation(window_corners, cx));
+            .children(self.render_confirmation(window_corners, cx))
+            .children(self.render_pairing_request(window_corners, cx));
         window_frame::frame(content, window, cx)
     }
 }

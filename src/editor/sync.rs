@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use atelier_core::{AssetId, DocumentId, ReceivedChanges, SyncDevice, SyncDeviceId};
 use atelier_sync::{
-    Answered, DeviceId, Direction, Refusal, SyncConfig, SyncEvent, SyncService, Transfer,
-    Transferred,
+    Answered, DeviceId, Direction, PairingRequest, Refusal, SyncConfig, SyncEvent, SyncService,
+    Transfer, Transferred,
 };
 use gpui::{Context, Pixels, Point, Task};
 
@@ -98,6 +98,8 @@ pub(super) struct DeviceSync {
     pub(super) busy_until: Option<Instant>,
     /// The last transfers, newest first.
     pub(super) recent: VecDeque<RecentTransfer>,
+    /// The device asking for the workspace, until the user answers.
+    pub(super) pairing: Option<PairingRequest>,
     /// Where the sync's panel is open (the click on its icon).
     pub(super) panel: Option<Point<Pixels>>,
     /// The state the sidebar's icon shows, to redraw when it changes.
@@ -120,6 +122,7 @@ impl Default for DeviceSync {
             transferring: HashMap::new(),
             busy_until: None,
             recent: VecDeque::new(),
+            pairing: None,
             panel: None,
             shown_state: None,
         }
@@ -170,6 +173,7 @@ impl Editor {
             Ok(service) => {
                 log::info!("sync: started, this device is {}", service.device());
                 self.sync.service = Some(service);
+                self.accept_pairing();
                 self.sync.events = Some(cx.spawn(async move |editor, cx| {
                     loop {
                         cx.background_executor().timer(EVENTS_EVERY).await;
@@ -267,12 +271,28 @@ impl Editor {
         match self.workspace.name_sync_device(this_device, typed) {
             Ok(true) => {
                 self.read_sync_devices();
+                self.accept_pairing();
                 self.sync.changes_saved();
             }
             Ok(false) => {}
             Err(error) => log::warn!("sync: this device couldn't be renamed: {error}"),
         }
         cx.notify();
+    }
+
+    /// Lets devices without the workspace ask for it, shown this device's
+    /// name.
+    fn accept_pairing(&self) {
+        let Some(service) = &self.sync.service else {
+            return;
+        };
+        let name = self
+            .sync
+            .listed
+            .iter()
+            .find(|device| Some(device.id) == self.sync.this_device)
+            .map_or_else(computer_name, |device| device.name.clone());
+        service.accept_pairing(Some(&name));
     }
 
     /// "Remove" in Settings › Sync, clicked a second time: the device is
@@ -315,7 +335,7 @@ impl Editor {
     }
 
     /// Reads and answers the service's events.
-    fn read_sync_events(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_sync_events(&mut self, cx: &mut Context<Self>) {
         let state = self.sync_state().map(|(state, _)| state);
         if state != self.sync.shown_state {
             self.sync.shown_state = state;
@@ -391,6 +411,21 @@ impl Editor {
                     cx.notify();
                     // The service is stopped: its other events don't count.
                     return;
+                }
+                SyncEvent::PairingRequest(request) => {
+                    self.sync.pairing = Some(request);
+                    cx.notify();
+                }
+                SyncEvent::PairingEnded(device) => {
+                    if self
+                        .sync
+                        .pairing
+                        .as_ref()
+                        .is_some_and(|request| request.device == device)
+                    {
+                        self.sync.pairing = None;
+                        cx.notify();
+                    }
                 }
                 // Only a device joining is told which workspace it is.
                 SyncEvent::WorkspaceFound { .. } => {}
