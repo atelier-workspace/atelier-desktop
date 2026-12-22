@@ -11,9 +11,13 @@
 //!   Moving a line, changing its colour or its layer keeps its triangles.
 //! - Seen from afar, lines are drawn with fewer points
 //!   ([`DETAIL_LEVELS`]): a whole board on screen stays light.
+//! - The grain of the pencils is many small triangles: it is drawn from near,
+//!   while there is not too much of it in sight ([`MOST_SPECKS`]).
 //! - What the board draws, in its order, is kept until the board changes
 //!   ([`DrawnBoard`]): panning and zooming over thousands of lines sort
 //!   nothing.
+//! - In the tablet mode, a line follows the hand (see `whiteboard_pens`),
+//!   and holding the pen still at its end cleans it up.
 //! - The eraser takes whole lines, and only lines drawn by hand: what is
 //!   under the pointer fades at once, and goes when the button is released,
 //!   in one undo step.
@@ -25,15 +29,19 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use atelier_core::{
-    CanvasPoint, CanvasRect, Drawn, ElementId, OptionColor, Stroke, StrokeColor, StrokePoint,
-    StrokeTool, UNITS_PER_CANVAS_UNIT, Whiteboard,
+    BrushPoint, CanvasPoint, CanvasRect, Drawn, ElementId, ElementKind, FULL_PRESSURE_FORCE,
+    INKING_ENGINE_EDGE, OptionColor, Shape, Stroke, StrokeColor, StrokePoint, StrokeTool,
+    UNITS_PER_CANVAS_UNIT, Whiteboard, WhiteboardElement, recognise_shape, refine_stroke,
 };
 use gpui::{
     AnyElement, App, Bounds, Hsla, Path, PathVertex, Pixels, Point, Rgba, canvas, prelude::*,
 };
 
-use super::whiteboard_ink::{first_place, is_see_through, line_triangles, samples_of};
+use super::whiteboard_ink::{first_place, is_grainy, is_see_through, line_triangles, samples_of};
+use super::whiteboard_pens::{HandTool, HandWidth};
+use super::whiteboard_textures::{MOST_SPECKS, speck_count};
 use super::whiteboard_view::Camera;
+use crate::tablet_input::PenTip;
 use crate::theme;
 
 /// The fewest pixels between two points of a line being drawn: closer ones
@@ -70,6 +78,12 @@ const PREVIEW_COARSE_UP_TO: f32 = DETAIL_LEVELS[0].0;
 /// of [`DETAIL_LEVELS`].
 const PREVIEW_LEVEL: usize = DETAIL_LEVELS.len();
 
+/// The first of [`DETAIL_LEVELS`] near enough for the grain to show.
+const NEAR_LEVEL: usize = 3;
+
+/// The index of the level of a pencil seen from near without its grain.
+const BARE_LEVEL: usize = PREVIEW_LEVEL + 1;
+
 /// The level of [`DETAIL_LEVELS`] lines are drawn with at `zoom`.
 fn detail_level(zoom: f32) -> usize {
     DETAIL_LEVELS
@@ -83,9 +97,11 @@ fn detail_level(zoom: f32) -> usize {
 pub(super) struct StrokeMesh {
     /// The triangles of each of the [`DETAIL_LEVELS`]; empty for a line that
     /// can't be drawn.
-    levels: [OnceCell<Vec<PathVertex<Pixels>>>; DETAIL_LEVELS.len() + 1],
+    levels: [OnceCell<Vec<PathVertex<Pixels>>>; BARE_LEVEL + 1],
     /// What the line covers, from its first point too.
     covered: CanvasRect,
+    /// About how many specks its grain has; none for the other inks.
+    speck_count: usize,
 }
 
 impl StrokeMesh {
@@ -99,18 +115,32 @@ impl StrokeMesh {
                 CanvasPoint::new(bounds.origin.x - first.x, bounds.origin.y - first.y),
                 bounds.size,
             ),
+            speck_count: if is_grainy(&stroke.tool) {
+                speck_count(&samples_of(stroke))
+            } else {
+                0
+            },
         })
     }
 
     /// The triangles of `stroke`, the line this was made for, as seen at
     /// `zoom`.
-    fn triangles(&self, stroke: &Stroke, zoom: f32, is_preview: bool) -> &[PathVertex<Pixels>] {
+    fn triangles(
+        &self,
+        stroke: &Stroke,
+        zoom: f32,
+        is_preview: bool,
+        has_grain: bool,
+    ) -> &[PathVertex<Pixels>] {
         if is_preview && zoom <= PREVIEW_COARSE_UP_TO {
             return self.levels[PREVIEW_LEVEL]
-                .get_or_init(|| line_triangles(stroke, PREVIEW_TOLERANCE));
+                .get_or_init(|| line_triangles(stroke, PREVIEW_TOLERANCE, false));
         }
         let level = detail_level(zoom);
-        self.levels[level].get_or_init(|| line_triangles(stroke, DETAIL_LEVELS[level].1))
+        if !has_grain && self.speck_count > 0 && level >= NEAR_LEVEL {
+            return self.levels[BARE_LEVEL].get_or_init(|| line_triangles(stroke, 0., false));
+        }
+        self.levels[level].get_or_init(|| line_triangles(stroke, DETAIL_LEVELS[level].1, true))
     }
 }
 
@@ -143,6 +173,8 @@ pub(super) struct StrokeRun {
     strokes: Vec<DrawnStroke>,
     /// Whether they are drawn for a preview's small frame.
     is_preview: bool,
+    /// Whether the pencils have their grain: not when too many are in sight.
+    has_grain: bool,
 }
 
 impl StrokeRun {
@@ -150,7 +182,8 @@ impl StrokeRun {
     /// `origin`. Opaque lines of one colour that follow each other are one
     /// path: drawing thousands of paths costs much more than one of the same
     /// triangles. See-through lines stay apart: where they cross, each adds
-    /// its ink.
+    /// its ink. Those of the pencils do so within one path too, being made of
+    /// triangles that overlap.
     fn paths(
         &self,
         camera: Camera,
@@ -159,15 +192,19 @@ impl StrokeRun {
     ) -> Vec<(Path<Pixels>, Hsla)> {
         let mut paths: Vec<(Path<Pixels>, Hsla)> = Vec::new();
         for drawn in &self.strokes {
-            let triangles = drawn
-                .mesh
-                .triangles(&drawn.stroke, camera.zoom, self.is_preview);
+            let triangles =
+                drawn
+                    .mesh
+                    .triangles(&drawn.stroke, camera.zoom, self.is_preview, self.has_grain);
             if triangles.is_empty() {
                 continue;
             }
             let color = color_of(&drawn.stroke);
             match paths.last_mut() {
-                Some((path, path_color)) if *path_color == color && color.is_opaque() => {
+                Some((path, path_color))
+                    if *path_color == color
+                        && (color.is_opaque() || is_grainy(&drawn.stroke.tool)) =>
+                {
                     add_triangles(path, triangles, drawn.first, camera, origin);
                 }
                 _ => {
@@ -225,9 +262,7 @@ const SAME_PLACE: f32 = 0.01;
 
 /// Whether two lines have the same triangles, from their first points.
 fn has_same_shape(first: &Stroke, second: &Stroke) -> bool {
-    if first.points.len() != second.points.len()
-        || is_see_through(&first.tool) != is_see_through(&second.tool)
-    {
+    if first.points.len() != second.points.len() || first.tool != second.tool {
         return false;
     }
     samples_of(first)
@@ -235,6 +270,7 @@ fn has_same_shape(first: &Stroke, second: &Stroke) -> bool {
         .zip(samples_of(second))
         .all(|(before, after)| {
             (before.width - after.width).abs() < SAME_PLACE
+                && (before.darkness - after.darkness).abs() < SAME_PLACE
                 && (before.place - after.place).magnitude() < f64::from(SAME_PLACE)
         })
 }
@@ -322,6 +358,16 @@ impl DrawnBoard {
     /// that follow each other together. Elements are all given: their size
     /// on screen may go past their frame.
     pub(super) fn parts_in(&self, seen: CanvasRect) -> Vec<BoardPart> {
+        let specks_in_sight: usize = self
+            .parts
+            .iter()
+            .map(|part| match part {
+                DrawnPart::Stroke(stroke) if stroke.covered.touches(seen) => {
+                    stroke.mesh.speck_count
+                }
+                _ => 0,
+            })
+            .sum();
         let mut parts: Vec<BoardPart> = Vec::new();
         for part in &self.parts {
             match part {
@@ -333,6 +379,7 @@ impl DrawnBoard {
                         parts.push(BoardPart::Strokes(StrokeRun {
                             strokes: vec![stroke.clone()],
                             is_preview: self.is_for_previews,
+                            has_grain: specks_in_sight <= MOST_SPECKS,
                         }));
                     }
                 }
@@ -367,6 +414,9 @@ fn stroke_color(stroke: &Stroke, cx: &App) -> Hsla {
     let is_see_through = is_see_through(&stroke.tool);
     match stroke.color {
         StrokeColor::Named(color) if is_see_through => theme::palette(cx).board_highlighter(color),
+        StrokeColor::Named(color) if is_grainy(&stroke.tool) => {
+            theme::palette(cx).board_pencil(color)
+        }
         StrokeColor::Named(color) => theme::palette(cx).board_ink(color),
         StrokeColor::Rgba {
             red,
@@ -383,6 +433,8 @@ fn stroke_color(stroke: &Stroke, cx: &App) -> Hsla {
             });
             if is_see_through {
                 color.opacity(theme::BOARD_SEE_THROUGH_INK)
+            } else if is_grainy(&stroke.tool) {
+                color.opacity(theme::BOARD_PENCIL_INK)
             } else {
                 color
             }
@@ -416,12 +468,16 @@ pub(super) fn render_strokes(run: StrokeRun, camera: Camera, erased: Vec<Element
 }
 
 /// Draws the line being drawn, before it is on the board.
-pub(super) fn render_stroke_in_hand(line: &DrawnLine, camera: Camera) -> AnyElement {
+/// Nothing once it became a shape: the board's preview shows it.
+pub(super) fn render_stroke_in_hand(line: &DrawnLine, camera: Camera) -> Option<AnyElement> {
+    if line.shape.is_some() {
+        return None;
+    }
     let stroke = line.stroke.clone();
-    canvas(
+    let drawing = canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
-            let triangles = line_triangles(&stroke, 0.);
+            let triangles = line_triangles(&stroke, 0., true);
             if let Some(first) = first_place(&stroke)
                 && !triangles.is_empty()
             {
@@ -434,56 +490,24 @@ pub(super) fn render_stroke_in_hand(line: &DrawnLine, camera: Camera) -> AnyElem
     .absolute()
     .top_0()
     .left_0()
-    .size_full()
-    .into_any_element()
-}
-
-/// The colours of the pen and of the highlighter, kept for the session.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct BoardPens {
-    pub(super) pen: OptionColor,
-    pub(super) highlighter: OptionColor,
-}
-
-impl Default for BoardPens {
-    fn default() -> Self {
-        Self {
-            pen: OptionColor::Default,
-            highlighter: OptionColor::Yellow,
-        }
-    }
-}
-
-/// What the mouse writes with. Lines from another device may be drawn with
-/// more kinds of ink ([`StrokeTool`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HandTool {
-    Pen,
-    Highlighter,
-}
-
-impl HandTool {
-    /// The width of its lines, in canvas units.
-    fn width(self) -> f32 {
-        match self {
-            Self::Pen => theme::BOARD_PEN_WIDTH,
-            Self::Highlighter => theme::BOARD_HIGHLIGHTER_WIDTH,
-        }
-    }
-}
-
-impl From<HandTool> for StrokeTool {
-    fn from(tool: HandTool) -> Self {
-        match tool {
-            HandTool::Pen => Self::Pen,
-            HandTool::Highlighter => Self::Highlighter,
-        }
-    }
+    .size_full();
+    Some(drawing.into_any_element())
 }
 
 /// When the core counts the start of a line from (2001-01-01 00:00 UTC), in
 /// seconds since 1970.
 const STROKE_TIMES_START: f64 = 978_307_200.;
+
+/// A pen ready to write: its tool, its colour, the width of its lines, and
+/// whether they follow the hand (in the tablet mode).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ReadyPen {
+    pub(super) tool: HandTool,
+    pub(super) color: OptionColor,
+    /// In canvas units.
+    pub(super) width: f32,
+    pub(super) follows_the_hand: bool,
+}
 
 /// A line being drawn, until the button is released.
 #[derive(Clone, Debug)]
@@ -491,71 +515,327 @@ pub(super) struct DrawnLine {
     stroke: Stroke,
     /// When it was started, to give each point its time.
     started: std::time::Instant,
+    /// Its width from point to point; `None` when it has only one.
+    hand_width: Option<HandWidth>,
+    /// The real shape it became, the pen held still (see
+    /// [`clean_up`](Self::clean_up)).
+    shape: Option<WhiteboardElement>,
+    /// Whether it was cleaned up: it no longer follows the pen.
+    is_clean: bool,
+}
+
+/// What a finished line puts on the board.
+#[derive(Debug)]
+pub(super) enum FinishedLine {
+    Stroke(Stroke),
+    Shape(WhiteboardElement),
 }
 
 impl DrawnLine {
-    /// A line of `tool` starting at `place`.
-    pub(super) fn start(tool: HandTool, color: OptionColor, place: CanvasPoint) -> Self {
+    /// A line of `pen` starting at `place`, held as `tip`.
+    pub(super) fn start(pen: ReadyPen, place: CanvasPoint, tip: PenTip) -> Self {
         let since_1970 = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(STROKE_TIMES_START, |since| since.as_secs_f64());
-        Self {
+        let mut line = Self {
             stroke: Stroke {
                 id: ElementId::new(),
                 // The board gives it its place in front when it is added.
                 layer: 0,
-                tool: tool.into(),
-                color: StrokeColor::Named(color),
-                width: (tool.width() * UNITS_PER_CANVAS_UNIT) as u16,
+                tool: pen.tool.into(),
+                color: StrokeColor::Named(pen.color),
+                width: (pen.width * UNITS_PER_CANVAS_UNIT) as u16,
                 started_at: since_1970 - STROKE_TIMES_START,
-                points: vec![StrokePoint::new(place, 0)],
+                points: Vec::new(),
                 transform: None,
                 mask: None,
                 random_seed: 0,
                 engine: None,
             },
             started: std::time::Instant::now(),
-        }
+            hand_width: pen
+                .follows_the_hand
+                .then(|| HandWidth::new(pen.tool, pen.width))
+                .flatten(),
+            shape: None,
+            is_clean: false,
+        };
+        line.add_point(place, tip, 0, 0.);
+        line
     }
 
     /// The line goes on to `place`, seen at `zoom`.
-    pub(super) fn go_to(&mut self, place: CanvasPoint, zoom: f32) {
-        let is_far_enough = self
+    pub(super) fn go_to(&mut self, place: CanvasPoint, zoom: f32, tip: PenTip) {
+        let time = self.started.elapsed().as_millis() as u32;
+        self.go_to_at(place, zoom, tip, time);
+    }
+
+    /// The same, `time` milliseconds after its start.
+    fn go_to_at(&mut self, place: CanvasPoint, zoom: f32, tip: PenTip, time: u32) {
+        let Some(last) = self.stroke.points.last() else {
+            return;
+        };
+        let distance = last.place().distance_to(place) * zoom;
+        if self.is_clean || distance <= MIN_POINT_DISTANCE {
+            return;
+        }
+        let elapsed = (time as f32 - last.time * 1000.).max(1.);
+        self.add_point(place, tip, time, distance / elapsed);
+    }
+
+    /// Adds a point, reached at `speed` pixels per millisecond.
+    fn add_point(&mut self, place: CanvasPoint, tip: PenTip, time: u32, speed: f32) {
+        let brush = self
+            .hand_width
+            .as_mut()
+            .map(|hand_width| brush_of(hand_width.next(tip, speed)));
+        self.stroke.points.push(StrokePoint {
+            force: tip
+                .pressure
+                .map(|pressure| (pressure.clamp(0., 1.) * FULL_PRESSURE_FORCE as f32) as u32),
+            tilt: tip.tilt,
+            brush,
+            ..StrokePoint::new(place, time)
+        });
+    }
+
+    /// The pen was held still at the end of the line: a drawn shape becomes
+    /// a real one, a line, a wave or an arrow a clean one, as wide all along
+    /// as it was on average. Returns whether something was recognised; the
+    /// line then stays as it is until the pen is lifted.
+    pub(super) fn clean_up(&mut self) -> bool {
+        if self.is_clean {
+            return false;
+        }
+        let places: Vec<CanvasPoint> = self
+            .stroke
+            .points
+            .iter()
+            .map(|point| point.place())
+            .collect();
+        let is_highlighter = self.stroke.tool == StrokeTool::Highlighter;
+        // A highlighter marks what is under it: it draws no shape.
+        if !is_highlighter && let Some((form, frame)) = recognise_shape(&places) {
+            let color = match self.stroke.color {
+                StrokeColor::Named(color) => color,
+                StrokeColor::Rgba { .. } => OptionColor::Default,
+            };
+            let shape = Shape {
+                color,
+                filled: false,
+                ..Shape::new(form)
+            };
+            self.shape = Some(WhiteboardElement::new(ElementKind::Shape(shape), frame));
+            self.is_clean = true;
+            return true;
+        }
+        let Some(refined) = refine_stroke(&places) else {
+            return false;
+        };
+        let widths: Vec<f32> = self
+            .stroke
+            .points
+            .iter()
+            .filter_map(|point| Some(point.brush?.drawn_width()))
+            .collect();
+        let brush = (!widths.is_empty())
+            .then(|| brush_of(widths.iter().sum::<f32>() / widths.len() as f32));
+        let duration = self
             .stroke
             .points
             .last()
-            .is_none_or(|last| last.place().distance_to(place) * zoom > MIN_POINT_DISTANCE);
-        if is_far_enough {
-            let time = self.started.elapsed().as_millis() as u32;
-            self.stroke.points.push(StrokePoint::new(place, time));
-        }
+            .map_or(0., |last| last.time * 1000.);
+        let last_index = refined.path.len().saturating_sub(1).max(1) as f32;
+        self.stroke.points = refined
+            .path
+            .into_iter()
+            .enumerate()
+            .map(|(index, place)| StrokePoint {
+                brush,
+                ..StrokePoint::new(place, (duration * index as f32 / last_index) as u32)
+            })
+            .collect();
+        self.is_clean = true;
+        true
     }
 
-    /// The finished line.
-    pub(super) fn into_stroke(self) -> Stroke {
-        self.stroke
+    /// The shape it became, to draw instead of the line.
+    pub(super) fn shape(&self) -> Option<&WhiteboardElement> {
+        self.shape.as_ref()
+    }
+
+    /// What it puts on the board.
+    pub(super) fn finish(self) -> FinishedLine {
+        match self.shape {
+            Some(shape) => FinishedLine::Shape(shape),
+            None => FinishedLine::Stroke(self.stroke),
+        }
+    }
+}
+
+/// The tip that draws a line `width` wide, round and opaque, for the core
+/// and the other devices.
+fn brush_of(width: f32) -> BrushPoint {
+    BrushPoint {
+        width: width + INKING_ENGINE_EDGE,
+        aspect: 1000,
+        opacity: 32_767,
+        secondary_scale: 1.,
+        threshold: 0,
+        lateral_jitter: 0,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{BrushPoint, CanvasOffset, CanvasSize, StrokeTransform};
+    use atelier_core::{CanvasOffset, CanvasSize, ShapeForm, StrokeTransform};
     use gpui::px;
 
     use super::super::whiteboard_ink::{distance_to_piece, simplified, smoothed};
 
     use super::*;
 
-    fn line(places: &[(f32, f32)]) -> Stroke {
-        let mut drawn = DrawnLine::start(
-            HandTool::Pen,
-            OptionColor::Default,
-            CanvasPoint::new(places[0].0, places[0].1),
-        );
-        for (x, y) in &places[1..] {
-            drawn.go_to(CanvasPoint::new(*x, *y), 1.);
+    const MOUSE_PEN: ReadyPen = ReadyPen {
+        tool: HandTool::Pen,
+        color: OptionColor::Default,
+        width: theme::BOARD_PEN_WIDTH,
+        follows_the_hand: false,
+    };
+
+    /// A line of `pen` through `places`, a point every 10 ms.
+    fn drawn_through(pen: ReadyPen, places: &[(f32, f32)], tip: PenTip) -> DrawnLine {
+        let at = |place: (f32, f32)| CanvasPoint::new(place.0, place.1);
+        let mut drawn = DrawnLine::start(pen, at(places[0]), tip);
+        for (index, place) in places.iter().enumerate().skip(1) {
+            drawn.go_to_at(at(*place), 1., tip, index as u32 * 10);
         }
-        drawn.into_stroke()
+        drawn
+    }
+
+    fn line(places: &[(f32, f32)]) -> Stroke {
+        match drawn_through(MOUSE_PEN, places, PenTip::default()).finish() {
+            FinishedLine::Stroke(stroke) => stroke,
+            FinishedLine::Shape(shape) => panic!("a line, not {shape:?}"),
+        }
+    }
+
+    /// A shaky square drawn by hand, closed.
+    fn drawn_square() -> Vec<(f32, f32)> {
+        let corners = [(0., 0.), (200., 0.), (200., 200.), (0., 200.), (0., 0.)];
+        corners
+            .windows(2)
+            .flat_map(|side| {
+                (0..20).map(move |step| {
+                    let share = step as f32 / 20.;
+                    (
+                        side[0].0 + (side[1].0 - side[0].0) * share,
+                        side[0].1 + (side[1].1 - side[0].1) * share,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_mouse_line_keeps_one_width_and_no_pressure() {
+        let stroke = line(&[(0., 0.), (50., 20.), (90., 0.)]);
+        assert!(
+            stroke
+                .points
+                .iter()
+                .all(|point| point.brush.is_none() && point.force.is_none())
+        );
+    }
+
+    #[test]
+    fn a_tablet_line_keeps_the_pressure_and_the_width_of_each_point() {
+        let pen = ReadyPen {
+            follows_the_hand: true,
+            width: 4.,
+            ..MOUSE_PEN
+        };
+        let tip = PenTip {
+            pressure: Some(1.),
+            tilt: None,
+        };
+        let drawn = drawn_through(pen, &[(0., 0.), (50., 20.), (90., 0.)], tip);
+        let FinishedLine::Stroke(stroke) = drawn.finish() else {
+            panic!("a line");
+        };
+        for point in &stroke.points {
+            assert_eq!(point.force, Some(FULL_PRESSURE_FORCE));
+            assert!(point.brush.expect("a width").drawn_width() > 4.);
+        }
+    }
+
+    #[test]
+    fn a_square_held_still_becomes_a_real_one_in_the_pens_colour() {
+        let pen = ReadyPen {
+            color: OptionColor::Red,
+            ..MOUSE_PEN
+        };
+        let mut drawn = drawn_through(pen, &drawn_square(), PenTip::default());
+        assert!(drawn.clean_up());
+        // The pen no longer draws until it is lifted.
+        drawn.go_to_at(CanvasPoint::new(400., 400.), 1., PenTip::default(), 2_000);
+        let FinishedLine::Shape(element) = drawn.finish() else {
+            panic!("a shape");
+        };
+        assert!(element.frame.size.width < 210.);
+        assert!(matches!(
+            element.kind,
+            ElementKind::Shape(Shape {
+                form: ShapeForm::Rectangle,
+                color: OptionColor::Red,
+                filled: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_shaky_line_held_still_becomes_straight() {
+        let shaky: Vec<(f32, f32)> = (0..40)
+            .map(|step| (step as f32 * 8., (step % 2) as f32 * 2.))
+            .collect();
+        let mut drawn = drawn_through(MOUSE_PEN, &shaky, PenTip::default());
+        assert!(drawn.clean_up());
+        let FinishedLine::Stroke(stroke) = drawn.finish() else {
+            panic!("a line");
+        };
+        let highest = stroke.points.iter().map(|point| point.y).fold(0., f32::max);
+        let lowest = stroke
+            .points
+            .iter()
+            .map(|point| point.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(highest - lowest < 2.1, "{lowest} to {highest}");
+        assert!(
+            stroke
+                .points
+                .windows(2)
+                .all(|pair| pair[0].time <= pair[1].time)
+        );
+    }
+
+    #[test]
+    fn a_highlighter_never_becomes_a_shape_and_a_word_stays_as_written() {
+        let marker = ReadyPen {
+            tool: HandTool::Highlighter,
+            ..MOUSE_PEN
+        };
+        let mut drawn = drawn_through(marker, &drawn_square(), PenTip::default());
+        drawn.clean_up();
+        assert!(matches!(drawn.finish(), FinishedLine::Stroke(_)));
+
+        let scribble: Vec<(f32, f32)> = (0..60)
+            .map(|step| {
+                let turn = step as f32 / 4.;
+                (turn * 3. + (turn * 2.).sin() * 24., (turn * 2.).cos() * 20.)
+            })
+            .collect();
+        let mut drawn = drawn_through(MOUSE_PEN, &scribble, PenTip::default());
+        assert!(!drawn.clean_up());
     }
 
     #[test]
@@ -576,8 +856,8 @@ mod tests {
     fn a_preview_far_away_draws_a_line_with_fewer_triangles() {
         let stroke = handwriting();
         let mesh = StrokeMesh::new(&stroke).unwrap();
-        let ordinary = mesh.triangles(&stroke, 0.1, false).len();
-        let coarse = mesh.triangles(&stroke, 0.1, true).len();
+        let ordinary = mesh.triangles(&stroke, 0.1, false, true).len();
+        let coarse = mesh.triangles(&stroke, 0.1, true, true).len();
         assert!(coarse > 0);
         assert!(coarse < ordinary, "{coarse} against {ordinary}");
     }
@@ -587,8 +867,8 @@ mod tests {
         let stroke = handwriting();
         let mesh = StrokeMesh::new(&stroke).unwrap();
         for zoom in [0.2, 0.5, 1.5] {
-            let ordinary = mesh.triangles(&stroke, zoom, false).as_ptr();
-            let in_preview = mesh.triangles(&stroke, zoom, true).as_ptr();
+            let ordinary = mesh.triangles(&stroke, zoom, false, true).as_ptr();
+            let in_preview = mesh.triangles(&stroke, zoom, true, true).as_ptr();
             assert_eq!(ordinary, in_preview, "at zoom {zoom}");
         }
     }
@@ -665,6 +945,7 @@ mod tests {
                 })
                 .collect(),
             is_preview: false,
+            has_grain: true,
         }
     }
 
@@ -762,7 +1043,7 @@ mod tests {
     /// How high the drawing of `stroke` is between `from` and `to` across,
     /// from its first point.
     fn height_between(stroke: &Stroke, from: f32, to: f32) -> f32 {
-        let heights: Vec<f32> = line_triangles(stroke, 0.)
+        let heights: Vec<f32> = line_triangles(stroke, 0., true)
             .iter()
             .filter(|vertex| (px(from)..=px(to)).contains(&vertex.xy_position.x))
             .map(|vertex| f32::from(vertex.xy_position.y))
@@ -782,7 +1063,7 @@ mod tests {
     #[test]
     fn a_see_through_line_has_one_width_so_nothing_overlaps() {
         let mut stroke = pen_line(0., &[4., 4., 4., 4., 12., 12., 12., 12.]);
-        stroke.tool = StrokeTool::Highlighter;
+        stroke.tool = StrokeTool::Watercolor;
         assert!((height_between(&stroke, 0., 20.) - 10.).abs() < 0.1);
     }
 

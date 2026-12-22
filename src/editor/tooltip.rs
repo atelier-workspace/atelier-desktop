@@ -74,6 +74,24 @@ pub(super) fn text(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 
     }
 }
 
+/// A tooltip builder for a button that says more, or less, than the command
+/// it runs: `name`, and the shortcut of `action` when it has one.
+pub(super) fn with_shortcut(
+    name: &'static str,
+    action: Option<Box<dyn Action>>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        let shortcut = action
+            .as_ref()
+            .and_then(|action| commands::shortcut_label(action.as_ref(), cx));
+        cx.new(|_| Tooltip {
+            name: name.into(),
+            shortcut,
+        })
+        .into()
+    }
+}
+
 /// A tooltip builder for a button without a shortcut: only its name.
 pub(super) fn plain(name: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |_, cx| {

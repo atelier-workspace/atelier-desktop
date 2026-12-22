@@ -3,10 +3,12 @@
 //! (tools, gestures, texts, menu, clipboard…), so they are here rather than
 //! in one of them.
 
+use std::time::Duration;
+
 use atelier_core::{
-    CanvasOffset, CanvasPoint, CanvasSize, Caret, ConnectorEnd, DocumentDisplay, DocumentId,
-    DocumentKind, ElementId, ElementKind, GRID_STEP, OptionColor, ShapeForm, TABLE_CELL_SIZE,
-    Whiteboard, WhiteboardElement, Workspace,
+    CanvasOffset, CanvasPoint, CanvasSize, Caret, ConnectorEnd, CoverPattern, DocumentDisplay,
+    DocumentId, DocumentKind, ElementId, ElementKind, GRID_STEP, OptionColor, PageCover, ShapeForm,
+    StrokeTool, TABLE_CELL_SIZE, Whiteboard, WhiteboardElement, Workspace,
 };
 use gpui::{
     ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
@@ -17,10 +19,12 @@ use super::Editor;
 use super::page_palette::PaletteChoice;
 use super::test_support::{click, is_drawn, open_editor_on};
 use super::whiteboard_clipboard::tests::small_image;
+use super::whiteboard_pens::HandTool;
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::tests::{
     center_of_card, double_click, drag, open_board, open_cities, shift_click_card,
 };
+use crate::tablet_input::{PenState, PenTip};
 
 /// The board shown, as saved.
 fn saved(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Whiteboard {
@@ -101,6 +105,25 @@ fn place_square(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Whiteboa
     last_element(editor, cx)
 }
 
+/// Points at the button of the documents, then clicks `line` of its list.
+fn take_document_tool(line: &'static str, cx: &mut VisualTestContext) {
+    point_at("whiteboard-documents", cx);
+    point_at(line, cx);
+    click(line, cx);
+    cx.run_until_parked();
+}
+
+/// Moves the pointer to the middle of what `selector` names.
+fn point_at(selector: &'static str, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    let place = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_mouse_move(place, None, Modifiers::none());
+    cx.run_until_parked();
+}
+
 // --- Tools -----------------------------------------------------------------------
 
 #[gpui::test]
@@ -143,6 +166,132 @@ fn a_shape_is_dragged_from_the_toolbar_onto_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_shapes_used_most_are_one_click_away(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    for (button, tool) in [
+        (
+            "whiteboard-quick-square",
+            BoardTool::Shape(ShapeForm::Rectangle),
+        ),
+        (
+            "whiteboard-quick-circle",
+            BoardTool::Shape(ShapeForm::Ellipse),
+        ),
+        (
+            "whiteboard-quick-shape",
+            BoardTool::Shape(ShapeForm::Diamond),
+        ),
+    ] {
+        click(button, cx);
+        assert_eq!(tool_in_hand(&editor, cx), tool);
+    }
+    click("whiteboard-quick-arrow", cx);
+    assert!(matches!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Arrow { has_head: true, .. }
+    ));
+    click("whiteboard-quick-square", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    assert!(matches!(
+        &last_element(&editor, cx).kind,
+        ElementKind::Shape(shape) if shape.form == ShapeForm::Rectangle
+    ));
+}
+
+#[gpui::test]
+fn the_last_small_tool_is_the_last_shape_taken_from_the_list(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-shapes", cx);
+    cx.run_until_parked();
+    assert!(
+        is_drawn("whiteboard-arrow-elbow", cx),
+        "arrows are there too"
+    );
+    // The cylinder.
+    click("whiteboard-shape-6", cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    // A square has its own small tool: the last one doesn't change.
+    cx.simulate_keystrokes("r escape");
+    click("whiteboard-quick-shape", cx);
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Shape(ShapeForm::Cylinder)
+    );
+}
+
+#[gpui::test]
+fn a_sticky_note_is_placed_yellow_and_written_in_at_once(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-sticky-note", cx);
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Shape(ShapeForm::StickyNote)
+    );
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Buy bread");
+    cx.simulate_keystrokes("escape");
+    let note = last_element(&editor, cx);
+    let ElementKind::Shape(shape) = &note.kind else {
+        panic!("a note is a shape: {note:?}");
+    };
+    assert_eq!(shape.form, ShapeForm::StickyNote);
+    assert_eq!(shape.color, OptionColor::Yellow);
+    assert_eq!(shape.text, "Buy bread");
+    assert_eq!(note.frame.size, ShapeForm::StickyNote.default_size());
+
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), 3, "one undo step");
+}
+
+#[gpui::test]
+fn the_letter_s_takes_a_sticky_note_even_an_empty_one_stays(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("s");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_keystrokes("escape");
+    let note = last_element(&editor, cx);
+    assert!(matches!(&note.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::StickyNote));
+    assert_eq!(selection(&editor, cx), [note.id]);
+}
+
+#[gpui::test]
+fn each_tool_of_the_toolbar_has_its_key(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let arrow = editor.read_with(cx, |editor, _| BoardTool::Arrow {
+        route: editor.board_options.arrow_route,
+        has_head: true,
+    });
+    for (keys, label, tool) in [
+        ("r", "R", BoardTool::Shape(ShapeForm::Rectangle)),
+        ("o", "O", BoardTool::Shape(ShapeForm::Ellipse)),
+        ("x", "X", arrow),
+        ("t", "T", BoardTool::Text),
+        ("shift-s", "⇧S", BoardTool::Section),
+        ("p", "P", BoardTool::Write(HandTool::Pen)),
+        ("shift-p", "⇧P", BoardTool::Write(HandTool::Pencil)),
+        ("shift-t", "⇧T", BoardTool::Table),
+        ("s", "S", BoardTool::Shape(ShapeForm::StickyNote)),
+    ] {
+        cx.simulate_keystrokes(keys);
+        assert_eq!(tool_in_hand(&editor, cx), tool, "{keys}");
+        let shown = editor.update(cx, |editor, cx| {
+            let action = editor.action_taking(tool).expect("a key");
+            crate::commands::shortcut_label(action.as_ref(), cx)
+        });
+        let label = label.replace(
+            '⇧',
+            if cfg!(target_os = "macos") {
+                "⇧"
+            } else {
+                "Shift+"
+            },
+        );
+        assert_eq!(shown.as_deref(), Some(label.as_str()));
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
 fn dragging_with_a_shape_in_hand_draws_its_size(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     cx.simulate_keystrokes("o");
@@ -154,9 +303,67 @@ fn dragging_with_a_shape_in_hand_draws_its_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pointing_at_the_documents_lists_the_three_kinds(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    assert!(!is_drawn("whiteboard-document-list", cx));
+    point_at("whiteboard-documents", cx);
+    for line in [
+        "whiteboard-new-page",
+        "whiteboard-new-database",
+        "whiteboard-new-whiteboard",
+    ] {
+        assert!(is_drawn(line, cx), "{line}");
+    }
+
+    // On the way from the button to the list, nothing closes it.
+    let button = cx.debug_bounds("whiteboard-documents").unwrap();
+    let list = cx.debug_bounds("whiteboard-document-list").unwrap();
+    let mut height = button.center().y;
+    while height > list.bottom() - px(4.) {
+        let on_the_way = point(button.center().x, height);
+        cx.simulate_mouse_move(on_the_way, None, Modifiers::none());
+        assert!(is_drawn("whiteboard-document-list", cx), "at {height}");
+        height -= px(1.);
+    }
+
+    let away = on_screen(&editor, FREE, cx);
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    assert!(!is_drawn("whiteboard-document-list", cx));
+}
+
+#[gpui::test]
+fn a_click_keeps_the_documents_open_until_the_next_one(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    point_at("whiteboard-documents", cx);
+    click("whiteboard-documents", cx);
+    let away = on_screen(&editor, FREE, cx);
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    assert!(is_drawn("whiteboard-document-list", cx), "kept open");
+    click("whiteboard-documents", cx);
+    assert!(!is_drawn("whiteboard-document-list", cx));
+}
+
+#[gpui::test]
+fn a_document_is_dragged_from_its_list_onto_the_board(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    point_at("whiteboard-documents", cx);
+    point_at("whiteboard-new-whiteboard", cx);
+    let line = cx.debug_bounds("whiteboard-new-whiteboard").unwrap();
+    let to = on_screen(&editor, FREE, cx);
+    drag(line.center(), to, Modifiers::none(), cx);
+    cx.run_until_parked();
+    assert!(matches!(
+        last_element(&editor, cx).kind,
+        ElementKind::Document(_)
+    ));
+    assert_eq!(saved(&editor, cx).elements.len(), 4);
+    assert!(!is_drawn("whiteboard-document-list", cx));
+}
+
+#[gpui::test]
 fn the_toolbar_adds_a_page_on_the_board_and_opens_it_beside(cx: &mut TestAppContext) {
     let (editor, cx, [board, ..]) = open_cities(cx);
-    click("whiteboard-new-page", cx);
+    take_document_tool("whiteboard-new-page", cx);
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_input("Kobe");
     cx.run_until_parked();
@@ -183,7 +390,7 @@ fn the_toolbar_adds_a_page_on_the_board_and_opens_it_beside(cx: &mut TestAppCont
 #[gpui::test]
 fn the_toolbar_adds_a_database_and_a_board_named_on_the_board(cx: &mut TestAppContext) {
     let (editor, cx, [_, board, _]) = open_board(cx);
-    click("whiteboard-new-database", cx);
+    take_document_tool("whiteboard-new-database", cx);
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_input("Books");
     cx.simulate_keystrokes("enter");
@@ -193,7 +400,7 @@ fn the_toolbar_adds_a_database_and_a_board_named_on_the_board(cx: &mut TestAppCo
     ));
     cx.simulate_keystrokes("secondary-z");
     cx.simulate_keystrokes("secondary-shift-z");
-    click("whiteboard-new-whiteboard", cx);
+    take_document_tool("whiteboard-new-whiteboard", cx);
     click_canvas(&editor, CanvasPoint::new(-30., 150.), Modifiers::none(), cx);
     cx.simulate_input("Ideas");
     cx.simulate_keystrokes("enter");
@@ -395,7 +602,7 @@ fn a_handle_resizes_the_selected_element(cx: &mut TestAppContext) {
 fn a_section_carries_what_is_inside(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     let square = place_square(&editor, cx);
-    cx.simulate_keystrokes("s");
+    cx.simulate_keystrokes("shift-s");
     let from = CanvasPoint::new(54., 144.);
     drag_canvas(
         &editor,
@@ -660,6 +867,37 @@ fn a_page_shown_by_its_content_opens_beside_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_page_shown_by_its_content_shows_its_cover_scrolling_with_it(cx: &mut TestAppContext) {
+    let (editor, cx, [_, _, kyoto]) = open_board(cx);
+    shift_click_card(0, cx);
+    click("board-style-content", cx);
+    assert!(!is_drawn("whiteboard-page-cover", cx), "no cover yet");
+    editor.update(cx, |editor, cx| {
+        let image = editor.workspace.add_image(small_image()).unwrap();
+        editor.workspace.edit_page(kyoto, |page| {
+            page.cover = Some(PageCover::centered(image));
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let frame = last_element(&editor, cx).frame;
+    let cover = cx.debug_bounds("whiteboard-page-cover").expect("a cover");
+    let corner = on_screen(&editor, frame.origin, cx);
+    assert!((cover.top() - corner.y).abs() < px(2.), "at the top");
+    assert!((f32::from(cover.size.width) - frame.size.width).abs() < 3.);
+    assert!(cover.size.height < cover.size.width / 2.);
+
+    editor.update(cx, |editor, cx| {
+        let pattern = PageCover::Pattern(CoverPattern::DotGrid);
+        editor
+            .workspace
+            .edit_page(kyoto, |page| page.cover = Some(pattern));
+        cx.notify();
+    });
+    assert!(is_drawn("whiteboard-page-cover", cx));
+}
+
+#[gpui::test]
 fn a_row_of_a_database_on_the_board_opens_beside_it(cx: &mut TestAppContext) {
     let mut workspace = Workspace::new();
     let notes = workspace.create_page("Notes");
@@ -702,7 +940,7 @@ fn a_read_only_board_changes_with_no_key(cx: &mut TestAppContext) {
     let before = saved(&editor, cx);
     shift_click_card(0, cx);
     cx.simulate_keystrokes(
-        "right shift-down secondary-d secondary-c secondary-v secondary-x backspace r",
+        "right shift-down secondary-d secondary-c secondary-v secondary-x backspace alt-right r",
     );
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     assert_eq!(saved(&editor, cx), before);
@@ -990,7 +1228,7 @@ fn an_arrow_released_near_a_dot_holds_on_it_unless_auto_snap_is_off(cx: &mut Tes
     );
 
     cx.simulate_keystrokes("escape");
-    click("whiteboard-arrows", cx);
+    click("whiteboard-shapes", cx);
     cx.run_until_parked();
     click("whiteboard-auto-snap", cx);
     cx.simulate_keystrokes("escape escape a");
@@ -1051,7 +1289,7 @@ fn an_arrow_clicks_under_the_finger_once_for_each_dot_it_snaps_to(cx: &mut TestA
 fn resizing_a_section_outlines_what_it_holds(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     let square = place_square(&editor, cx);
-    cx.simulate_keystrokes("escape s");
+    cx.simulate_keystrokes("escape shift-s");
     let corner = CanvasPoint::new(square.frame.origin.x - 36., square.frame.origin.y - 18.);
     let end = CanvasPoint::new(corner.x + 90., corner.y + 90.);
     drag_canvas(&editor, corner, end, Modifiers::none(), cx);
@@ -1201,6 +1439,22 @@ fn the_font_of_a_text_is_chosen_in_the_style_bar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_line_parts_the_sizes_of_a_text_from_its_fonts(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Kyoto");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let left_of = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(selector).expect(selector).left()
+    };
+    let line = left_of("board-style-font-separator", cx);
+    assert!(left_of("board-style-huge", cx) < line);
+    assert!(line < left_of("board-style-sans", cx));
+}
+
+#[gpui::test]
 fn the_last_line_of_the_text_being_typed_can_be_clicked(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     cx.simulate_keystrokes("t");
@@ -1233,7 +1487,7 @@ fn a_page_placed_on_the_board_goes_between_the_sidebar_and_the_panel(cx: &mut Te
         cx.notify();
     });
     cx.run_until_parked();
-    click("whiteboard-new-page", cx);
+    take_document_tool("whiteboard-new-page", cx);
     // Near the right edge: the panel would cover it.
     click_canvas(
         &editor,
@@ -1683,6 +1937,29 @@ fn an_arrow_released_over_nothing_asks_what_goes_there(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn what_goes_at_the_end_of_an_arrow_is_listed_by_group(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    arrow_from_first_card(&editor, FREE, cx);
+    for group in [
+        "palette-group-New document",
+        "palette-group-Text and notes",
+        "palette-group-Shapes",
+    ] {
+        assert!(is_drawn(group, cx), "{group}");
+    }
+    assert!(!is_drawn("palette-group-Existing documents", cx));
+    // More than a palette usually lists: none is cut.
+    let choices = editor.read_with(cx, |editor, _| editor.page_palette_choices());
+    for tool in [BoardTool::Table, BoardTool::Shape(ShapeForm::TriangleDown)] {
+        assert!(choices.contains(&PaletteChoice::Element(tool)), "{tool:?}");
+    }
+    // Only the groups with a result keep their title.
+    cx.simulate_input("osak");
+    assert!(is_drawn("palette-group-Existing documents", cx));
+    assert!(!is_drawn("palette-group-Shapes", cx));
+}
+
+#[gpui::test]
 fn the_end_of_an_arrow_can_take_a_document_or_stay_free(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     let arrow = arrow_from_first_card(&editor, FREE, cx);
@@ -1706,4 +1983,350 @@ fn the_end_of_an_arrow_can_take_a_document_or_stay_free(cx: &mut TestAppContext)
     let board = saved(&editor, cx);
     let end = board.element(arrow).unwrap().connector().unwrap().end;
     assert_eq!(end.element(), Some(link.id));
+}
+
+// --- Siblings -------------------------------------------------------------------
+
+/// The dot on the right of the element selected alone.
+const RIGHT_DOT: &str = "whiteboard-arrow-from-1";
+
+#[gpui::test]
+fn a_click_on_a_dot_adds_the_same_shape_joined_by_an_arrow(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    let count = saved(&editor, cx).elements.len();
+    click(RIGHT_DOT, cx);
+    let board = saved(&editor, cx);
+    assert_eq!(board.elements.len(), count + 2, "a shape and its arrow");
+    let sibling = &board.elements[count];
+    assert!(
+        matches!(&sibling.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::Rectangle)
+    );
+    assert_eq!(sibling.frame.size, square.frame.size);
+    assert_eq!(sibling.frame.origin.y, square.frame.origin.y);
+    assert!(sibling.frame.origin.x > square.frame.right());
+    let arrow = &board.elements[count + 1];
+    assert_eq!(
+        arrow_ends(arrow).map(ConnectorEnd::element),
+        [Some(square.id), Some(sibling.id)]
+    );
+    assert_eq!(selection(&editor, cx), [sibling.id]);
+
+    // The next click goes on from it.
+    click(RIGHT_DOT, cx);
+    assert_eq!(saved(&editor, cx).elements.len(), count + 4);
+    cx.simulate_keystrokes("secondary-z secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), count, "one step each");
+}
+
+#[gpui::test]
+fn option_and_an_arrow_key_add_a_sibling_on_that_side(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    let count = saved(&editor, cx).elements.len();
+    for (key, is_there) in [
+        (
+            "alt-right",
+            (|new, old| new.x > old.x) as fn(CanvasPoint, CanvasPoint) -> bool,
+        ),
+        ("alt-left", |new, old| new.x < old.x),
+        ("alt-up", |new, old| new.y < old.y),
+        ("alt-down", |new, old| new.y > old.y),
+    ] {
+        cx.simulate_keystrokes(key);
+        let board = saved(&editor, cx);
+        assert_eq!(board.elements.len(), count + 2, "{key}: a shape, an arrow");
+        let &[sibling] = selection(&editor, cx).as_slice() else {
+            panic!("{key}: the sibling alone is selected");
+        };
+        let sibling = board.element(sibling).unwrap();
+        assert!(
+            is_there(sibling.frame.centre(), square.frame.centre()),
+            "{key}"
+        );
+        assert_eq!(sibling.frame.size, square.frame.size);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(saved(&editor, cx).elements.len(), count, "one undo step");
+        editor.update(cx, |editor, _| {
+            editor.pane.whiteboard.as_mut().unwrap().selected = vec![square.id];
+        });
+    }
+}
+
+#[gpui::test]
+fn option_and_an_arrow_key_do_nothing_without_one_element(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let before = saved(&editor, cx);
+    cx.simulate_keystrokes("alt-right");
+    cx.simulate_keystrokes("secondary-a alt-right");
+    assert_eq!(saved(&editor, cx), before);
+}
+
+#[gpui::test]
+fn option_and_an_arrow_key_ask_what_goes_after_a_document(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    shift_click_card(0, cx);
+    cx.simulate_keystrokes("alt-down");
+    assert!(is_drawn("page-palette", cx));
+    let arrow = last_element(&editor, cx);
+    assert!(arrow.connector().is_some());
+}
+
+#[gpui::test]
+fn the_sibling_of_a_sticky_note_is_written_in_at_once(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("s");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("escape");
+    click(RIGHT_DOT, cx);
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("escape");
+    let board = saved(&editor, cx);
+    let notes: Vec<&str> = board
+        .elements
+        .iter()
+        .filter(|element| matches!(element.kind, ElementKind::Shape(_)))
+        .filter_map(WhiteboardElement::text)
+        .collect();
+    assert_eq!(notes, ["First", "Second"]);
+}
+
+#[gpui::test]
+fn a_sibling_out_of_view_is_glided_to(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    place_square(&editor, cx);
+    for _ in 0..8 {
+        click(RIGHT_DOT, cx);
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            editor.pane.whiteboard.as_mut().unwrap().finish_glide();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let sibling = selection(&editor, cx)[0];
+    let frame = saved(&editor, cx).element(sibling).unwrap().frame;
+    let centre = on_screen(&editor, frame.centre(), cx);
+    assert_eq!(saved(&editor, cx).elements.len(), 3 + 1 + 2 * 8);
+    let bounds = editor.read_with(cx, |editor, _| {
+        editor.pane.whiteboard.as_ref().unwrap().canvas_bounds()
+    });
+    assert!(bounds.unwrap().contains(&centre));
+}
+
+#[gpui::test]
+fn a_click_on_the_dot_of_a_document_asks_what_goes_there(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let kyoto = saved(&editor, cx).elements[0].id;
+    let centre = center_of_card(0, cx);
+    cx.simulate_mouse_move(centre, None, Modifiers::none());
+    cx.run_until_parked();
+    click("whiteboard-hover-arrow-2", cx);
+    assert!(is_drawn("page-palette", cx));
+    cx.simulate_input("sticky");
+    cx.simulate_keystrokes("enter");
+    let board = saved(&editor, cx);
+    let arrow = board
+        .elements
+        .iter()
+        .find(|element| element.connector().is_some())
+        .expect("an arrow");
+    let [start, end] = arrow_ends(arrow).map(ConnectorEnd::element);
+    assert_eq!(start, Some(kyoto));
+    let note = board.element(end.expect("held")).unwrap();
+    assert!(matches!(&note.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::StickyNote));
+}
+
+// --- The tablet mode --------------------------------------------------------------
+
+/// "Cities" in the tablet mode.
+fn open_tablet_board(cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-tablet-mode", cx);
+    cx.run_until_parked();
+    (editor, cx)
+}
+
+/// Draws through `places` with the tool in hand, without lifting it.
+fn press_through(editor: &Entity<Editor>, places: &[CanvasPoint], cx: &mut VisualTestContext) {
+    let start = on_screen(editor, places[0], cx);
+    cx.simulate_mouse_move(start, None, Modifiers::none());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    for &place in &places[1..] {
+        let place = on_screen(editor, place, cx);
+        cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
+    }
+}
+
+/// Lifts the tool at `place`.
+fn lift_at(editor: &Entity<Editor>, place: CanvasPoint, cx: &mut VisualTestContext) {
+    let place = on_screen(editor, place, cx);
+    cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// The outline of a square of `side` whose corner is `corner`, closed.
+fn square_outline(corner: CanvasPoint, side: f32) -> Vec<CanvasPoint> {
+    let steps = 12;
+    let along = |step: usize| side * step as f32 / steps as f32;
+    let at = |x: f32, y: f32| corner.moved_by(CanvasOffset::new(x, y));
+    let mut outline = Vec::new();
+    outline.extend((0..steps).map(|step| at(along(step), 0.)));
+    outline.extend((0..steps).map(|step| at(side, along(step))));
+    outline.extend((0..steps).map(|step| at(side - along(step), side)));
+    outline.extend((0..=steps).map(|step| at(0., side - along(step))));
+    outline
+}
+
+#[gpui::test]
+fn the_tablet_mode_moves_the_pens_to_their_own_bar(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    assert!(is_drawn("whiteboard-ink-bar", cx));
+    assert!(!is_drawn("whiteboard-pen", cx));
+    click("whiteboard-ink-pencil", cx);
+    assert!(is_drawn("board-size-4", cx), "its sizes");
+    assert!(is_drawn("board-color-0", cx), "and its colours");
+
+    // Off again, a tool of the mode alone doesn't stay in hand.
+    click("whiteboard-ink-fine-liner", cx);
+    click("whiteboard-tablet-mode", cx);
+    assert!(!is_drawn("whiteboard-ink-bar", cx));
+    assert!(is_drawn("whiteboard-pen", cx));
+    assert_eq!(tool_in_hand(&editor, cx), BoardTool::Select);
+}
+
+#[gpui::test]
+fn a_line_has_the_size_and_the_ink_of_its_pen(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    let line = [FREE, CanvasPoint::new(FREE.x + 60., FREE.y + 20.)];
+    click("whiteboard-ink-fine-liner", cx);
+    click("board-size-4", cx);
+    press_through(&editor, &line, cx);
+    lift_at(&editor, line[1], cx);
+    let board = saved(&editor, cx);
+    let stroke = board.strokes.iter().next().expect("a line");
+    assert_eq!(stroke.tool, StrokeTool::Monoline);
+    assert_eq!(
+        stroke.canvas_width(),
+        crate::theme::BOARD_FINE_LINER_WIDTHS.1
+    );
+    assert!(stroke.points.iter().all(|point| point.brush.is_none()));
+}
+
+#[gpui::test]
+fn the_pressure_of_the_pen_is_kept_and_its_other_end_erases(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    let hold_pen = |pressure: f32, erases: bool, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, _| {
+            editor.pen.set(PenState {
+                tip: PenTip {
+                    pressure: Some(pressure),
+                    tilt: None,
+                },
+                erases,
+                is_finger: false,
+            });
+        });
+    };
+    let line = [FREE, CanvasPoint::new(FREE.x + 60., FREE.y + 20.)];
+    click("whiteboard-ink-pen", cx);
+    hold_pen(0.5, false, cx);
+    press_through(&editor, &line, cx);
+    lift_at(&editor, line[1], cx);
+    let board = saved(&editor, cx);
+    let stroke = board.strokes.iter().next().expect("a line");
+    assert!(
+        stroke
+            .points
+            .iter()
+            .all(|point| point.force.is_some() && point.brush.is_some())
+    );
+
+    hold_pen(0.5, true, cx);
+    press_through(&editor, &line, cx);
+    lift_at(&editor, line[1], cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 0, "erased");
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Write(HandTool::Pen),
+        "the pen stays in hand"
+    );
+}
+
+#[gpui::test]
+fn a_square_drawn_and_held_becomes_a_shape(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    click("whiteboard-ink-pen", cx);
+    let outline = square_outline(FREE, 120.);
+    let count = saved(&editor, cx).elements.len();
+
+    // Lifted at once, it stays a line.
+    press_through(&editor, &outline, cx);
+    lift_at(&editor, FREE, cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 1);
+    cx.simulate_keystrokes("secondary-z");
+
+    press_through(&editor, &outline, cx);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    lift_at(&editor, FREE, cx);
+    let board = saved(&editor, cx);
+    assert_eq!(board.strokes.iter().count(), 0);
+    assert_eq!(board.elements.len(), count + 1);
+    assert!(
+        matches!(&last_element(&editor, cx).kind, ElementKind::Shape(shape) if shape.form == ShapeForm::Rectangle)
+    );
+}
+
+#[gpui::test]
+fn the_lasso_takes_what_is_inside_then_moves_it(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    click("whiteboard-ink-fine-liner", cx);
+    let inside = [
+        CanvasPoint::new(FREE.x + 40., FREE.y + 40.),
+        CanvasPoint::new(FREE.x + 80., FREE.y + 60.),
+    ];
+    press_through(&editor, &inside, cx);
+    lift_at(&editor, inside[1], cx);
+    let stroke = saved(&editor, cx).strokes.iter().next().unwrap().id;
+
+    click("whiteboard-ink-lasso", cx);
+    press_through(&editor, &square_outline(FREE, 120.), cx);
+    lift_at(&editor, FREE, cx);
+    assert_eq!(selection(&editor, cx), [stroke]);
+
+    let left_of = |cx: &mut VisualTestContext| {
+        let board = saved(&editor, cx);
+        board.strokes.get(stroke).unwrap().bounds().origin.x
+    };
+    let before = left_of(cx);
+    let from = CanvasPoint::new(FREE.x + 60., FREE.y + 50.);
+    let to = CanvasPoint::new(from.x + 90., from.y);
+    press_through(&editor, &[from, to], cx);
+    lift_at(&editor, to, cx);
+    assert!((left_of(cx) - before - 90.).abs() < 1.);
+    assert_eq!(selection(&editor, cx), [stroke], "still selected");
+
+    click("whiteboard-ink-delete", cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 0);
+    click("whiteboard-ink-undo", cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 1);
+}
+
+#[gpui::test]
+fn a_finger_never_writes_with_the_pen_in_hand(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    let square = place_square(&editor, cx).id;
+    click("whiteboard-ink-pen", cx);
+    editor.update(cx, |editor, _| {
+        editor.pen.set(PenState {
+            is_finger: true,
+            ..PenState::default()
+        });
+    });
+    press_through(&editor, &[FREE], cx);
+    lift_at(&editor, FREE, cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 0);
+    assert_eq!(selection(&editor, cx), [square], "it selects");
 }

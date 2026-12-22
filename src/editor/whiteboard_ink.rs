@@ -8,10 +8,13 @@
 //! - A see-through ink (the highlighter, watercolour) always has one
 //!   width, its widest: a ribbon's pieces overlap, and would show darker
 //!   where they do.
-//! - The grain of a pencil or a crayon is not drawn: they are plain lines.
+//! - A pencil, a crayon and a highlighter have a look of their own (see
+//!   `whiteboard_textures`), seen from near enough to notice it.
 
-use atelier_core::{CanvasPoint, Stroke, StrokeTool};
+use atelier_core::{CanvasPoint, FULL_PRESSURE_FORCE, Stroke, StrokeTool};
 use gpui::{Path, PathBuilder, PathVertex, Pixels, Point, point, px};
+
+use super::whiteboard_textures::{marker, pencil};
 
 /// The thinnest a line is drawn, in canvas units: the lightest touch of a
 /// pen still leaves a hair.
@@ -31,6 +34,12 @@ const ROUND_END_PIECES: usize = 12;
 /// to be drawn round: farther, they are smaller than a pixel.
 const ROUND_UP_TO: f32 = 0.25;
 
+/// The same for the nib of a highlighter to show.
+const MARKER_UP_TO: f32 = 1.;
+
+/// How hard a pencil presses when nothing says it (the mouse).
+const USUAL_DARKNESS: f32 = 0.6;
+
 /// The turn between two pieces of a ribbon past which its joint is drawn
 /// round, as the cosine of the angle (about 25°).
 const ROUND_TURN_COSINE: f32 = 0.9;
@@ -41,18 +50,21 @@ const ROUND_TURN_COSINE: f32 = 0.9;
 pub(super) struct InkSample {
     pub(super) place: Point<Pixels>,
     pub(super) width: f32,
+    /// How hard a pencil presses there, from 0 to 1.
+    pub(super) darkness: f32,
 }
 
 impl InkSample {
     /// Between this one and `other`, `share` of the way.
-    fn towards(self, other: Self, share: f32) -> Self {
+    pub(super) fn towards(self, other: Self, share: f32) -> Self {
         Self {
             place: self.place + (other.place - self.place) * share,
             width: self.width + (other.width - self.width) * share,
+            darkness: self.darkness + (other.darkness - self.darkness) * share,
         }
     }
 
-    fn middle(self, other: Self) -> Self {
+    pub(super) fn middle(self, other: Self) -> Self {
         self.towards(other, 0.5)
     }
 }
@@ -60,6 +72,11 @@ impl InkSample {
 /// Whether what is under a line of `tool` shows through it.
 pub(super) fn is_see_through(tool: &StrokeTool) -> bool {
     matches!(tool, StrokeTool::Highlighter | StrokeTool::Watercolor)
+}
+
+/// Whether a line of `tool` shows the grain of the paper.
+pub(super) fn is_grainy(tool: &StrokeTool) -> bool {
+    matches!(tool, StrokeTool::Pencil | StrokeTool::Crayon)
 }
 
 /// Where `stroke` starts on the board. `None` without a point.
@@ -85,9 +102,17 @@ pub(super) fn samples_of(stroke: &Stroke) -> Vec<InkSample> {
             let width = drawn_point
                 .brush
                 .map_or(stroke.canvas_width(), |brush| brush.drawn_width());
+            let darkness = drawn_point.force.map_or(USUAL_DARKNESS, |force| {
+                (force as f32 / FULL_PRESSURE_FORCE as f32)
+                    .clamp(0., 1.)
+                    .sqrt()
+            });
+            // A pencil lying flat spreads its ink over a wide line.
+            let spread = (2. * stroke.canvas_width() / width.max(THINNEST_LINE)).min(1.);
             InkSample {
                 place: point(px(place.x - first.x), px(place.y - first.y)),
                 width: (width * scale).max(THINNEST_LINE),
+                darkness: darkness * spread,
             }
         })
         .collect();
@@ -105,9 +130,25 @@ fn widest(samples: &[InkSample]) -> f32 {
 }
 
 /// `stroke` as triangles, in canvas units from its first point, passing at
-/// most `tolerance` away from it.
-pub(super) fn line_triangles(stroke: &Stroke, tolerance: f32) -> Vec<PathVertex<Pixels>> {
+/// most `tolerance` away from it. A pencil's has its grain when it is seen
+/// from near and `has_grain` says so.
+pub(super) fn line_triangles(
+    stroke: &Stroke,
+    tolerance: f32,
+    has_grain: bool,
+) -> Vec<PathVertex<Pixels>> {
     let samples = samples_of(stroke);
+    // The same triangles at every near zoom: the grain doesn't change under
+    // the eye.
+    if is_grainy(&stroke.tool) && !samples.is_empty() && tolerance <= ROUND_UP_TO {
+        return pencil(&samples, has_grain);
+    }
+    if stroke.tool == StrokeTool::Highlighter
+        && tolerance <= MARKER_UP_TO
+        && let Some(surface) = marker(&samples, tolerance)
+    {
+        return surface;
+    }
     let widest = widest(&samples);
     let has_one_width = samples
         .iter()
@@ -168,7 +209,7 @@ fn even_line(samples: &[InkSample], width: f32, tolerance: f32) -> Vec<PathVerte
 /// The triangles of a line whose width changes along `line`: one quad for
 /// each piece, joined where they meet. With `is_round`, its ends and its
 /// sharp turns are round.
-fn ribbon(line: &[InkSample], is_round: bool) -> Vec<PathVertex<Pixels>> {
+pub(super) fn ribbon(line: &[InkSample], is_round: bool) -> Vec<PathVertex<Pixels>> {
     // Two samples at the same place have no direction between them.
     let mut line = line.to_vec();
     line.dedup_by(|next, kept| (next.place - kept.place).magnitude() < 1e-3);
@@ -216,7 +257,7 @@ fn ribbon(line: &[InkSample], is_round: bool) -> Vec<PathVertex<Pixels>> {
 }
 
 /// The direction from `start` to `end`, two different places, of length 1.
-fn direction(start: Point<Pixels>, end: Point<Pixels>) -> Point<f32> {
+pub(super) fn direction(start: Point<Pixels>, end: Point<Pixels>) -> Point<f32> {
     let along = end - start;
     let (x, y) = (f32::from(along.x), f32::from(along.y));
     let length = x.hypot(y);
@@ -231,7 +272,7 @@ fn sides(sample: InkSample, direction: Point<f32>) -> (Point<Pixels>, Point<Pixe
 }
 
 /// A disc as wide as the line at `sample`.
-fn add_disc(path: &mut Path<Pixels>, sample: InkSample) {
+pub(super) fn add_disc(path: &mut Path<Pixels>, sample: InkSample) {
     let on_edge = |piece: usize| {
         let angle = std::f32::consts::TAU * piece as f32 / ROUND_END_PIECES as f32;
         let half = sample.width / 2.;
@@ -242,7 +283,7 @@ fn add_disc(path: &mut Path<Pixels>, sample: InkSample) {
     }
 }
 
-fn add_triangle(
+pub(super) fn add_triangle(
     path: &mut Path<Pixels>,
     first: Point<Pixels>,
     second: Point<Pixels>,
@@ -256,7 +297,7 @@ fn add_triangle(
 
 /// The round line of [`smoothed`], each of its curves cut in
 /// [`RIBBON_PIECES`].
-fn finely_smoothed(samples: &[InkSample]) -> Vec<InkSample> {
+pub(super) fn finely_smoothed(samples: &[InkSample]) -> Vec<InkSample> {
     let (Some(&first), Some(&last)) = (samples.first(), samples.last()) else {
         return Vec::new();
     };

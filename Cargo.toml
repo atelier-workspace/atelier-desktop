@@ -77,6 +77,14 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022
 # on 2026-12-05). GPUI already builds it on Linux with the same features:
 # nothing more is compiled. MIT.
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "settings"] }
+# The pressure of a pen and the fingers on a touch screen, that GPUI leaves
+# out, for the tablet mode of the whiteboards (`src/tablet_input/`, ADR
+# 0103, approved on 2026-12-22). GPUI already builds the three of them on
+# Linux: same versions, same features. MIT (raw-window-handle: MIT OR
+# Apache-2.0 OR Zlib).
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31.11", features = ["system"] }
+wayland-protocols = { version = "0.32.9", features = ["client", "staging"] }
 
 # Haptic feedback on the trackpad (`src/haptics.rs`) and the system's
 # "Swipe between pages" setting (`editor::navigation_gestures`), ADR 0034,
@@ -84,10 +92,12 @@ ashpd = { version = "0.13.13", default-features = false, features = ["async-io",
 # small haptic part is compiled in addition. Its colour part reads the
 # system's accent colour (`src/system_accent.rs`, ADR 0046, approved on
 # 2026-12-05). Zlib OR Apache-2.0 OR MIT.
+# The tablet mode of the whiteboards reads the pen of a graphics tablet with
+# it (`src/tablet_input/macos.rs`, ADR 0103).
 # The onboarding also raises its window and prints the recovery words
 # (`src/onboarding/`): more features of the same crates, no new one.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSEvent", "NSHapticFeedback", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSText", "NSTextView", "NSFont", "NSPrintInfo", "NSPrintOperation", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSColor", "NSColorSpace", "NSEvent", "NSHapticFeedback", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSText", "NSTextView", "NSFont", "NSPrintInfo", "NSPrintOperation", "objc2-core-foundation"] }
 # Schedules the reminders with macOS, which rings them even once Atelier is
 # closed (`src/reminders.rs`, ADR 0054, approved on 2026-12-08). GPUI already
 # builds the three of them: same versions. objc2-user-notifications and

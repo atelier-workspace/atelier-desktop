@@ -176,6 +176,14 @@ impl Editor {
             },
             cx,
         );
+        let tablet_mode = render_choices(
+            "board-option-tablet",
+            &[true, false],
+            options.tablet_mode,
+            on_or_off,
+            |editor, is_on, cx| editor.set_tablet_mode(is_on, cx),
+            cx,
+        );
         div()
             .id("whiteboard-option-list")
             .debug_selector(|| "whiteboard-option-list".to_string())
@@ -195,6 +203,7 @@ impl Editor {
             .child(line("Open pages in", pages_open))
             .child(line("New arrows", new_arrows))
             .child(line("Auto snap arrows", arrows_snap))
+            .child(line("Tablet mode", tablet_mode))
             .child(
                 div()
                     .text_size(px(12.))

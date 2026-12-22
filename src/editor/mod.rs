@@ -192,12 +192,16 @@ mod whiteboard_menu;
 mod whiteboard_opening;
 mod whiteboard_options;
 mod whiteboard_panning;
+mod whiteboard_pens;
 mod whiteboard_previews;
 mod whiteboard_scenes;
+mod whiteboard_siblings;
 mod whiteboard_spawn;
 mod whiteboard_strokes;
 mod whiteboard_style_bar;
+mod whiteboard_tablet;
 mod whiteboard_text;
+mod whiteboard_textures;
 mod whiteboard_tools;
 mod whiteboard_top_bar;
 #[cfg(test)]
@@ -343,10 +347,17 @@ actions!(
         TakeEllipse,
         TakeArrow,
         TakeLine,
+        TakeStickyNote,
         TakeSection,
+        TakeTable,
         TakePen,
+        TakePencil,
         TakeHighlighter,
         TakeEraser,
+        AddSiblingLeft,
+        AddSiblingRight,
+        AddSiblingAbove,
+        AddSiblingBelow,
         FrameSelection,
         ZoomInOnBoard,
         ZoomOutOnBoard,
@@ -595,9 +606,20 @@ pub struct Editor {
     preview_origin: Option<whiteboard_previews::PreviewOrigin>,
     /// The board shrinking back to its preview (see `whiteboard_previews`).
     preview_return: Option<whiteboard_previews::PreviewReturn>,
-    /// The colours of the whiteboards' pens, kept from one board to the
-    /// next.
-    board_pens: whiteboard_strokes::BoardPens,
+    /// The colours and the sizes of the whiteboards' pens, kept from one
+    /// board to the next.
+    board_pens: whiteboard_pens::BoardPens,
+    /// The tablet's pen as it is now (see `tablet_input`).
+    pen: crate::tablet_input::SharedPen,
+    /// Fills `pen`, in the tablet mode only.
+    tablet_input: Option<crate::tablet_input::TabletInput>,
+    /// The pen while it writes, in the tablet mode.
+    watched_pen: Option<whiteboard_tablet::WatchedPen>,
+    /// The last shape taken that has no small tool of its own in the
+    /// whiteboards' toolbar, for the session: it gets one.
+    quick_shape: atelier_core::ShapeForm,
+    /// How the cursor of the field that has the keyboard blinks.
+    field_caret_motion: caret_motion::FieldCaretMotion,
     /// What every whiteboard does unless told otherwise.
     board_options: crate::preferences::BoardOptions,
     /// Pages whose sub-pages are shown in the sidebar.
@@ -1029,7 +1051,12 @@ impl Editor {
             preview_drawings: RefCell::new(HashMap::new()),
             preview_origin: None,
             preview_return: None,
-            board_pens: whiteboard_strokes::BoardPens::default(),
+            board_pens: whiteboard_pens::BoardPens::default(),
+            pen: crate::tablet_input::SharedPen::default(),
+            tablet_input: None,
+            watched_pen: None,
+            quick_shape: whiteboard_tools::FIRST_QUICK_SHAPE,
+            field_caret_motion: caret_motion::FieldCaretMotion::default(),
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
@@ -5017,6 +5044,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_tablet_mode(window, cx);
         if let Some((measured, started)) = self.pending_timing.take() {
             window.on_next_frame(move |_, _| perf::report(measured, started.elapsed()));
         }
@@ -5044,6 +5072,7 @@ impl Render for Editor {
         if cx.reduce_motion() {
             self.tab_bar_motion.settle();
         }
+        self.advance_field_caret(Instant::now(), window, cx);
         let showing_whiteboard = self.shows_whiteboard();
         if showing_whiteboard {
             self.prepare_whiteboard_for_frame(cx);

@@ -561,11 +561,14 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",
  "unicode-segmentation",
  "ureq",
+ "wayland-client",
+ "wayland-protocols",
  "zeroize",
 ]
 

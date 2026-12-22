@@ -137,18 +137,18 @@ pub(super) struct CoverReposition {
 
 /// How the image is laid out in the cover's frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct CoverLayout {
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
+pub(super) struct CoverLayout {
+    pub(super) left: f32,
+    pub(super) top: f32,
+    pub(super) width: f32,
+    pub(super) height: f32,
 }
 
 /// Where an image of `image_size` goes in a frame of `frame_width` by
 /// `frame_height`, filling it without changing its proportions: a tall
 /// image overflows below and above (`position` picks the part shown), a
 /// wide one overflows on the sides (centered).
-fn cover_layout(
+pub(super) fn cover_layout(
     image_size: (u32, u32),
     frame_width: f32,
     frame_height: f32,

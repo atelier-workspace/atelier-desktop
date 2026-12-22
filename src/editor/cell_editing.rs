@@ -210,7 +210,8 @@ impl Editor {
         }
     }
 
-    fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+    /// The same field, to change it.
+    pub(super) fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         if let Some(page_palette) = &mut self.page_palette {
             return Some(&mut page_palette.search_field);
         }

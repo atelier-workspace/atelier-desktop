@@ -327,7 +327,7 @@ mod tests {
 
     #[gpui::test]
     fn a_read_only_whiteboard_has_no_tools(cx: &mut TestAppContext) {
-        assert_hidden_when_read_only(cx, &["whiteboard-new-page"], |editor, cx, sample| {
+        assert_hidden_when_read_only(cx, &["whiteboard-documents"], |editor, cx, sample| {
             open_document(editor, cx, sample.board)
         });
     }

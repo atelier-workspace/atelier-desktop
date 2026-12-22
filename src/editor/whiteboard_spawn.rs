@@ -3,7 +3,7 @@
 //! An arrow drawn from an element of a whiteboard asks for what it leads
 //! to: the palette opens at its end (`PalettePurpose::SpawnAtArrow`) with
 //! the elements a board can hold, and, once something is typed, the
-//! documents of the workspace. The chosen one is placed there, its side
+//! documents of the workspace, each kind under its title. The chosen one is placed there, its side
 //! turned to the arrow, which holds on it. Without a choice, the arrow
 //! keeps its free end.
 
@@ -17,8 +17,9 @@ use super::Editor;
 use super::page_palette::{PALETTE_LENGTH, PaletteChoice, PalettePurpose};
 use super::whiteboard_tools::BoardTool;
 
-/// The elements an arrow can lead to, with other words that find them.
-const SPAWNED_ELEMENTS: [(BoardTool, &str); 12] = [
+/// The elements an arrow can lead to, with other words that find them. Those
+/// of one group ([`group_of`]) follow each other.
+const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
     (
         BoardTool::Document(DocumentKind::Page),
         "page note document",
@@ -33,6 +34,11 @@ const SPAWNED_ELEMENTS: [(BoardTool, &str); 12] = [
     ),
     (BoardTool::Text, "text"),
     (
+        BoardTool::Shape(ShapeForm::StickyNote),
+        "shape sticky note paper",
+    ),
+    (BoardTool::Table, "simple grid"),
+    (
         BoardTool::Shape(ShapeForm::Rectangle),
         "shape rectangle box",
     ),
@@ -42,8 +48,22 @@ const SPAWNED_ELEMENTS: [(BoardTool, &str); 12] = [
     (BoardTool::Shape(ShapeForm::Cylinder), "shape storage"),
     (BoardTool::Shape(ShapeForm::TriangleUp), "shape"),
     (BoardTool::Shape(ShapeForm::TriangleDown), "shape"),
-    (BoardTool::Table, "simple grid"),
 ];
+
+/// The title of the shapes in the menu.
+pub(super) const SHAPES_GROUP: &str = "Shapes";
+
+/// The title `choice` is listed under in the menu.
+pub(super) fn group_of(choice: PaletteChoice) -> &'static str {
+    match choice {
+        PaletteChoice::Element(BoardTool::Document(_)) => "New document",
+        PaletteChoice::Element(BoardTool::Shape(form)) if form != ShapeForm::StickyNote => {
+            SHAPES_GROUP
+        }
+        PaletteChoice::Element(_) => "Text and notes",
+        _ => "Existing documents",
+    }
+}
 
 /// Where an element of `size` goes to be held at `end` by an arrow coming
 /// from `start`, and the side that holds it: the one the arrow arrives on.
@@ -79,6 +99,17 @@ impl Editor {
         self.open_page_palette(PalettePurpose::SpawnAtArrow(arrow), pointer, cx);
     }
 
+    /// Opens the menu at the free end of `arrow`, wherever the pointer is:
+    /// the arrow was not drawn with it.
+    pub(super) fn ask_what_to_spawn_at_end(&mut self, arrow: ElementId, cx: &mut Context<Self>) {
+        let end = self.pane.whiteboard.as_ref().and_then(|view| {
+            let path = self.workspace.whiteboard(view.id)?.connector_path(arrow)?;
+            let corner = view.canvas_bounds()?.origin;
+            Some(corner + view.camera.to_view(*path.last()?))
+        });
+        self.open_page_palette(PalettePurpose::SpawnAtArrow(arrow), end, cx);
+    }
+
     /// The lines of the menu for `query`: the elements, then the documents
     /// it finds once something is typed.
     pub(super) fn spawn_choices(&self, query: &str) -> Vec<PaletteChoice> {
@@ -98,7 +129,9 @@ impl Editor {
             .into_iter()
             .filter(|&document| Some(document) != board)
             .map(PaletteChoice::Page);
-        elements.chain(documents).take(PALETTE_LENGTH).collect()
+        // Every element fits in the list, whatever its usual length.
+        let length = PALETTE_LENGTH.max(SPAWNED_ELEMENTS.len());
+        elements.chain(documents).take(length).collect()
     }
 
     /// Places `choice` at the free end of `arrow`, which then holds on it.
@@ -163,6 +196,16 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_group_of_the_menu_is_in_one_piece() {
+        let mut groups: Vec<&str> = SPAWNED_ELEMENTS
+            .iter()
+            .map(|&(tool, _)| group_of(PaletteChoice::Element(tool)))
+            .collect();
+        groups.dedup();
+        assert_eq!(groups, ["New document", "Text and notes", "Shapes"]);
+    }
 
     #[test]
     fn the_side_turned_to_the_arrow_is_at_its_end() {

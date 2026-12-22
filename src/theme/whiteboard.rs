@@ -87,6 +87,12 @@ pub const BOARD_LABEL_MAX_WIDTH: f32 = 216.;
 pub const BOARD_IMAGE_MAX_SIDE: f32 = 486.;
 /// The title and the text of a page shown by its content.
 pub const BOARD_PAGE_PADDING: f32 = 24.;
+/// The share of a page's width its cover is high, when the page is read on a
+/// board: as on the page itself, a wide band.
+pub const BOARD_PAGE_COVER_SHARE: f32 = 0.3;
+/// The closest marks of a pattern cover seen from afar, in pixels: closer,
+/// they would be a grey block, and thousands of them.
+pub const BOARD_PAGE_COVER_CLOSEST_MARKS: f32 = 6.;
 pub const BOARD_PAGE_TITLE_SIZE: f32 = 26.;
 pub const BOARD_PAGE_TEXT_SIZE: f32 = 14.;
 /// The rows of a database shown by its content, and its other parts.
@@ -115,6 +121,28 @@ pub const BOARD_PRESS_MARGIN: f32 = 6.;
 pub const BOARD_TOOL_SIZE: f32 = 34.;
 pub const BOARD_STYLE_BUTTON_SIZE: f32 = 28.;
 pub const BOARD_TOOL_ICON_SIZE: f32 = 18.;
+/// The small tools of the shapes used most: two of them, one above the
+/// other, are about as high as the others.
+pub const BOARD_SMALL_TOOL_WIDTH: f32 = 26.;
+pub const BOARD_SMALL_TOOL_HEIGHT: f32 = 19.;
+pub const BOARD_SMALL_TOOL_ICON_SIZE: f32 = 13.;
+/// Width of the narrow button that lists all the tools of a group.
+pub const BOARD_LIST_BUTTON_WIDTH: f32 = 16.;
+/// The space between a button of the toolbar and the list of the documents
+/// above it, and how far this list starts to its left.
+pub const BOARD_TOOL_LIST_GAP: f32 = 13.;
+pub const BOARD_DOCUMENT_LIST_SHIFT: f32 = 50.;
+/// The sticky note tool: its button, as wide as this, the side of each note
+/// drawn on it, and how far the one behind sticks out.
+pub const BOARD_NOTE_TOOL_WIDTH: f32 = 42.;
+pub const BOARD_NOTE_TOOL_SIDE: f32 = 23.;
+pub const BOARD_NOTE_TOOL_SHIFT: f32 = 4.;
+/// The buttons of the tablet mode's bar, big enough for a finger, and their
+/// icons.
+pub const BOARD_INK_TOOL_SIZE: f32 = 44.;
+pub const BOARD_INK_ICON_SIZE: f32 = 22.;
+/// The dots standing for the five sizes of a pen, from the thinnest.
+pub const BOARD_SIZE_DOTS: [f32; 5] = [3., 5., 8., 12., 17.];
 /// Space between the selection and its style bar.
 pub const BOARD_STYLE_BAR_GAP: f32 = 34.;
 /// Diameter of a colour in the style bar.
@@ -129,8 +157,20 @@ pub const BOARD_NUDGE: f32 = 4.;
 /// Width of the pen's and the highlighter's lines, in canvas units.
 pub const BOARD_PEN_WIDTH: f32 = 3.;
 pub const BOARD_HIGHLIGHTER_WIDTH: f32 = 18.;
+/// The thinnest and the widest line of each pen in the tablet mode, in
+/// canvas units.
+pub const BOARD_PEN_WIDTHS: (f32, f32) = (1., 14.);
+pub const BOARD_HIGHLIGHTER_WIDTHS: (f32, f32) = (6., 40.);
+pub const BOARD_FINE_LINER_WIDTHS: (f32, f32) = (1., 8.);
+/// The same for the eraser, in pixels.
+pub const BOARD_ERASER_WIDTHS: (f32, f32) = (6., 60.);
 /// How opaque a see-through ink is.
 pub const BOARD_SEE_THROUGH_INK: f32 = 0.35;
+/// How opaque the bright inks of the highlighter are.
+pub const BOARD_HIGHLIGHTER_INK: f32 = 0.5;
+/// How opaque one layer of a pencil's ink is: its grain is several, one over
+/// another.
+pub const BOARD_PENCIL_INK: f32 = 0.5;
 /// How near the eraser erases, in pixels.
 pub const BOARD_ERASER_RADIUS: f32 = 8.;
 

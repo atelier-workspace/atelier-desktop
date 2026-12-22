@@ -37,7 +37,7 @@ use std::{
 
 use atelier_core::{
     CanvasPoint, CanvasRect, CanvasSize, Caret, ConnectorRoute, DocumentId, EditKind, ElementId,
-    PageCaret, SceneId, ShapeForm, Whiteboard,
+    ElementSide, PageCaret, SceneId, ShapeForm, Whiteboard,
 };
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, ExternalPaths, Modifiers, MouseButton,
@@ -53,9 +53,11 @@ use super::whiteboard_documents::{ContentScroll, ContentTarget};
 use super::whiteboard_gestures::BoardGesture;
 use super::whiteboard_marks::{BoardMarks, render_board_marks};
 use super::whiteboard_menu::SelectionMenu;
-use super::whiteboard_strokes::{DrawnBoard, HandTool};
+use super::whiteboard_pens::HandTool;
+use super::whiteboard_strokes::DrawnBoard;
+use super::whiteboard_tablet::render_lasso;
 use super::whiteboard_text::BoardTextEditing;
-use super::whiteboard_tools::{BoardPopover, BoardTool};
+use super::whiteboard_tools::{BoardPopover, BoardTool, DocumentsHover};
 use super::whiteboard_zoom::{ZoomMenu, ZoomStep, board_centre_cross};
 use super::{SCROLL_TEST_FRAMES, SCROLL_TEST_STEP};
 use crate::theme;
@@ -288,6 +290,9 @@ pub(super) struct WhiteboardView {
     pub(super) zoom_menu: ZoomMenu,
     /// Whether the pointer is on the scenes' button or its list.
     pub(super) scenes_are_hovered: bool,
+    /// Where the pointer is around the toolbar's documents, whose list shows
+    /// meanwhile.
+    pub(super) documents_hover: DocumentsHover,
     /// What shows over the elements for a moment.
     pub(super) marks: BoardMarks,
     /// The element under the pointer, or next to it on its way to one of
@@ -442,6 +447,7 @@ impl WhiteboardView {
             content_targets: Rc::default(),
             zoom_menu: ZoomMenu::default(),
             scenes_are_hovered: false,
+            documents_hover: DocumentsHover::default(),
             marks: BoardMarks::default(),
             hovered_element: None,
             frame_to_show: None,
@@ -514,11 +520,32 @@ impl Editor {
         .on_action(cx.listener(move |editor, _: &super::TakeLine, _, cx| {
             editor.take_board_tool(straight_line(false), cx);
         }))
+        .on_action(cx.listener(|editor, _: &super::TakeStickyNote, _, cx| {
+            editor.take_board_tool(BoardTool::Shape(ShapeForm::StickyNote), cx);
+        }))
         .on_action(cx.listener(|editor, _: &super::TakeSection, _, cx| {
             editor.take_board_tool(BoardTool::Section, cx);
         }))
+        .on_action(cx.listener(|editor, _: &super::TakeTable, _, cx| {
+            editor.take_board_tool(BoardTool::Table, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingLeft, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Left, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingRight, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Right, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingAbove, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Top, cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::AddSiblingBelow, _, cx| {
+            editor.add_sibling_of_selection(ElementSide::Bottom, cx);
+        }))
         .on_action(cx.listener(|editor, _: &super::TakePen, _, cx| {
             editor.take_board_tool(BoardTool::Write(HandTool::Pen), cx);
+        }))
+        .on_action(cx.listener(|editor, _: &super::TakePencil, _, cx| {
+            editor.take_board_tool(BoardTool::Write(HandTool::Pencil), cx);
         }))
         .on_action(cx.listener(|editor, _: &super::TakeHighlighter, _, cx| {
             editor.take_board_tool(BoardTool::Write(HandTool::Highlighter), cx);
@@ -854,11 +881,13 @@ impl Editor {
             .children(self.render_tool_ghost(view, cx))
             .children(self.render_card_drop_outline(view, cx))
             .children(render_marquee(view, cx))
+            .children(render_lasso(view, cx))
             // Every tool changes the board.
             .when(!self.is_read_only() && !is_opening, |canvas| {
                 canvas
                     .children(self.render_style_bar(board, view, cx))
                     .child(self.render_whiteboard_toolbar(free_left, cx))
+                    .children(self.render_ink_bar(free_left, cx))
             })
             .children(
                 (!is_opening)

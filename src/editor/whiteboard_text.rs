@@ -325,6 +325,8 @@ pub(super) type LayoutSlot = Rc<RefCell<Option<LaidOutText>>>;
 pub(super) struct TypedTextLook {
     selection: Range<usize>,
     caret: usize,
+    /// How opaque the cursor is, as it blinks.
+    caret_opacity: f32,
     layout: LayoutSlot,
 }
 
@@ -350,7 +352,7 @@ pub(super) fn board_text(
                 let place = layout.caret_place(typed.caret);
                 window.paint_quad(fill(
                     Bounds::new(place, size(px(1.5), layout.line_height)),
-                    style.color,
+                    style.color.opacity(typed.caret_opacity),
                 ));
                 typed.layout.replace(Some(layout));
             }
@@ -407,6 +409,7 @@ impl BoardTextEditing {
         TypedTextLook {
             selection: self.field.selected_range(),
             caret: self.field.caret(),
+            caret_opacity: self.field.caret_opacity(),
             layout: self.layout.clone(),
         }
     }
