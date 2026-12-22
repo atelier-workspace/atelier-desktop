@@ -36,7 +36,7 @@ use super::sidebar_drag::SidebarPlace;
 use super::whiteboard_documents::ContentPart;
 use super::whiteboard_elements::arrow_dot_place;
 use super::whiteboard_panning::BoardPan;
-use super::whiteboard_strokes::{DrawnLine, HandTool};
+use super::whiteboard_strokes::{DrawnLine, FinishedLine, ReadyPen};
 use super::whiteboard_text::{BoardTextPlace, free_text_size};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
@@ -73,7 +73,9 @@ pub(super) enum BoardGesture {
     /// Drawing an arrow, or moving an end of one.
     Connect(ArrowInHand),
     /// Drawing a line by hand.
-    Write(DrawnLine),
+    Write(Box<DrawnLine>),
+    /// Drawing the lasso: its line so far.
+    Lasso(Vec<CanvasPoint>),
     /// Erasing lines: those touched so far.
     Erase(Vec<ElementId>),
     /// A tool pressed in the toolbar: a click puts it in hand, a drag drops
@@ -172,7 +174,11 @@ impl WhiteboardView {
     /// What a press at `point` takes on `board`. A line drawn by hand is
     /// hard to aim at: it is taken from further away, and once selected,
     /// from anywhere in its box that shows nothing else.
-    fn element_pressed_at(&self, board: &Whiteboard, point: CanvasPoint) -> Option<ElementId> {
+    pub(super) fn element_pressed_at(
+        &self,
+        board: &Whiteboard,
+        point: CanvasPoint,
+    ) -> Option<ElementId> {
         let reach = theme::BOARD_STROKE_PRESS_MARGIN / self.camera.zoom;
         let stroke_near = |id: &ElementId| {
             board
@@ -295,6 +301,8 @@ impl Editor {
         self.close_fields(cx);
         self.close_board_popovers();
         let read_only = self.is_read_only();
+        let pen = self.pen.get();
+        let tablet_mode = self.board_options.tablet_mode;
         let pens = self.board_pens;
         let Some(view) = &mut self.pane.whiteboard else {
             return;
@@ -304,6 +312,8 @@ impl Editor {
         };
         let tool = if read_only {
             BoardTool::Select
+        } else if pen.erases {
+            BoardTool::Eraser
         } else {
             view.tool
         };
@@ -311,14 +321,22 @@ impl Editor {
             BoardTool::Select => return self.press_on_board(event, point, cx),
             BoardTool::Write(hand_tool) => {
                 view.selected.clear();
-                let color = match hand_tool {
-                    HandTool::Pen => pens.pen,
-                    HandTool::Highlighter => pens.highlighter,
+                let ready_pen = ReadyPen {
+                    tool: hand_tool,
+                    color: pens.choice(hand_tool).color,
+                    width: if tablet_mode {
+                        pens.width(hand_tool)
+                    } else {
+                        hand_tool.usual_width()
+                    },
+                    follows_the_hand: tablet_mode,
                 };
-                view.gesture = Some(BoardGesture::Write(DrawnLine::start(
-                    hand_tool, color, point,
-                )));
+                let line = DrawnLine::start(ready_pen, point, pen.tip);
+                view.gesture = Some(BoardGesture::Write(Box::new(line)));
+                self.watched_pen = None;
+                self.watch_writing_pen(event.position, cx);
             }
+            BoardTool::Lasso => return self.press_with_lasso(event, point, cx),
             BoardTool::Eraser => {
                 view.selected.clear();
                 view.gesture = Some(BoardGesture::Erase(Vec::new()));
@@ -588,6 +606,38 @@ impl Editor {
         cx.notify();
     }
 
+    /// A press at `position` inside the box of what is selected, with the
+    /// lasso: a drag moves it all.
+    pub(super) fn press_selection(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        let Some(&pressed) = view.selected.first() else {
+            return;
+        };
+        let corner = self
+            .workspace
+            .whiteboard(view.id)
+            .and_then(|board| board.element(pressed))
+            .map(|element| match element.connector() {
+                Some(_) => CanvasPoint::default(),
+                None => element.frame.origin,
+            });
+        view.gesture = Some(BoardGesture::Move(ElementMove {
+            pressed,
+            moved: view.selected.clone(),
+            pressed_at: position,
+            position,
+            corner,
+            offset: None,
+            copies: false,
+            over_sidebar: false,
+            tree_drop: None,
+            part: None,
+        }));
+        cx.notify();
+    }
+
     /// A press on a tool of the toolbar.
     pub(super) fn press_board_tool(
         &mut self,
@@ -726,6 +776,7 @@ impl Editor {
         let snaps = !event.modifiers.platform;
         let read_only = self.is_read_only();
         let arrows_snap = self.board_options.arrows_snap;
+        let pen_tip = self.pen.get().tip;
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -815,7 +866,11 @@ impl Editor {
                 }
                 haptics::tick_on_new_drop_target(&previous_dot, &arrow.snapped_dot(), cx);
             }
-            Some(BoardGesture::Write(line)) => line.go_to(point, zoom),
+            Some(BoardGesture::Write(line)) => {
+                line.go_to(point, zoom, pen_tip);
+                self.watch_writing_pen(event.position, cx);
+            }
+            Some(BoardGesture::Lasso(line)) => line.push(point),
             Some(BoardGesture::Erase(_)) => return self.erase_at(event.position, cx),
             Some(BoardGesture::DragTool {
                 pressed_at,
@@ -930,7 +985,11 @@ impl Editor {
         ) else {
             return;
         };
-        let radius = theme::BOARD_ERASER_RADIUS / view.camera.zoom;
+        let radius = if self.board_options.tablet_mode {
+            self.board_pens.eraser_radius()
+        } else {
+            theme::BOARD_ERASER_RADIUS
+        } / view.camera.zoom;
         let Some(BoardGesture::Erase(erased)) = &mut view.gesture else {
             return;
         };
@@ -946,7 +1005,7 @@ impl Editor {
 
     /// Draws the gesture's change on a copy of the board. The copy is
     /// cheap: hand-drawn lines are shared, not copied.
-    fn refresh_board_preview(&mut self) {
+    pub(super) fn refresh_board_preview(&mut self) {
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -998,6 +1057,12 @@ impl Editor {
                     preview
                 })
             }
+            // A drawing that became a real shape.
+            Some(BoardGesture::Write(line)) => line.shape().map(|shape| {
+                let mut preview = board.clone();
+                preview.add_element(shape.clone());
+                preview
+            }),
             Some(BoardGesture::Connect(arrow)) if arrow.is_dragged => {
                 let mut preview = board.clone();
                 arrow.put_on(&mut preview);
@@ -1014,6 +1079,7 @@ impl Editor {
     /// one undo step.
     pub(super) fn finish_board_gesture(&mut self, cx: &mut Context<Self>) {
         self.release_zoom_slider(cx);
+        self.watched_pen = None;
         let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
@@ -1051,8 +1117,12 @@ impl Editor {
             BoardGesture::Write(line) => {
                 self.start_whiteboard_undo_step(board);
                 self.workspace
-                    .edit_whiteboard(board, |board| board.add_stroke(line.into_stroke()));
+                    .edit_whiteboard(board, |board| match line.finish() {
+                        FinishedLine::Stroke(stroke) => board.add_stroke(stroke),
+                        FinishedLine::Shape(shape) => board.add_element(shape),
+                    });
             }
+            BoardGesture::Lasso(line) => self.finish_lasso(&line),
             BoardGesture::Erase(erased) => {
                 if !erased.is_empty() {
                     self.start_whiteboard_undo_step(board);
@@ -1079,8 +1149,11 @@ impl Editor {
     ) {
         self.pending_unfold = None;
         let Some(offset) = element_move.offset else {
-            // A click on one of several selected elements selects it alone.
-            if let Some(view) = &mut self.pane.whiteboard {
+            // A click on one of several selected elements selects it alone;
+            // the lasso keeps them.
+            if let Some(view) = &mut self.pane.whiteboard
+                && view.tool != BoardTool::Lasso
+            {
                 view.selected = vec![element_move.pressed];
             }
             if let Some(part) = element_move.part {

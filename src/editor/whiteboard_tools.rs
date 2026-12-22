@@ -34,7 +34,7 @@ use super::page_palette::PalettePurpose;
 use super::text_field::TextField;
 use super::tooltip;
 use super::whiteboard_gestures::BoardGesture;
-use super::whiteboard_strokes::HandTool;
+use super::whiteboard_pens::HandTool;
 use super::whiteboard_text::{BoardTextPlace, new_table_size};
 use super::whiteboard_view::WhiteboardView;
 use crate::theme;
@@ -49,10 +49,12 @@ pub(super) enum BoardTool {
     /// Selects, moves and opens.
     #[default]
     Select,
-    /// Writes by hand, with the pen or the highlighter.
+    /// Writes by hand, with one of the pens.
     Write(HandTool),
     /// Erases the lines drawn by hand.
     Eraser,
+    /// Selects what is inside the line it draws (in the tablet mode).
+    Lasso,
     /// Places a shape.
     Shape(ShapeForm),
     /// Draws an arrow, or a line when it has no head.
@@ -139,7 +141,7 @@ impl BoardTool {
     pub(super) fn places_an_element(self) -> bool {
         !matches!(
             self,
-            Self::Select | Self::Write(_) | Self::Eraser | Self::Arrow { .. }
+            Self::Select | Self::Write(_) | Self::Eraser | Self::Lasso | Self::Arrow { .. }
         )
     }
 
@@ -156,9 +158,12 @@ impl BoardTool {
             Self::Table => new_table_size(NEW_TABLE_SIZE.0, NEW_TABLE_SIZE.1),
             Self::Document(DocumentKind::Database) => atelier_core::DATABASE_PREVIEW_SIZE,
             Self::File => FILE_CARD_SIZE,
-            Self::Select | Self::Write(_) | Self::Eraser | Self::Document(_) | Self::Link => {
-                DOCUMENT_CARD_SIZE
-            }
+            Self::Select
+            | Self::Write(_)
+            | Self::Eraser
+            | Self::Lasso
+            | Self::Document(_)
+            | Self::Link => DOCUMENT_CARD_SIZE,
         }
     }
 
@@ -243,7 +248,10 @@ impl BoardTool {
             Self::Select => ("icons/mouse-pointer-2.svg", "Select"),
             Self::Write(HandTool::Pen) => ("icons/pen.svg", "Pen"),
             Self::Write(HandTool::Highlighter) => ("icons/highlighter.svg", "Highlighter"),
+            Self::Write(HandTool::Pencil) => ("icons/pencil-line.svg", "Pencil"),
+            Self::Write(HandTool::FineLiner) => ("icons/fine-liner.svg", "Fine liner"),
             Self::Eraser => ("icons/eraser.svg", "Eraser"),
+            Self::Lasso => ("icons/lasso.svg", "Lasso"),
             Self::Shape(form) => shape_look(form),
             Self::Arrow { .. } => ARROWS
                 .iter()
@@ -615,14 +623,7 @@ impl Editor {
             )
             .child(self.render_tool("whiteboard-select", BoardTool::Select, cx))
             .child(tool_separator(cx))
-            .child(self.render_tool("whiteboard-pen", BoardTool::Write(HandTool::Pen), cx))
-            .child(self.render_tool(
-                "whiteboard-highlighter",
-                BoardTool::Write(HandTool::Highlighter),
-                cx,
-            ))
-            .child(self.render_tool("whiteboard-eraser", BoardTool::Eraser, cx))
-            .child(tool_separator(cx))
+            .children(self.render_writing_tools(cx))
             .child(self.render_note_tool(cx))
             .child(self.render_quick_shapes(view, cx))
             .child(self.render_tool("whiteboard-text", BoardTool::Text, cx))
@@ -639,7 +640,9 @@ impl Editor {
                 BoardPopover::Files,
                 files_open || view.tool == BoardTool::File,
                 cx,
-            ));
+            ))
+            .child(tool_separator(cx))
+            .child(self.render_tablet_mode_button(cx));
         let list = match view.popover {
             Some(BoardPopover::Shapes) => Some(self.render_shape_list(cx)),
             Some(BoardPopover::Files) => Some(self.render_file_list(view, cx)),
@@ -659,6 +662,21 @@ impl Editor {
             .children(list)
             .child(bar)
             .into_any_element()
+    }
+
+    /// The pen, the highlighter and the eraser. None in the tablet mode,
+    /// whose own bar has them (see `whiteboard_tablet`).
+    fn render_writing_tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.board_options.tablet_mode {
+            return Vec::new();
+        }
+        let highlighter = BoardTool::Write(HandTool::Highlighter);
+        vec![
+            self.render_tool("whiteboard-pen", BoardTool::Write(HandTool::Pen), cx),
+            self.render_tool("whiteboard-highlighter", highlighter, cx),
+            self.render_tool("whiteboard-eraser", BoardTool::Eraser, cx),
+            tool_separator(cx).into_any_element(),
+        ]
     }
 
     /// A tool of the toolbar: a click takes it in hand, a drag places it.
@@ -682,7 +700,7 @@ impl Editor {
     }
 
     /// Whether `tool` is the one a press on the board uses.
-    fn is_in_hand(&self, tool: BoardTool) -> bool {
+    pub(super) fn is_in_hand(&self, tool: BoardTool) -> bool {
         let view = self.pane.whiteboard.as_ref();
         view.is_some_and(|view| view.tool == tool)
     }
@@ -1079,7 +1097,7 @@ impl Editor {
 }
 
 /// A square button of the toolbar.
-fn tool_button(
+pub(super) fn tool_button(
     id: &'static str,
     icon: &'static str,
     is_lit: bool,
@@ -1102,7 +1120,11 @@ fn sized_tool_button(
 }
 
 /// A button of the toolbar, before what is drawn on it.
-fn tool_box(id: &'static str, is_lit: bool, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+pub(super) fn tool_box(
+    id: &'static str,
+    is_lit: bool,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())

@@ -148,7 +148,7 @@ impl Editor {
             })
             .collect();
         if let Some(BoardGesture::Write(line)) = &view.gesture {
-            drawn.push(render_stroke_in_hand(line, view.camera));
+            drawn.extend(render_stroke_in_hand(line, view.camera));
         }
         drawn
     }

@@ -192,12 +192,14 @@ mod whiteboard_menu;
 mod whiteboard_opening;
 mod whiteboard_options;
 mod whiteboard_panning;
+mod whiteboard_pens;
 mod whiteboard_previews;
 mod whiteboard_scenes;
 mod whiteboard_siblings;
 mod whiteboard_spawn;
 mod whiteboard_strokes;
 mod whiteboard_style_bar;
+mod whiteboard_tablet;
 mod whiteboard_text;
 mod whiteboard_tools;
 mod whiteboard_top_bar;
@@ -597,9 +599,13 @@ pub struct Editor {
     preview_origin: Option<whiteboard_previews::PreviewOrigin>,
     /// The board shrinking back to its preview (see `whiteboard_previews`).
     preview_return: Option<whiteboard_previews::PreviewReturn>,
-    /// The colours of the whiteboards' pens, kept from one board to the
-    /// next.
-    board_pens: whiteboard_strokes::BoardPens,
+    /// The colours and the sizes of the whiteboards' pens, kept from one
+    /// board to the next.
+    board_pens: whiteboard_pens::BoardPens,
+    /// The tablet's pen as it is now (see `tablet_input`).
+    pen: crate::tablet_input::SharedPen,
+    /// The pen while it writes, in the tablet mode.
+    watched_pen: Option<whiteboard_tablet::WatchedPen>,
     /// The last shape taken that has no small tool of its own in the
     /// whiteboards' toolbar, for the session: it gets one.
     quick_shape: atelier_core::ShapeForm,
@@ -1034,7 +1040,9 @@ impl Editor {
             preview_drawings: RefCell::new(HashMap::new()),
             preview_origin: None,
             preview_return: None,
-            board_pens: whiteboard_strokes::BoardPens::default(),
+            board_pens: whiteboard_pens::BoardPens::default(),
+            pen: crate::tablet_input::SharedPen::default(),
+            watched_pen: None,
             quick_shape: whiteboard_tools::FIRST_QUICK_SHAPE,
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),

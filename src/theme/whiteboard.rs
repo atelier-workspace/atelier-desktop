@@ -131,6 +131,12 @@ pub const BOARD_DOCUMENT_LIST_SHIFT: f32 = 50.;
 pub const BOARD_NOTE_TOOL_WIDTH: f32 = 42.;
 pub const BOARD_NOTE_TOOL_SIDE: f32 = 23.;
 pub const BOARD_NOTE_TOOL_SHIFT: f32 = 4.;
+/// The buttons of the tablet mode's bar, big enough for a finger, and their
+/// icons.
+pub const BOARD_INK_TOOL_SIZE: f32 = 44.;
+pub const BOARD_INK_ICON_SIZE: f32 = 22.;
+/// The dots standing for the five sizes of a pen, from the thinnest.
+pub const BOARD_SIZE_DOTS: [f32; 5] = [3., 5., 8., 12., 17.];
 /// Space between the selection and its style bar.
 pub const BOARD_STYLE_BAR_GAP: f32 = 34.;
 /// Diameter of a colour in the style bar.
@@ -145,6 +151,13 @@ pub const BOARD_NUDGE: f32 = 4.;
 /// Width of the pen's and the highlighter's lines, in canvas units.
 pub const BOARD_PEN_WIDTH: f32 = 3.;
 pub const BOARD_HIGHLIGHTER_WIDTH: f32 = 18.;
+/// The thinnest and the widest line of each pen in the tablet mode, in
+/// canvas units.
+pub const BOARD_PEN_WIDTHS: (f32, f32) = (1., 14.);
+pub const BOARD_HIGHLIGHTER_WIDTHS: (f32, f32) = (6., 40.);
+pub const BOARD_FINE_LINER_WIDTHS: (f32, f32) = (1., 8.);
+/// The same for the eraser, in pixels.
+pub const BOARD_ERASER_WIDTHS: (f32, f32) = (6., 60.);
 /// How opaque a see-through ink is.
 pub const BOARD_SEE_THROUGH_INK: f32 = 0.35;
 /// How near the eraser erases, in pixels.

@@ -18,7 +18,6 @@ use gpui::{AnyElement, Context, CursorStyle, MouseButton, div, prelude::*, px, s
 use super::Editor;
 use super::cell_editing::OPTION_COLORS;
 use super::tooltip;
-use super::whiteboard_strokes::HandTool;
 use super::whiteboard_text::{free_text_size, wrap_width_of};
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::WhiteboardView;
@@ -278,10 +277,7 @@ impl Editor {
     fn set_board_color(&mut self, color: OptionColor, cx: &mut Context<Self>) {
         self.finish_board_text(cx);
         match self.pane.whiteboard.as_ref().map(|view| view.tool) {
-            Some(BoardTool::Write(HandTool::Pen)) => self.board_pens.pen = color,
-            Some(BoardTool::Write(HandTool::Highlighter)) => {
-                self.board_pens.highlighter = color;
-            }
+            Some(BoardTool::Write(pen)) => self.board_pens.choice_mut(pen).color = color,
             _ => {
                 let Some((board, selected)) = self.editable_board_selection() else {
                     return;
@@ -311,7 +307,7 @@ impl Editor {
     // --- Drawing --------------------------------------------------------------------
 
     /// The bar above the selection; above the toolbar when the pen is in
-    /// hand, for its colour. Nothing while a gesture goes on.
+    /// hand, for its colour and its size. Nothing while a gesture goes on.
     pub(super) fn render_style_bar(
         &self,
         board: &Whiteboard,
@@ -322,13 +318,17 @@ impl Editor {
             return None;
         }
         let pen_color = match view.tool {
-            BoardTool::Write(HandTool::Pen) => Some(self.board_pens.pen),
-            BoardTool::Write(HandTool::Highlighter) => Some(self.board_pens.highlighter),
+            BoardTool::Write(pen) => Some(self.board_pens.choice(pen).color),
             _ => None,
         };
-        if let Some(pen_color) = pen_color {
+        let sizes = self.render_size_buttons(view.tool, cx);
+        if pen_color.is_some() || !sizes.is_empty() {
+            let has_both = pen_color.is_some() && !sizes.is_empty();
+            let colors = pen_color.map(|color| self.render_color_buttons(Some(color), cx));
             let bar = bar("whiteboard-pen-bar", cx)
-                .children(self.render_color_buttons(Some(pen_color), cx));
+                .children(sizes)
+                .children(has_both.then(|| style_separator(cx)))
+                .children(colors.into_iter().flatten());
             return Some(
                 div()
                     .absolute()
@@ -376,18 +376,11 @@ impl Editor {
         }
         if has_color {
             if !buttons.is_empty() {
-                buttons.push(
-                    div()
-                        .flex_none()
-                        .w(px(1.))
-                        .h(px(18.))
-                        .mx(px(3.))
-                        .bg(theme::palette(cx).stroke)
-                        .into_any_element(),
-                );
+                buttons.push(style_separator(cx));
             }
             buttons.extend(self.render_color_buttons(shown_color, cx));
         }
+        buttons.extend(self.render_selection_buttons(cx));
         if buttons.is_empty() {
             return None;
         }
@@ -598,6 +591,17 @@ fn bar(id: &'static str, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
         .border_color(theme::palette(cx).stroke)
         .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// The thin line between two groups of buttons.
+fn style_separator(cx: &gpui::App) -> AnyElement {
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(px(18.))
+        .mx(px(3.))
+        .bg(theme::palette(cx).stroke)
+        .into_any_element()
 }
 
 /// A button of the bar.

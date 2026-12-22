@@ -51,6 +51,7 @@ mod stress_databases;
 mod stress_previews;
 mod stress_whiteboard;
 mod system_accent;
+mod tablet_input;
 mod tabs;
 mod tabs_file;
 mod theme;

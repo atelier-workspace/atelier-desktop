@@ -3,10 +3,12 @@
 //! (tools, gestures, texts, menu, clipboard…), so they are here rather than
 //! in one of them.
 
+use std::time::Duration;
+
 use atelier_core::{
     CanvasOffset, CanvasPoint, CanvasSize, Caret, ConnectorEnd, DocumentDisplay, DocumentId,
-    DocumentKind, ElementId, ElementKind, GRID_STEP, OptionColor, ShapeForm, TABLE_CELL_SIZE,
-    Whiteboard, WhiteboardElement, Workspace,
+    DocumentKind, ElementId, ElementKind, GRID_STEP, OptionColor, ShapeForm, StrokeTool,
+    TABLE_CELL_SIZE, Whiteboard, WhiteboardElement, Workspace,
 };
 use gpui::{
     ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
@@ -17,10 +19,12 @@ use super::Editor;
 use super::page_palette::PaletteChoice;
 use super::test_support::{click, is_drawn, open_editor_on};
 use super::whiteboard_clipboard::tests::small_image;
+use super::whiteboard_pens::HandTool;
 use super::whiteboard_tools::BoardTool;
 use super::whiteboard_view::tests::{
     center_of_card, double_click, drag, open_board, open_cities, shift_click_card,
 };
+use crate::tablet_input::{PenState, PenTip};
 
 /// The board shown, as saved.
 fn saved(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Whiteboard {
@@ -1972,4 +1976,178 @@ fn a_click_on_the_dot_of_a_document_asks_what_goes_there(cx: &mut TestAppContext
     assert_eq!(start, Some(kyoto));
     let note = board.element(end.expect("held")).unwrap();
     assert!(matches!(&note.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::StickyNote));
+}
+
+// --- The tablet mode --------------------------------------------------------------
+
+/// "Cities" in the tablet mode.
+fn open_tablet_board(cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-tablet-mode", cx);
+    cx.run_until_parked();
+    (editor, cx)
+}
+
+/// Draws through `places` with the tool in hand, without lifting it.
+fn press_through(editor: &Entity<Editor>, places: &[CanvasPoint], cx: &mut VisualTestContext) {
+    let start = on_screen(editor, places[0], cx);
+    cx.simulate_mouse_move(start, None, Modifiers::none());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    for &place in &places[1..] {
+        let place = on_screen(editor, place, cx);
+        cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
+    }
+}
+
+/// Lifts the tool at `place`.
+fn lift_at(editor: &Entity<Editor>, place: CanvasPoint, cx: &mut VisualTestContext) {
+    let place = on_screen(editor, place, cx);
+    cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// The outline of a square of `side` whose corner is `corner`, closed.
+fn square_outline(corner: CanvasPoint, side: f32) -> Vec<CanvasPoint> {
+    let steps = 12;
+    let along = |step: usize| side * step as f32 / steps as f32;
+    let at = |x: f32, y: f32| corner.moved_by(CanvasOffset::new(x, y));
+    let mut outline = Vec::new();
+    outline.extend((0..steps).map(|step| at(along(step), 0.)));
+    outline.extend((0..steps).map(|step| at(side, along(step))));
+    outline.extend((0..steps).map(|step| at(side - along(step), side)));
+    outline.extend((0..=steps).map(|step| at(0., side - along(step))));
+    outline
+}
+
+#[gpui::test]
+fn the_tablet_mode_moves_the_pens_to_their_own_bar(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    assert!(is_drawn("whiteboard-ink-bar", cx));
+    assert!(!is_drawn("whiteboard-pen", cx));
+    click("whiteboard-ink-pencil", cx);
+    assert!(is_drawn("board-size-4", cx), "its sizes");
+    assert!(is_drawn("board-color-0", cx), "and its colours");
+
+    // Off again, no tool of the mode stays in hand.
+    click("whiteboard-tablet-mode", cx);
+    assert!(!is_drawn("whiteboard-ink-bar", cx));
+    assert!(is_drawn("whiteboard-pen", cx));
+    assert_eq!(tool_in_hand(&editor, cx), BoardTool::Select);
+}
+
+#[gpui::test]
+fn a_line_has_the_size_and_the_ink_of_its_pen(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    let line = [FREE, CanvasPoint::new(FREE.x + 60., FREE.y + 20.)];
+    click("whiteboard-ink-fine-liner", cx);
+    click("board-size-4", cx);
+    press_through(&editor, &line, cx);
+    lift_at(&editor, line[1], cx);
+    let board = saved(&editor, cx);
+    let stroke = board.strokes.iter().next().expect("a line");
+    assert_eq!(stroke.tool, StrokeTool::Monoline);
+    assert_eq!(
+        stroke.canvas_width(),
+        crate::theme::BOARD_FINE_LINER_WIDTHS.1
+    );
+    assert!(stroke.points.iter().all(|point| point.brush.is_none()));
+}
+
+#[gpui::test]
+fn the_pressure_of_the_pen_is_kept_and_its_other_end_erases(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    let hold_pen = |pressure: f32, erases: bool, cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, _| {
+            editor.pen.set(PenState {
+                tip: PenTip {
+                    pressure: Some(pressure),
+                    tilt: None,
+                },
+                erases,
+            });
+        });
+    };
+    let line = [FREE, CanvasPoint::new(FREE.x + 60., FREE.y + 20.)];
+    click("whiteboard-ink-pen", cx);
+    hold_pen(0.5, false, cx);
+    press_through(&editor, &line, cx);
+    lift_at(&editor, line[1], cx);
+    let board = saved(&editor, cx);
+    let stroke = board.strokes.iter().next().expect("a line");
+    assert!(
+        stroke
+            .points
+            .iter()
+            .all(|point| point.force.is_some() && point.brush.is_some())
+    );
+
+    hold_pen(0.5, true, cx);
+    press_through(&editor, &line, cx);
+    lift_at(&editor, line[1], cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 0, "erased");
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Write(HandTool::Pen),
+        "the pen stays in hand"
+    );
+}
+
+#[gpui::test]
+fn a_square_drawn_and_held_becomes_a_shape(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    click("whiteboard-ink-pen", cx);
+    let outline = square_outline(FREE, 120.);
+    let count = saved(&editor, cx).elements.len();
+
+    // Lifted at once, it stays a line.
+    press_through(&editor, &outline, cx);
+    lift_at(&editor, FREE, cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 1);
+    cx.simulate_keystrokes("secondary-z");
+
+    press_through(&editor, &outline, cx);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    lift_at(&editor, FREE, cx);
+    let board = saved(&editor, cx);
+    assert_eq!(board.strokes.iter().count(), 0);
+    assert_eq!(board.elements.len(), count + 1);
+    assert!(
+        matches!(&last_element(&editor, cx).kind, ElementKind::Shape(shape) if shape.form == ShapeForm::Rectangle)
+    );
+}
+
+#[gpui::test]
+fn the_lasso_takes_what_is_inside_then_moves_it(cx: &mut TestAppContext) {
+    let (editor, cx) = open_tablet_board(cx);
+    click("whiteboard-ink-fine-liner", cx);
+    let inside = [
+        CanvasPoint::new(FREE.x + 40., FREE.y + 40.),
+        CanvasPoint::new(FREE.x + 80., FREE.y + 60.),
+    ];
+    press_through(&editor, &inside, cx);
+    lift_at(&editor, inside[1], cx);
+    let stroke = saved(&editor, cx).strokes.iter().next().unwrap().id;
+
+    click("whiteboard-ink-lasso", cx);
+    press_through(&editor, &square_outline(FREE, 120.), cx);
+    lift_at(&editor, FREE, cx);
+    assert_eq!(selection(&editor, cx), [stroke]);
+
+    let left_of = |cx: &mut VisualTestContext| {
+        let board = saved(&editor, cx);
+        board.strokes.get(stroke).unwrap().bounds().origin.x
+    };
+    let before = left_of(cx);
+    let from = CanvasPoint::new(FREE.x + 60., FREE.y + 50.);
+    let to = CanvasPoint::new(from.x + 90., from.y);
+    press_through(&editor, &[from, to], cx);
+    lift_at(&editor, to, cx);
+    assert!((left_of(cx) - before - 90.).abs() < 1.);
+    assert_eq!(selection(&editor, cx), [stroke], "still selected");
+
+    click("whiteboard-ink-delete", cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 0);
+    click("whiteboard-ink-undo", cx);
+    assert_eq!(saved(&editor, cx).strokes.iter().count(), 1);
 }

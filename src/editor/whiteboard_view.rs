@@ -53,7 +53,9 @@ use super::whiteboard_documents::{ContentScroll, ContentTarget};
 use super::whiteboard_gestures::BoardGesture;
 use super::whiteboard_marks::{BoardMarks, render_board_marks};
 use super::whiteboard_menu::SelectionMenu;
-use super::whiteboard_strokes::{DrawnBoard, HandTool};
+use super::whiteboard_pens::HandTool;
+use super::whiteboard_strokes::DrawnBoard;
+use super::whiteboard_tablet::render_lasso;
 use super::whiteboard_text::BoardTextEditing;
 use super::whiteboard_tools::{BoardPopover, BoardTool, DocumentsHover};
 use super::whiteboard_zoom::{ZoomMenu, ZoomStep, board_centre_cross};
@@ -861,11 +863,13 @@ impl Editor {
             .children(self.render_tool_ghost(view, cx))
             .children(self.render_card_drop_outline(view, cx))
             .children(render_marquee(view, cx))
+            .children(render_lasso(view, cx))
             // Every tool changes the board.
             .when(!self.is_read_only() && !is_opening, |canvas| {
                 canvas
                     .children(self.render_style_bar(board, view, cx))
                     .child(self.render_whiteboard_toolbar(free_left, cx))
+                    .children(self.render_ink_bar(free_left, cx))
             })
             .children(
                 (!is_opening)

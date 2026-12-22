@@ -25,6 +25,7 @@ const APPEARANCE_NAME: &str = "appearance";
 const WINDOW_BUTTONS_SIDE_NAME: &str = "window_buttons_side";
 const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
 const ARROWS_SNAP_NAME: &str = "whiteboard_auto_snap";
+const TABLET_MODE_NAME: &str = "whiteboard_tablet_mode";
 const BOARD_PAGES_OPEN_NAME: &str = "whiteboard_pages_open";
 const BOARD_ARROW_ROUTE_NAME: &str = "whiteboard_new_arrows";
 const SIDE_PANEL_WIDTH_NAME: &str = "side_panel_width";
@@ -72,6 +73,9 @@ pub struct BoardOptions {
     /// Whether an arrow released near a dot of an element holds on it
     /// ("Auto snap", on by default, ADR 0069).
     pub arrows_snap: bool,
+    /// Whether the boards are made for a pen and a touch screen (off by
+    /// default, ADR 0103).
+    pub tablet_mode: bool,
 }
 
 impl Default for BoardOptions {
@@ -80,6 +84,7 @@ impl Default for BoardOptions {
             pages_open: PageOpening::SidePanel,
             arrow_route: ConnectorRoute::Curved,
             arrows_snap: true,
+            tablet_mode: false,
         }
     }
 }
@@ -166,6 +171,11 @@ impl DevicePreferences {
                     "off" => preferences.board_options.arrows_snap = false,
                     _ => {}
                 },
+                TABLET_MODE_NAME => match value.trim() {
+                    "on" => preferences.board_options.tablet_mode = true,
+                    "off" => preferences.board_options.tablet_mode = false,
+                    _ => {}
+                },
                 BOARD_PAGES_OPEN_NAME => {
                     if let Some(choice) = choice_of(&PAGE_OPENING_KEYS, value.trim()) {
                         preferences.board_options.pages_open = choice;
@@ -206,6 +216,7 @@ impl DevicePreferences {
         let mut text = format!(
             "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
              {AUTOMATIC_UPDATES_NAME} = {}\n{ARROWS_SNAP_NAME} = {}\n\
+             {TABLET_MODE_NAME} = {}\n\
              {BOARD_PAGES_OPEN_NAME} = {}\n{BOARD_ARROW_ROUTE_NAME} = {}\n\
              {LINKED_IMAGES_FROM_WEB_NAME} = {}\n{KEEP_FULL_SIZE_IMAGES_NAME} = {}\n\
              {SYNC_ON_LOCAL_NETWORK_NAME} = {}\n",
@@ -214,6 +225,11 @@ impl DevicePreferences {
             self.window_buttons_side.storage_key(),
             if self.automatic_updates { "on" } else { "off" },
             if self.board_options.arrows_snap {
+                "on"
+            } else {
+                "off"
+            },
+            if self.board_options.tablet_mode {
                 "on"
             } else {
                 "off"
@@ -312,6 +328,7 @@ mod tests {
                         pages_open,
                         arrow_route,
                         arrows_snap: false,
+                        tablet_mode: true,
                     },
                     ..DevicePreferences::default()
                 };

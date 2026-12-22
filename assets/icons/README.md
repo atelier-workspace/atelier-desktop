@@ -18,7 +18,7 @@ The whiteboard's tools mix Lucide's shapes with a few drawn for Atelier in
 the same style (24 px, strokes of 2): `shape-triangle-up`,
 `shape-triangle-down`, `shape-pill`, `arrow-elbow`, `arrow-curved`,
 `arrow-start`, `arrow-end`, `table-header`, `row-add`, `row-remove`,
-`column-add`, `column-remove`, `sticky-note` and `scenes`. `ellipsis-vertical` is Lucide's, from a later version.
+`column-add`, `column-remove`, `sticky-note`, `fine-liner` and `scenes`. `ellipsis-vertical` is Lucide's, from a later version.
 
 The sync's icons are Lucide's `cloud`, `cloud-check`, `cloud-sync` and
 `cloud-exclamation-point`, from a later version, stroke set to black.
