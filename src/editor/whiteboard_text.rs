@@ -351,7 +351,7 @@ pub(super) fn board_text(
             if let Some(typed) = typed {
                 let place = layout.caret_place(typed.caret);
                 window.paint_quad(fill(
-                    Bounds::new(place, size(px(1.5), layout.line_height)),
+                    Bounds::new(place, size(px(theme::CARET_WIDTH), layout.line_height)),
                     style.color.opacity(typed.caret_opacity),
                 ));
                 typed.layout.replace(Some(layout));
@@ -672,6 +672,42 @@ impl Editor {
             }
         });
         true
+    }
+
+    /// What is typed in the own text of `element`, `None` while it isn't.
+    pub(super) fn typed_board_text(&self, element: ElementId) -> Option<String> {
+        let editing = self.pane.whiteboard.as_ref()?.text_editing.as_ref()?;
+        let is_typed = editing.element == element && editing.place == BoardTextPlace::Element;
+        is_typed.then(|| editing.field.text().to_string())
+    }
+
+    /// Before the look of an element changes from the style bar: starts an
+    /// undo step. The typing of an element's own text goes on through it,
+    /// even when nothing is written yet; it ends in a table's cell, which
+    /// the change may move or take away.
+    pub(super) fn start_board_style_step(&mut self, board: DocumentId, cx: &mut Context<Self>) {
+        let editing = self
+            .pane
+            .whiteboard
+            .as_mut()
+            .and_then(|view| view.text_editing.as_mut().map(|editing| editing.place))
+            .filter(|place| *place == BoardTextPlace::Element);
+        if editing.is_none() {
+            self.finish_board_text(cx);
+            self.start_whiteboard_undo_step(board);
+            return;
+        }
+        let is_new = self.pane.whiteboard.as_mut().is_some_and(|view| {
+            // The preview has the old look: the next frame makes another.
+            view.set_preview(None);
+            view.text_editing
+                .as_ref()
+                .is_some_and(|editing| editing.is_new)
+        });
+        // An element just placed keeps one step for all of its making.
+        if !is_new {
+            self.start_whiteboard_undo_step(board);
+        }
     }
 
     /// Before a frame: the element whose text is typed is drawn as big as

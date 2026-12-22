@@ -11,7 +11,7 @@ use atelier_core::{
     CanvasOffset, CanvasPoint, CanvasRect, CanvasSize, ConnectorEnd, DOCUMENT_CARD_SIZE,
     DocumentKind, ElementId, ElementKind, ElementSide, ShapeForm,
 };
-use gpui::Context;
+use gpui::{Context, Pixels, Point};
 
 use super::Editor;
 use super::page_palette::{PALETTE_LENGTH, PaletteChoice, PalettePurpose};
@@ -19,7 +19,7 @@ use super::whiteboard_tools::BoardTool;
 
 /// The elements an arrow can lead to, with other words that find them. Those
 /// of one group ([`group_of`]) follow each other.
-const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
+const SPAWNED_ELEMENTS: [(BoardTool, &str); 14] = [
     (
         BoardTool::Document(DocumentKind::Page),
         "page note document",
@@ -32,6 +32,7 @@ const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
         BoardTool::Document(DocumentKind::Whiteboard),
         "whiteboard board canvas document",
     ),
+    (BoardTool::Link, "link @ mention existing page document"),
     (BoardTool::Text, "text"),
     (
         BoardTool::Shape(ShapeForm::StickyNote),
@@ -56,7 +57,7 @@ pub(super) const SHAPES_GROUP: &str = "Shapes";
 /// The title `choice` is listed under in the menu.
 pub(super) fn group_of(choice: PaletteChoice) -> &'static str {
     match choice {
-        PaletteChoice::Element(BoardTool::Document(_)) => "New document",
+        PaletteChoice::Element(BoardTool::Document(_) | BoardTool::Link) => "Documents",
         PaletteChoice::Element(BoardTool::Shape(form)) if form != ShapeForm::StickyNote => {
             SHAPES_GROUP
         }
@@ -99,14 +100,25 @@ impl Editor {
         self.open_page_palette(PalettePurpose::SpawnAtArrow(arrow), pointer, cx);
     }
 
+    /// Where the end of `arrow` is, in the window.
+    fn end_on_screen(&self, arrow: ElementId) -> Option<Point<Pixels>> {
+        let view = self.pane.whiteboard.as_ref()?;
+        let path = self.workspace.whiteboard(view.id)?.connector_path(arrow)?;
+        let corner = view.canvas_bounds()?.origin;
+        Some(corner + view.camera.to_view(*path.last()?))
+    }
+
+    /// Opens the list of the documents a link at the free end of `arrow` can
+    /// show.
+    fn ask_what_to_link_at_end(&mut self, arrow: ElementId, cx: &mut Context<Self>) {
+        let end = self.end_on_screen(arrow);
+        self.open_page_palette(PalettePurpose::LinkAtArrow(arrow), end, cx);
+    }
+
     /// Opens the menu at the free end of `arrow`, wherever the pointer is:
     /// the arrow was not drawn with it.
     pub(super) fn ask_what_to_spawn_at_end(&mut self, arrow: ElementId, cx: &mut Context<Self>) {
-        let end = self.pane.whiteboard.as_ref().and_then(|view| {
-            let path = self.workspace.whiteboard(view.id)?.connector_path(arrow)?;
-            let corner = view.canvas_bounds()?.origin;
-            Some(corner + view.camera.to_view(*path.last()?))
-        });
+        let end = self.end_on_screen(arrow);
         self.open_page_palette(PalettePurpose::SpawnAtArrow(arrow), end, cx);
     }
 
@@ -141,6 +153,10 @@ impl Editor {
         choice: PaletteChoice,
         cx: &mut Context<Self>,
     ) {
+        if choice == PaletteChoice::Element(BoardTool::Link) {
+            // Which document is asked next, at the same place.
+            return self.ask_what_to_link_at_end(arrow, cx);
+        }
         let Some(view) = &self.pane.whiteboard else {
             return;
         };
@@ -204,7 +220,7 @@ mod tests {
             .map(|&(tool, _)| group_of(PaletteChoice::Element(tool)))
             .collect();
         groups.dedup();
-        assert_eq!(groups, ["New document", "Text and notes", "Shapes"]);
+        assert_eq!(groups, ["Documents", "Text and notes", "Shapes"]);
     }
 
     #[test]

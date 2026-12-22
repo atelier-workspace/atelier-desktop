@@ -152,8 +152,6 @@ pub const TABLE_BLOCK_BAR_ICON_SIZE: f32 = 12.;
 pub const TABLE_BLOCK_TAB_WIDTH: f32 = 26.;
 /// Short side of those handles. See [`TABLE_BLOCK_TAB_WIDTH`].
 pub const TABLE_BLOCK_TAB_HEIGHT: f32 = 14.;
-/// Width of the cursor in a text.
-pub const TEXT_CARET_WIDTH: f32 = 1.5;
 /// Room kept above and left of a table's cells for the handles of the
 /// typed cell, which stick out of it: what scrolls sideways is clipped
 /// around it.

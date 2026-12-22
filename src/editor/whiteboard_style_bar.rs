@@ -250,22 +250,29 @@ impl Editor {
         change: StyleChange,
         cx: &mut Context<Self>,
     ) {
-        self.finish_board_text(cx);
-        self.start_whiteboard_undo_step(board);
+        self.start_board_style_step(board, cx);
+        let typed = self.typed_board_text(element);
         self.workspace.edit_whiteboard(board, |board| {
             board.change_element(element, |element| {
                 // The box of a free text follows its lines, which its size
                 // and its font change.
                 let width = element.frame.size.width;
-                let wrap_width = match &element.kind {
-                    ElementKind::Text(text) => wrap_width_of(text, width, cx),
-                    _ => width,
+                let (wrap_width, old_font_size) = match &element.kind {
+                    ElementKind::Text(text) => {
+                        (wrap_width_of(text, width, cx), text.size.in_canvas_units())
+                    }
+                    _ => (width, 1.),
                 };
                 apply(element, change);
                 if let ElementKind::Text(text) = &element.kind {
                     let font_size = text.size.in_canvas_units();
-                    element.frame.size =
-                        free_text_size(&text.text, text.font, font_size, wrap_width, cx);
+                    let shown = typed.as_deref().unwrap_or(&text.text);
+                    let mut size = free_text_size(shown, text.font, font_size, wrap_width, cx);
+                    if shown.is_empty() {
+                        // Room for what an empty text says.
+                        size.width = width * font_size / old_font_size;
+                    }
+                    element.frame.size = size;
                 }
             })
         });
@@ -275,14 +282,21 @@ impl Editor {
     /// Gives `color` to the whole selection; the pen's own colour when the
     /// pen or the highlighter is in hand.
     fn set_board_color(&mut self, color: OptionColor, cx: &mut Context<Self>) {
-        self.finish_board_text(cx);
         match self.pane.whiteboard.as_ref().map(|view| view.tool) {
-            Some(BoardTool::Write(pen)) => self.board_pens.choice_mut(pen).color = color,
+            Some(BoardTool::Write(pen)) => {
+                self.finish_board_text(cx);
+                self.board_pens.choice_mut(pen).color = color;
+            }
             _ => {
-                let Some((board, selected)) = self.editable_board_selection() else {
+                // Also while the text of the selected element is typed.
+                let Some(view) = &self.pane.whiteboard else {
                     return;
                 };
-                self.start_whiteboard_undo_step(board);
+                let (board, selected) = (view.id, view.selected.clone());
+                if selected.is_empty() || self.is_read_only() {
+                    return;
+                }
+                self.start_board_style_step(board, cx);
                 self.workspace
                     .edit_whiteboard(board, |board| board.set_color(&selected, color));
             }

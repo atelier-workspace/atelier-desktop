@@ -10,7 +10,8 @@
 //!   code editors. Moves inside a block (typing, Left, Right) stay
 //!   instant: a glide there would lag behind the typing.
 //! - **In a field** (a search, a cell, a text on a whiteboard), the cursor
-//!   blinks the same way, without gliding ([`FieldCaretMotion`]).
+//!   blinks the same way, without gliding ([`FieldCaretMotion`]). One
+//!   [`CaretBlink`] sets the pace of them all.
 //! - **Look**: inside inline code (see `code_edges`), the cursor takes the
 //!   code's color and is a little wider, so the user sees where typing
 //!   goes.
@@ -39,15 +40,11 @@ pub(super) struct CaretMotion {
     /// The cursor seen in the last frame: a change restarts the blink, and
     /// a change of block starts a glide.
     seen_caret: Option<Caret>,
-    /// When the cursor last moved (or text was typed): the blink starts
-    /// over from solid.
-    last_activity: Option<Instant>,
+    blink: CaretBlink,
     /// The glide in progress: where it started, and when.
     glide: Option<(Point<Pixels>, Instant)>,
     /// Where the cursor was painted last.
     pub(super) painted: PaintedCaret,
-    /// Wakes the editor when the next fade starts.
-    blink_timer: Option<Task<()>>,
 }
 
 /// How the cursor is drawn in one frame.
@@ -63,7 +60,7 @@ pub(super) struct CaretLook {
 
 /// How visible the cursor is `since_activity` after it last moved: solid
 /// at first, then a cycle of on, fade out, off, fade in.
-pub(crate) fn blink_opacity(since_activity: Duration) -> f32 {
+fn blink_opacity(since_activity: Duration) -> f32 {
     let solid = Duration::from_millis(theme::CARET_SOLID_AFTER_ACTIVITY_MS);
     let Some(in_blink) = since_activity.checked_sub(solid) else {
         return 1.;
@@ -87,7 +84,7 @@ pub(crate) fn blink_opacity(since_activity: Duration) -> f32 {
 /// How long until the cursor's look changes again, `since_activity` after
 /// it last moved: zero while it fades (a frame is needed now), otherwise
 /// the time until the next fade starts.
-pub(crate) fn until_next_fade(since_activity: Duration) -> Duration {
+fn until_next_fade(since_activity: Duration) -> Duration {
     let solid = Duration::from_millis(theme::CARET_SOLID_AFTER_ACTIVITY_MS);
     let Some(in_blink) = since_activity.checked_sub(solid) else {
         return solid - since_activity + Duration::from_millis(theme::CARET_BLINK_ON_MS);
@@ -128,39 +125,83 @@ fn smooth(linear: f32) -> f32 {
     linear * linear * (3. - 2. * linear)
 }
 
-/// The blink of the cursor of the field that has the keyboard.
+/// The blink of one cursor, wherever it is: in a page, in a field, on a
+/// whiteboard, in the onboarding. They all go at the same pace.
+#[derive(Default)]
+pub(crate) struct CaretBlink {
+    /// When the cursor last moved, or text was typed: it starts over from
+    /// solid.
+    last_activity: Option<Instant>,
+    /// Wakes the window when the next fade starts.
+    timer: Option<Task<()>>,
+}
+
+impl CaretBlink {
+    /// Shows the cursor solid again, as after any move.
+    pub(crate) fn restart(&mut self, now: Instant) {
+        self.last_activity = Some(now);
+    }
+
+    fn since_activity(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last_activity.unwrap_or(now))
+    }
+
+    /// Called once per frame drawing the cursor: how opaque it is at `now`.
+    /// Asks for what the next change of its look needs: a frame while it
+    /// fades (or `is_moving`), a timer otherwise. `find` gives this blink
+    /// back from the view `V` that draws it.
+    pub(crate) fn advance<V: 'static>(
+        &mut self,
+        now: Instant,
+        is_moving: bool,
+        find: fn(&mut V) -> &mut CaretBlink,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> f32 {
+        let since_activity = self.since_activity(now);
+        let wait = until_next_fade(since_activity);
+        if is_moving || wait.is_zero() {
+            window.request_animation_frame();
+            self.timer = None;
+        } else if self.timer.is_none() {
+            self.timer = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(wait).await;
+                view.update(cx, |view, cx| {
+                    find(view).timer = None;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        blink_opacity(since_activity)
+    }
+}
+
+/// The cursor of the field that has the keyboard.
 #[derive(Default)]
 pub(super) struct FieldCaretMotion {
     /// The field as it was in the last frame: a change (typing, a move)
     /// restarts the blink.
     seen_field: Option<TextField>,
-    last_activity: Option<Instant>,
-    /// Wakes the editor when the next fade starts.
-    blink_timer: Option<Task<()>>,
+    blink: CaretBlink,
 }
 
 impl FieldCaretMotion {
-    /// How opaque the cursor of `field` is at `now`, and how long until that
-    /// changes.
-    fn blink(&mut self, field: &TextField, now: Instant) -> (f32, Duration) {
+    /// Restarts the blink when `field` changed since the last frame.
+    fn notice(&mut self, field: &TextField, now: Instant) {
         let mut seen = field.clone();
         seen.set_caret_opacity(1.);
         if self.seen_field.as_ref() != Some(&seen) {
             self.seen_field = Some(seen);
-            self.last_activity = Some(now);
+            self.blink.restart(now);
         }
-        let since_activity = now.saturating_duration_since(self.last_activity.unwrap_or(now));
-        (
-            blink_opacity(since_activity),
-            until_next_fade(since_activity),
-        )
     }
 }
 
 impl Editor {
     /// Called once per frame, before the fields are drawn: blinks the cursor
-    /// of the one that has the keyboard, and asks for the frames (or the
-    /// timer) it needs. Without a field, nothing is kept running.
+    /// of the one that has the keyboard. Without a field, nothing is kept
+    /// running.
     pub(super) fn advance_field_caret(
         &mut self,
         now: Instant,
@@ -169,22 +210,11 @@ impl Editor {
     ) {
         let mut motion = std::mem::take(&mut self.field_caret_motion);
         if let Some(field) = self.focused_field_mut() {
-            let (opacity, wait) = motion.blink(field, now);
+            motion.notice(field, now);
+            let find: fn(&mut Self) -> &mut CaretBlink =
+                |editor| &mut editor.field_caret_motion.blink;
+            let opacity = motion.blink.advance(now, false, find, window, cx);
             field.set_caret_opacity(opacity);
-            if wait.is_zero() {
-                window.request_animation_frame();
-                motion.blink_timer = None;
-            } else if motion.blink_timer.is_none() {
-                motion.blink_timer = Some(cx.spawn(async move |editor, cx| {
-                    cx.background_executor().timer(wait).await;
-                    editor
-                        .update(cx, |editor, cx| {
-                            editor.field_caret_motion.blink_timer = None;
-                            cx.notify();
-                        })
-                        .ok();
-                }));
-            }
             self.field_caret_motion = motion;
         }
     }
@@ -209,9 +239,8 @@ impl Editor {
                 motion.glide = Some((painted_at.origin, now));
             }
             motion.seen_caret = Some(caret);
-            motion.last_activity = Some(now);
+            motion.blink.restart(now);
         }
-        let since_activity = now.saturating_duration_since(motion.last_activity.unwrap_or(now));
         let glide = motion.glide.and_then(|(from, started)| {
             glide_progress(now.saturating_duration_since(started)).map(|progress| (from, progress))
         });
@@ -219,24 +248,11 @@ impl Editor {
             motion.glide = None;
         }
 
-        let wait = until_next_fade(since_activity);
-        if glide.is_some() || wait.is_zero() {
-            window.request_animation_frame();
-            motion.blink_timer = None;
-        } else if motion.blink_timer.is_none() {
-            motion.blink_timer = Some(cx.spawn(async move |editor, cx| {
-                cx.background_executor().timer(wait).await;
-                editor
-                    .update(cx, |editor, cx| {
-                        editor.pane.caret_motion.blink_timer = None;
-                        cx.notify();
-                    })
-                    .ok();
-            }));
-        }
+        let find: fn(&mut Self) -> &mut CaretBlink = |editor| &mut editor.pane.caret_motion.blink;
+        let opacity = motion.blink.advance(now, glide.is_some(), find, window, cx);
 
         CaretLook {
-            opacity: blink_opacity(since_activity),
+            opacity,
             glide,
             is_in_code: self.caret_is_in_code(),
         }
@@ -275,13 +291,16 @@ mod tests {
                 + theme::CARET_BLINK_OFF_MS / 2,
         );
         let mut field = TextField::new("Kyoto");
-        assert_eq!(motion.blink(&field, start).0, 1.);
-        let (opacity, _) = motion.blink(&field, start + off_middle);
-        assert_eq!(opacity, 0.);
-        field.set_caret_opacity(opacity);
-        assert_eq!(motion.blink(&field, start + off_middle).0, 0., "still off");
+        let mut opacity_at = |field: &TextField, now: Instant| {
+            motion.notice(field, now);
+            blink_opacity(motion.blink.since_activity(now))
+        };
+        assert_eq!(opacity_at(&field, start), 1.);
+        assert_eq!(opacity_at(&field, start + off_middle), 0.);
+        field.set_caret_opacity(0.);
+        assert_eq!(opacity_at(&field, start + off_middle), 0., "still off");
         field.replace(None, "s", false);
-        assert_eq!(motion.blink(&field, start + off_middle).0, 1.);
+        assert_eq!(opacity_at(&field, start + off_middle), 1.);
     }
 
     #[test]

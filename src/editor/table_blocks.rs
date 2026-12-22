@@ -761,6 +761,7 @@ impl Editor {
 
         let dragged_layout = layout.clone();
         let caret = editing.field.caret();
+        let caret_opacity = editing.field.caret_opacity();
         let shows_caret = editing.field.selected_range().is_empty();
         let (reveals_caret, kept_layout) = (editing.reveals_caret.clone(), editing.layout.clone());
         let caret_overlay = canvas(
@@ -769,8 +770,7 @@ impl Editor {
                 let position = layout
                     .position_for_index(caret)
                     .unwrap_or(layout.bounds().origin);
-                let caret_bounds =
-                    Bounds::new(position, size(px(theme::TEXT_CARET_WIDTH), line_height));
+                let caret_bounds = Bounds::new(position, size(px(theme::CARET_WIDTH), line_height));
                 if reveals_caret.take() {
                     let margin = px(super::CARET_SCROLL_MARGIN);
                     window.request_autoscroll(Bounds::from_corners(
@@ -783,7 +783,7 @@ impl Editor {
             },
             move |_, caret_bounds, window, _| {
                 if shows_caret {
-                    window.paint_quad(fill(caret_bounds, text_color));
+                    window.paint_quad(fill(caret_bounds, text_color.opacity(caret_opacity)));
                 }
             },
         )
