@@ -540,7 +540,10 @@ fn system_computer_name() -> Option<String> {
 mod tests {
     use super::*;
     use crate::editor::test_support::*;
-    use atelier_core::{BlockKind, Caret};
+    use atelier_core::{
+        BlockKind, CanvasPoint, CanvasRect, Caret, ElementKind, Shape, ShapeForm, SqlitePageStore,
+        WhiteboardElement, Workspace,
+    };
     use gpui::TestAppContext;
 
     fn open_garden(
@@ -565,6 +568,42 @@ mod tests {
             assert_eq!(editor.sync_status(), vec!["This workspace doesn't sync."]);
             assert_eq!(editor.sync_state(), None);
         });
+    }
+
+    #[gpui::test]
+    fn what_another_device_adds_to_the_open_whiteboard_is_drawn(cx: &mut TestAppContext) {
+        let in_memory = || Workspace::open(SqlitePageStore::open_in_memory().unwrap()).unwrap();
+        let mut computer = in_memory();
+        let notes = computer.create_page("Notes");
+        let board = computer.create_whiteboard("Garden");
+        computer.save_changes().unwrap();
+        let mut tablet = in_memory();
+        let everything = computer.changes_for(&tablet.sync_versions().unwrap());
+        tablet.receive_changes(&everything.unwrap()).unwrap();
+
+        let (editor, cx) = open_editor_on(cx, computer, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.open_document(board, cx));
+        cx.run_until_parked();
+        assert!(!is_drawn("whiteboard-element-0", cx));
+
+        tablet.open_whiteboard(board).unwrap();
+        tablet.edit_whiteboard(board, |board| {
+            let note = ElementKind::Shape(Shape::new(ShapeForm::StickyNote));
+            let frame = CanvasRect::new(
+                CanvasPoint::new(40., 40.),
+                ShapeForm::StickyNote.default_size(),
+            );
+            board.add_element(WhiteboardElement::new(note, frame));
+        });
+        tablet.save_changes().unwrap();
+        editor.update(cx, |editor, cx| {
+            let known = editor.workspace.sync_versions().unwrap();
+            let changes = tablet.changes_for(&known).unwrap();
+            let received = editor.workspace.receive_changes(&changes).unwrap();
+            editor.after_changes_received(&received, cx);
+        });
+        cx.run_until_parked();
+        assert!(is_drawn("whiteboard-element-0", cx));
     }
 
     #[gpui::test]
