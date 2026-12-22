@@ -35,6 +35,7 @@ use gpui::{
 
 use super::Editor;
 use super::menu::{self, Shortcut};
+use super::slash_menu;
 use super::text_field::TextField;
 use crate::theme;
 
@@ -88,10 +89,10 @@ pub(super) enum BlockSubmenu {
 }
 
 impl BlockSubmenu {
-    /// The lines of the sub-menu.
-    fn entries(self) -> Vec<BlockMenuEntry> {
+    /// The lines of the sub-menu; `offers_url` as in [`turn_into_kinds`].
+    fn entries(self, offers_url: bool) -> Vec<BlockMenuEntry> {
         match self {
-            BlockSubmenu::TurnInto => turn_into_kinds()
+            BlockSubmenu::TurnInto => turn_into_kinds(offers_url)
                 .into_iter()
                 .map(BlockMenuEntry::Kind)
                 .collect(),
@@ -213,15 +214,17 @@ impl BlockMenuEntry {
         }
     }
 
-    /// What the search looks into: a block type also answers to "turn
-    /// into", a font to "font".
-    fn search_text(self) -> String {
-        match self {
-            BlockMenuEntry::Kind(_) => format!("turn into {}", self.label()),
-            BlockMenuEntry::FontChoice(_) => format!("font {}", self.label()),
-            _ => self.label().to_string(),
-        }
-        .to_lowercase()
+    /// Whether "Search actions" shows the line for `query` (in lower case).
+    /// A block type answers to the words it answers to in the `/` menu, and
+    /// to "turn into" before them; a font answers to "font" the same way.
+    fn answers_to(self, query: &str) -> bool {
+        let (prefix, keywords) = match self {
+            BlockMenuEntry::Kind(kind) => ("turn into ", kind.keywords()),
+            BlockMenuEntry::FontChoice(_) => ("font ", ""),
+            _ => ("", ""),
+        };
+        let without_prefix = query.strip_prefix(prefix).unwrap_or(query);
+        prefix.contains(query) || slash_menu::answers_to(self.label(), keywords, without_prefix)
     }
 
     /// The name tests and the UI inspector find the line by.
@@ -240,7 +243,7 @@ impl BlockMenuEntry {
             BlockMenuEntry::CollapseToPage => "block-menu-collapse-to-page".to_string(),
             BlockMenuEntry::Delete => "block-menu-delete".to_string(),
             BlockMenuEntry::Kind(kind) => {
-                let index = turn_into_kinds().iter().position(|&each| each == kind);
+                let index = turn_into_kinds(true).iter().position(|&each| each == kind);
                 format!("block-menu-kind-{}", index.unwrap_or_default())
             }
             BlockMenuEntry::FontChoice(font) => {
@@ -282,11 +285,13 @@ pub(super) fn kind_icon(kind: BlockKind) -> &'static str {
 }
 
 /// The block types "Turn into" offers: every type that holds text (a
-/// divider can't take the text of several blocks), in the `/` menu's order.
-pub(super) fn turn_into_kinds() -> Vec<BlockKind> {
+/// divider can't take the text of several blocks). A URL block is only
+/// offered with `offers_url`, for linked images, to get their address back:
+/// any other text would rarely be an address.
+pub(super) fn turn_into_kinds(offers_url: bool) -> Vec<BlockKind> {
     BlockKind::MENU
         .into_iter()
-        .filter(|kind| kind.has_text())
+        .filter(|kind| kind.has_text() && (offers_url || *kind != BlockKind::Url))
         .collect()
 }
 
@@ -547,6 +552,16 @@ impl Editor {
         })
     }
 
+    /// The lines of a sub-menu, for the selected blocks.
+    fn submenu_entries(&self, submenu: BlockSubmenu) -> Vec<BlockMenuEntry> {
+        let only_linked_images = self.selected_group().is_some_and(|group| {
+            self.page().blocks[group]
+                .iter()
+                .all(|block| matches!(block.kind, BlockKind::LinkedImage { .. }))
+        });
+        submenu.entries(only_linked_images)
+    }
+
     /// What was typed in "Search actions", in lower case.
     fn block_menu_query(&self) -> String {
         self.block_menu
@@ -566,16 +581,16 @@ impl Editor {
         let fonts = if is_one_sub_page {
             Vec::new()
         } else {
-            BlockSubmenu::Font.entries()
+            self.submenu_entries(BlockSubmenu::Font)
         };
         is_one_sub_page
             .then_some(BlockMenuEntry::ChangeIcon)
             .into_iter()
             .chain(self.linked_image_entry())
             .chain(BlockMenuEntry::SECOND_GROUP)
-            .chain(BlockSubmenu::TurnInto.entries())
+            .chain(self.submenu_entries(BlockSubmenu::TurnInto))
             .chain(fonts)
-            .filter(|entry| entry.is_enabled() && entry.search_text().contains(&query))
+            .filter(|entry| entry.is_enabled() && entry.answers_to(&query))
             .collect()
     }
 
@@ -645,12 +660,13 @@ impl Editor {
         let (submenu, submenu_highlighted, highlighted) =
             (menu.submenu, menu.submenu_highlighted, menu.highlighted);
         let visible_entries = self.visible_block_menu_entries();
+        let submenu_entries = submenu.map(|submenu| self.submenu_entries(submenu));
         let Some(menu) = &mut self.block_menu else {
             return false;
         };
-        match (submenu, submenu_highlighted) {
-            (Some(submenu), Some(line)) => {
-                let next = next_enabled(&submenu.entries(), line, moving_down);
+        match (submenu_entries, submenu_highlighted) {
+            (Some(submenu_entries), Some(line)) => {
+                let next = next_enabled(&submenu_entries, line, moving_down);
                 menu.submenu_highlighted = Some(next);
             }
             _ => {
@@ -669,7 +685,7 @@ impl Editor {
             return false;
         };
         let entry = match (menu.submenu, menu.submenu_highlighted) {
-            (Some(submenu), Some(line)) => submenu.entries().get(line).copied(),
+            (Some(submenu), Some(line)) => self.submenu_entries(submenu).get(line).copied(),
             _ => self
                 .visible_block_menu_entries()
                 .get(menu.highlighted)
@@ -689,18 +705,21 @@ impl Editor {
             return false;
         }
         let entries = self.visible_block_menu_entries();
+        let highlighted_submenu = self
+            .block_menu
+            .as_ref()
+            .and_then(|menu| entries.get(menu.highlighted)?.submenu());
+        let first_line =
+            highlighted_submenu.map(|submenu| first_enabled(&self.submenu_entries(submenu)));
         let Some(menu) = &mut self.block_menu else {
             return false;
         };
         if forward {
-            let Some(submenu) = entries
-                .get(menu.highlighted)
-                .and_then(|entry| entry.submenu())
-            else {
+            if highlighted_submenu.is_none() {
                 return false;
-            };
-            menu.submenu = Some(submenu);
-            menu.submenu_highlighted = Some(first_enabled(&submenu.entries()));
+            }
+            menu.submenu = highlighted_submenu;
+            menu.submenu_highlighted = first_line;
         } else {
             if menu.submenu_highlighted.is_none() {
                 return false;
@@ -774,9 +793,10 @@ impl Editor {
     /// What a line of the menu does to the selected blocks.
     fn run_block_menu_action(&mut self, entry: BlockMenuEntry, cx: &mut Context<Self>) {
         if let Some(submenu) = entry.submenu() {
+            let first_line = first_enabled(&self.submenu_entries(submenu));
             if let Some(menu) = &mut self.block_menu {
                 menu.submenu = Some(submenu);
-                menu.submenu_highlighted = Some(first_enabled(&submenu.entries()));
+                menu.submenu_highlighted = Some(first_line);
             }
             return cx.notify();
         }
@@ -957,7 +977,7 @@ impl Editor {
                 .unwrap_or_default();
             let wanted_top =
                 menu_top + px(first_group_line_top(line_index) - theme::BLOCK_MENU_PADDING);
-            let height = px(submenu_height(submenu.entries().len()));
+            let height = px(submenu_height(self.submenu_entries(submenu).len()));
             let (top, cut_height) = menu::fit_in_window_height(wanted_top, height, window_height);
             let side = px(theme::MENU_WIDTH + theme::SUBMENU_GAP);
             let left = if submenu_fits_on_the_right(origin.x, window_width) {
@@ -996,8 +1016,8 @@ impl Editor {
             .child(content);
 
         let submenu_panel = submenu_place.map(|(submenu, bounds, cut_height)| {
-            let lines: Vec<AnyElement> = submenu
-                .entries()
+            let lines: Vec<AnyElement> = self
+                .submenu_entries(submenu)
                 .into_iter()
                 .enumerate()
                 .map(|(submenu_line, entry)| {
@@ -1148,7 +1168,7 @@ mod placement_tests {
 
     #[test]
     fn a_tall_submenu_moves_up_to_stay_in_the_window() {
-        let height = px(submenu_height(turn_into_kinds().len()));
+        let height = px(submenu_height(turn_into_kinds(false).len()));
         let (top, cut) = menu::fit_in_window_height(px(300.), height, px(700.));
         assert_eq!(cut, None);
         assert!(top < px(300.), "it moved up");
@@ -1177,7 +1197,9 @@ mod placement_tests {
     #[test]
     fn the_search_skips_faded_lines_and_finds_block_types() {
         let heading = BlockMenuEntry::Kind(BlockKind::Heading1);
-        assert!(heading.search_text().contains("turn into"));
+        assert!(heading.answers_to("turn into"));
+        assert!(heading.answers_to("turn into h1"));
+        assert!(!heading.answers_to("turn into quote"));
         assert!(!BlockMenuEntry::Color.is_enabled());
         let entries = [
             BlockMenuEntry::TurnInto,
@@ -1236,10 +1258,57 @@ mod tests {
 
     #[test]
     fn turn_into_offers_every_type_that_holds_text() {
-        let kinds = turn_into_kinds();
+        let kinds = turn_into_kinds(false);
         assert!(kinds.contains(&BlockKind::Bulleted));
         assert!(!kinds.contains(&BlockKind::Divider));
-        assert_eq!(kinds[0], BlockKind::Paragraph, "in the `/` menu's order");
+        assert!(!kinds.contains(&BlockKind::Url), "only for linked images");
+        assert_eq!(kinds[0], BlockKind::Paragraph, "plain text comes first");
+    }
+
+    #[gpui::test]
+    fn the_search_finds_a_to_do_like_the_slash_menu(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        for query in ["todo", "to do", "checkbox", "turn into todo"] {
+            click_handle(&editor, 3, cx);
+            cx.simulate_input(query);
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(
+                    editor.visible_block_menu_entries(),
+                    [BlockMenuEntry::Kind(BlockKind::Todo { checked: false })],
+                    "{query}"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+        }
+    }
+
+    #[gpui::test]
+    fn turn_into_url_is_only_offered_on_linked_images(cx: &mut TestAppContext) {
+        let linked = BlockKind::LinkedImage {
+            preview: None,
+            full: None,
+        };
+        let page = &[
+            (BlockKind::Title, "T", 0),
+            (TEXT, "a", 0),
+            (linked, "https://images.example.com/cat.png", 0),
+        ];
+        let (editor, cx) = open_editor(cx, page, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| {
+            editor.linked_images_from_web = false;
+            let url = BlockMenuEntry::Kind(BlockKind::Url);
+            let offers_url = |editor: &Editor| {
+                editor
+                    .submenu_entries(BlockSubmenu::TurnInto)
+                    .contains(&url)
+            };
+            editor.select_blocks(1, 1, cx);
+            assert!(!offers_url(editor), "text");
+            editor.select_blocks(2, 2, cx);
+            assert!(offers_url(editor), "a linked image");
+            editor.select_blocks(1, 2, cx);
+            assert!(!offers_url(editor), "text and a linked image");
+        });
     }
 
     #[gpui::test]
@@ -1489,7 +1558,7 @@ mod tests {
         assert_eq!(menu_state(&editor, cx), Some(Some(BlockSubmenu::TurnInto)));
         click("block-menu-kind-1", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.page().blocks[3].kind, turn_into_kinds()[1]);
+            assert_eq!(editor.page().blocks[3].kind, turn_into_kinds(false)[1]);
             assert_eq!(editor.selected_group(), Some(3..4), "still selected");
         });
         assert_eq!(menu_state(&editor, cx), None);
@@ -1507,7 +1576,7 @@ mod tests {
         assert_eq!(menu_state(&editor, cx), Some(None));
         cx.simulate_keystrokes("enter down down enter");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.page().blocks[3].kind, turn_into_kinds()[2]);
+            assert_eq!(editor.page().blocks[3].kind, turn_into_kinds(false)[2]);
         });
         assert_eq!(
             texts(&editor, cx),
@@ -1666,7 +1735,7 @@ mod tests {
         let drawn_submenu = cx.debug_bounds("block-submenu").unwrap();
         assert_eq!(
             drawn_submenu.size.height,
-            px(submenu_height(turn_into_kinds().len()))
+            px(submenu_height(turn_into_kinds(false).len()))
         );
         let turn_into = cx.debug_bounds("block-menu-turn-into").unwrap();
         let first_kind = cx.debug_bounds("block-menu-kind-0").unwrap();
@@ -1821,7 +1890,7 @@ mod tests {
         // "Turn into" is the first line: Enter opens it, Down then Enter
         // picks the second type.
         cx.simulate_keystrokes("secondary-/ enter down enter");
-        let second_kind = turn_into_kinds()[1];
+        let second_kind = turn_into_kinds(false)[1];
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.page().blocks[1].kind, second_kind);
             assert_eq!(editor.pane.block_selection, None);
