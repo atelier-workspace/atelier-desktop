@@ -437,7 +437,7 @@ impl Editor {
         );
         let offset = CanvasOffset::new(across * distance, down * distance);
         self.workspace
-            .edit_whiteboard(board, |board| board.move_by(&selected, offset));
+            .edit_whiteboard(board, |board| board.move_carrying_ink(&selected, offset));
         cx.notify();
         true
     }

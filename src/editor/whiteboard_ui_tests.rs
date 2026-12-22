@@ -854,6 +854,36 @@ fn a_selected_line_drawn_by_hand_is_dragged_from_beside_it(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_shape_takes_what_is_written_on_it_along(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    let centre = square.frame.centre();
+    cx.simulate_keystrokes("escape p");
+    let end = CanvasPoint::new(centre.x + 30., centre.y + 10.);
+    drag_canvas(&editor, centre, end, Modifiers::none(), cx);
+    cx.simulate_keystrokes("escape escape");
+    let written_at = |cx: &mut VisualTestContext| {
+        let board = saved(&editor, cx);
+        let line = board.strokes.iter().next().unwrap().clone();
+        let frame = board.element(square.id).unwrap().frame;
+        let first = line.drawn_place(line.points[0]);
+        (first.x - frame.origin.x, first.y - frame.origin.y, frame)
+    };
+    let before = written_at(cx);
+    // Away from the line, or it is the one dragged.
+    let from = CanvasPoint::new(square.frame.origin.x + 8., square.frame.origin.y + 8.);
+    let to = CanvasPoint::new(from.x + 72., from.y + 36.);
+    drag_canvas(&editor, from, to, Modifiers::none(), cx);
+    let dragged = written_at(cx);
+    assert_ne!(dragged.2, before.2, "the square moved");
+    assert_eq!((dragged.0, dragged.1), (before.0, before.1));
+    cx.simulate_keystrokes("right");
+    let nudged = written_at(cx);
+    assert_ne!(nudged.2, dragged.2, "the square moved again");
+    assert_eq!((nudged.0, nudged.1), (before.0, before.1));
+}
+
+#[gpui::test]
 fn a_long_address_stays_in_its_field(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     click("whiteboard-files", cx);

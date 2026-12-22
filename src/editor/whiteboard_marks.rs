@@ -210,7 +210,7 @@ pub(super) fn render_board_marks(
         .amounts(now)
         .filter_map(|(key, amount)| {
             let (element, side) = key;
-            let place = board.element(element)?.anchor(side);
+            let place = board.anchor_of(element, side)?;
             let aimed = marks.aimed_dot.amount(key, now);
             Some((camera.to_view(place), amount, aimed))
         })

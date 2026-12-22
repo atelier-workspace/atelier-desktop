@@ -966,7 +966,11 @@ impl Editor {
                 } else {
                     Vec::new()
                 };
-                preview.move_by(moved, *offset);
+                if *copies {
+                    preview.move_by(moved, *offset);
+                } else {
+                    preview.move_carrying_ink(moved, *offset);
+                }
                 // The originals stay drawn under their moving copies.
                 preview.elements.extend(left_in_place);
                 Some(preview)
@@ -1099,8 +1103,10 @@ impl Editor {
             return self.copy_on_board(&element_move.moved, offset, cx);
         }
         self.start_whiteboard_undo_step(board);
-        self.workspace
-            .edit_whiteboard(board, |board| board.move_by(&element_move.moved, offset));
+        // What is written on an element goes with it.
+        self.workspace.edit_whiteboard(board, |board| {
+            board.move_carrying_ink(&element_move.moved, offset)
+        });
     }
 
     /// Puts the drawn arrow, or the moved end, on the board. A click with an
@@ -1153,8 +1159,8 @@ impl Editor {
         match connector.start {
             ConnectorEnd::Free(point) => Some(point),
             ConnectorEnd::Attached { element, side } => {
-                let element = self.workspace.whiteboard(board)?.element(element)?;
-                Some(element.anchor(side.unwrap_or(ElementSide::Right)))
+                let side = side.unwrap_or(ElementSide::Right);
+                self.workspace.whiteboard(board)?.anchor_of(element, side)
             }
         }
     }
