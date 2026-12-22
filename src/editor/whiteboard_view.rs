@@ -55,7 +55,7 @@ use super::whiteboard_marks::{BoardMarks, render_board_marks};
 use super::whiteboard_menu::SelectionMenu;
 use super::whiteboard_strokes::{DrawnBoard, HandTool};
 use super::whiteboard_text::BoardTextEditing;
-use super::whiteboard_tools::{BoardPopover, BoardTool};
+use super::whiteboard_tools::{BoardPopover, BoardTool, DocumentsHover};
 use super::whiteboard_zoom::{ZoomMenu, ZoomStep, board_centre_cross};
 use super::{SCROLL_TEST_FRAMES, SCROLL_TEST_STEP};
 use crate::theme;
@@ -288,6 +288,9 @@ pub(super) struct WhiteboardView {
     pub(super) zoom_menu: ZoomMenu,
     /// Whether the pointer is on the scenes' button or its list.
     pub(super) scenes_are_hovered: bool,
+    /// Where the pointer is around the toolbar's documents, whose list shows
+    /// meanwhile.
+    pub(super) documents_hover: DocumentsHover,
     /// What shows over the elements for a moment.
     pub(super) marks: BoardMarks,
     /// The element under the pointer, or next to it on its way to one of
@@ -442,6 +445,7 @@ impl WhiteboardView {
             content_targets: Rc::default(),
             zoom_menu: ZoomMenu::default(),
             scenes_are_hovered: false,
+            documents_hover: DocumentsHover::default(),
             marks: BoardMarks::default(),
             hovered_element: None,
             frame_to_show: None,

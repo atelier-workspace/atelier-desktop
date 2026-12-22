@@ -12,6 +12,8 @@
 //!   from: the computer, or the address of an image.
 //! - The sticky note has a button of its own, a small pile of notes: it is
 //!   placed yellow, and written in at once.
+//! - One button makes every kind of document: its list shows while the
+//!   pointer is on the button or on the list, and a click keeps it open.
 //! - What the tool in hand would place follows the pointer, faded.
 //! - Everything is placed on the dots of the board.
 
@@ -268,6 +270,8 @@ impl BoardTool {
 pub(super) enum BoardPopover {
     /// Every shape and every arrow.
     Shapes,
+    /// The kinds of document, kept open by a click (see [`DocumentsHover`]).
+    Documents,
     Files,
     /// The board's scenes (see `whiteboard_scenes`).
     Scenes,
@@ -275,7 +279,43 @@ pub(super) enum BoardPopover {
     Options,
 }
 
+/// Where the pointer is around the button of the documents. The list is above
+/// the toolbar, outside the button: each says when the pointer is on it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DocumentsHover {
+    is_on_button: bool,
+    is_on_list: bool,
+    /// A click on the button just closed the list: it stays closed until the
+    /// pointer has left the button.
+    is_dismissed: bool,
+}
+
+impl DocumentsHover {
+    /// The pointer came on the button, or left it.
+    fn point_at_button(&mut self, is_on_button: bool) {
+        self.is_on_button = is_on_button;
+        self.is_dismissed &= is_on_button;
+    }
+
+    fn opens_the_list(self) -> bool {
+        !self.is_dismissed && (self.is_on_button || self.is_on_list)
+    }
+}
+
 impl WhiteboardView {
+    /// Whether the list of the documents shows: kept open by a click, or
+    /// while the pointer is there, unless another list of the toolbar has
+    /// the place.
+    fn shows_documents(&self) -> bool {
+        match self.popover {
+            Some(BoardPopover::Documents) => true,
+            Some(BoardPopover::Shapes | BoardPopover::Files) => false,
+            Some(BoardPopover::Scenes | BoardPopover::Options) | None => {
+                self.documents_hover.opens_the_list()
+            }
+        }
+    }
+
     /// The tool held by a drag from the toolbar, and where it is on screen.
     fn dragged_tool(&self) -> Option<(BoardTool, Point<Pixels>)> {
         match &self.gesture {
@@ -311,6 +351,7 @@ impl Editor {
         };
         view.tool = tool;
         view.popover = None;
+        view.documents_hover = DocumentsHover::default();
         if tool != BoardTool::Select {
             view.selected.clear();
         }
@@ -504,6 +545,12 @@ impl Editor {
         view.image_address = None;
         view.scene_name = None;
         view.popover = (view.popover != Some(popover)).then_some(popover);
+        if view.popover.is_none() && popover == BoardPopover::Documents {
+            view.documents_hover = DocumentsHover {
+                is_dismissed: true,
+                ..DocumentsHover::default()
+            };
+        }
         cx.notify();
     }
 
@@ -582,21 +629,7 @@ impl Editor {
             .child(self.render_tool("whiteboard-section", BoardTool::Section, cx))
             .child(self.render_tool("whiteboard-table", BoardTool::Table, cx))
             .child(tool_separator(cx))
-            .child(self.render_tool(
-                "whiteboard-new-page",
-                BoardTool::Document(DocumentKind::Page),
-                cx,
-            ))
-            .child(self.render_tool(
-                "whiteboard-new-database",
-                BoardTool::Document(DocumentKind::Database),
-                cx,
-            ))
-            .child(self.render_tool(
-                "whiteboard-new-whiteboard",
-                BoardTool::Document(DocumentKind::Whiteboard),
-                cx,
-            ))
+            .child(self.render_documents_button(view, cx))
             .child(self.render_tool("whiteboard-link", BoardTool::Link, cx))
             .child(tool_separator(cx))
             .child(self.render_tool_list_button(
@@ -610,7 +643,9 @@ impl Editor {
         let list = match view.popover {
             Some(BoardPopover::Shapes) => Some(self.render_shape_list(cx)),
             Some(BoardPopover::Files) => Some(self.render_file_list(view, cx)),
-            Some(BoardPopover::Scenes | BoardPopover::Options) | None => None,
+            Some(BoardPopover::Documents | BoardPopover::Scenes | BoardPopover::Options) | None => {
+                None
+            }
         };
         div()
             .absolute()
@@ -769,6 +804,99 @@ impl Editor {
             .into_any_element()
     }
 
+    /// The button of the documents, with their list right above it. It shows
+    /// the kind in hand.
+    fn render_documents_button(&self, view: &WhiteboardView, cx: &mut Context<Self>) -> AnyElement {
+        let is_open = view.shows_documents();
+        let kind_in_hand = matches!(view.tool, BoardTool::Document(_)).then_some(view.tool);
+        let (icon, _) = kind_in_hand
+            .unwrap_or(BoardTool::Document(DocumentKind::Page))
+            .look();
+        let button = with_list_arrow(
+            tool_button(
+                "whiteboard-documents",
+                icon,
+                is_open || kind_in_hand.is_some(),
+                cx,
+            ),
+            cx,
+        )
+        .on_hover(cx.listener(|editor, &hovered: &bool, _, cx| {
+            editor.hover_documents(|hover| hover.point_at_button(hovered), cx);
+        }))
+        .on_click(cx.listener(|editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.toggle_board_popover(BoardPopover::Documents, cx);
+        }));
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .children(is_open.then(|| self.render_document_list(cx)))
+            .into_any_element()
+    }
+
+    /// Notes where the pointer is around the documents. A gesture going over
+    /// them opens nothing.
+    fn hover_documents(
+        &mut self,
+        change: impl FnOnce(&mut DocumentsHover),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &mut self.pane.whiteboard else {
+            return;
+        };
+        if view.gesture.is_some() {
+            view.documents_hover = DocumentsHover::default();
+        } else {
+            change(&mut view.documents_hover);
+        }
+        cx.notify();
+    }
+
+    /// The three kinds of document, one per line.
+    fn render_document_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        const LINES: [(&str, DocumentKind); 3] = [
+            ("whiteboard-new-page", DocumentKind::Page),
+            ("whiteboard-new-database", DocumentKind::Database),
+            ("whiteboard-new-whiteboard", DocumentKind::Whiteboard),
+        ];
+        let mut list = tool_panel("whiteboard-document-list", cx)
+            .flex_col()
+            .items_stretch();
+        for (id, kind) in LINES {
+            let tool = BoardTool::Document(kind);
+            let (icon, name) = tool.look();
+            let line = tool_line(id, icon, name, cx)
+                .when(self.is_in_hand(tool), |line| {
+                    line.bg(theme::palette(cx).hover)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&editor.focus_handle, cx);
+                        editor.press_board_tool(tool, event.position, cx);
+                    }),
+                );
+            list = list.child(line);
+        }
+        div()
+            .id("whiteboard-document-list-box")
+            .occlude()
+            .absolute()
+            .bottom_full()
+            .left(px(-theme::BOARD_DOCUMENT_LIST_SHIFT))
+            // From the button to the list, the pointer stays on this box: it
+            // covers the padding of the toolbar and the gap above it.
+            .pb(px(theme::BOARD_TOOL_LIST_GAP))
+            .on_hover(cx.listener(|editor, &hovered: &bool, _, cx| {
+                editor.hover_documents(|hover| hover.is_on_list = hovered, cx);
+            }))
+            .child(list)
+            .into_any_element()
+    }
+
     /// A button of the toolbar that opens a list above it.
     fn render_tool_list_button(
         &self,
@@ -779,15 +907,7 @@ impl Editor {
         is_lit: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        tool_button(id, icon, is_lit, cx)
-            .w(px(theme::BOARD_TOOL_SIZE + 10.))
-            .gap(px(2.))
-            .child(
-                svg()
-                    .path("icons/chevron-up.svg")
-                    .size(px(10.))
-                    .text_color(theme::palette(cx).text_muted),
-            )
+        with_list_arrow(tool_button(id, icon, is_lit, cx), cx)
             .tooltip(tooltip::plain(name))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -870,31 +990,11 @@ impl Editor {
                 .child(address.render_in_line(field, "Paste the image's address, then Enter", cx))
                 .into_any_element();
         }
-        let line = |id: &'static str, icon: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .h(px(theme::BOARD_TOOL_SIZE))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(8.))
-                .text_size(px(14.))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::palette(cx).hover))
-                .child(
-                    svg()
-                        .path(icon)
-                        .size(px(16.))
-                        .text_color(theme::palette(cx).text),
-                )
-                .child(label)
-        };
-        let choose = line(
+        let choose = tool_line(
             "whiteboard-choose-file",
             "icons/paperclip.svg",
             "Choose a file…",
+            cx,
         )
         .on_mouse_down(
             MouseButton::Left,
@@ -903,10 +1003,11 @@ impl Editor {
                 editor.press_board_tool(BoardTool::File, event.position, cx);
             }),
         );
-        let from_address = line(
+        let from_address = tool_line(
             "whiteboard-image-from-address",
             "icons/globe.svg",
             "Image from an address…",
+            cx,
         )
         .on_click(cx.listener(|editor, _, window, cx| {
             window.focus(&editor.focus_handle, cx);
@@ -1044,6 +1145,48 @@ fn list_button(id: &'static str, is_lit: bool, cx: &gpui::App) -> gpui::Stateful
         )
 }
 
+/// `button`, made wider for the small arrow saying that it opens a list.
+fn with_list_arrow(button: gpui::Stateful<gpui::Div>, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+    button
+        .w(px(theme::BOARD_TOOL_SIZE + 10.))
+        .gap(px(2.))
+        .child(
+            svg()
+                .path("icons/chevron-up.svg")
+                .size(px(10.))
+                .text_color(theme::palette(cx).text_muted),
+        )
+}
+
+/// A line of a list above the toolbar: an icon and a name.
+fn tool_line(
+    id: &'static str,
+    icon: &'static str,
+    name: &'static str,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .h(px(theme::BOARD_TOOL_SIZE))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(8.))
+        .text_size(px(14.))
+        .whitespace_nowrap()
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::palette(cx).hover))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(16.))
+                .text_color(theme::palette(cx).text),
+        )
+        .child(name)
+}
+
 /// A row of tools, in a list above the toolbar.
 fn tool_row() -> gpui::Div {
     div().flex().items_center().gap(px(2.))
@@ -1061,10 +1204,15 @@ fn tool_separator(cx: &gpui::App) -> impl IntoElement {
 
 /// The panel of a list above the toolbar.
 fn tool_list(id: &'static str, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+    tool_panel(id, cx).occlude()
+}
+
+/// The look of such a list, for one inside a box that follows the pointer:
+/// it must not hide the pointer from this box.
+fn tool_panel(id: &'static str, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())
-        .occlude()
         .flex()
         .items_center()
         .gap(px(2.))

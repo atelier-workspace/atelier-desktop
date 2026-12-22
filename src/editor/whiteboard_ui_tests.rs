@@ -101,6 +101,25 @@ fn place_square(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Whiteboa
     last_element(editor, cx)
 }
 
+/// Points at the button of the documents, then clicks `line` of its list.
+fn take_document_tool(line: &'static str, cx: &mut VisualTestContext) {
+    point_at("whiteboard-documents", cx);
+    point_at(line, cx);
+    click(line, cx);
+    cx.run_until_parked();
+}
+
+/// Moves the pointer to the middle of what `selector` names.
+fn point_at(selector: &'static str, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    let place = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_mouse_move(place, None, Modifiers::none());
+    cx.run_until_parked();
+}
+
 // --- Tools -----------------------------------------------------------------------
 
 #[gpui::test]
@@ -243,9 +262,67 @@ fn dragging_with_a_shape_in_hand_draws_its_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pointing_at_the_documents_lists_the_three_kinds(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    assert!(!is_drawn("whiteboard-document-list", cx));
+    point_at("whiteboard-documents", cx);
+    for line in [
+        "whiteboard-new-page",
+        "whiteboard-new-database",
+        "whiteboard-new-whiteboard",
+    ] {
+        assert!(is_drawn(line, cx), "{line}");
+    }
+
+    // On the way from the button to the list, nothing closes it.
+    let button = cx.debug_bounds("whiteboard-documents").unwrap();
+    let list = cx.debug_bounds("whiteboard-document-list").unwrap();
+    let mut height = button.center().y;
+    while height > list.bottom() - px(4.) {
+        let on_the_way = point(button.center().x, height);
+        cx.simulate_mouse_move(on_the_way, None, Modifiers::none());
+        assert!(is_drawn("whiteboard-document-list", cx), "at {height}");
+        height -= px(1.);
+    }
+
+    let away = on_screen(&editor, FREE, cx);
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    assert!(!is_drawn("whiteboard-document-list", cx));
+}
+
+#[gpui::test]
+fn a_click_keeps_the_documents_open_until_the_next_one(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    point_at("whiteboard-documents", cx);
+    click("whiteboard-documents", cx);
+    let away = on_screen(&editor, FREE, cx);
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    assert!(is_drawn("whiteboard-document-list", cx), "kept open");
+    click("whiteboard-documents", cx);
+    assert!(!is_drawn("whiteboard-document-list", cx));
+}
+
+#[gpui::test]
+fn a_document_is_dragged_from_its_list_onto_the_board(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    point_at("whiteboard-documents", cx);
+    point_at("whiteboard-new-whiteboard", cx);
+    let line = cx.debug_bounds("whiteboard-new-whiteboard").unwrap();
+    let to = on_screen(&editor, FREE, cx);
+    drag(line.center(), to, Modifiers::none(), cx);
+    cx.run_until_parked();
+    assert!(matches!(
+        last_element(&editor, cx).kind,
+        ElementKind::Document(_)
+    ));
+    assert_eq!(saved(&editor, cx).elements.len(), 4);
+    assert!(!is_drawn("whiteboard-document-list", cx));
+}
+
+#[gpui::test]
 fn the_toolbar_adds_a_page_on_the_board_and_opens_it_beside(cx: &mut TestAppContext) {
     let (editor, cx, [board, ..]) = open_cities(cx);
-    click("whiteboard-new-page", cx);
+    take_document_tool("whiteboard-new-page", cx);
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_input("Kobe");
     cx.run_until_parked();
@@ -272,7 +349,7 @@ fn the_toolbar_adds_a_page_on_the_board_and_opens_it_beside(cx: &mut TestAppCont
 #[gpui::test]
 fn the_toolbar_adds_a_database_and_a_board_named_on_the_board(cx: &mut TestAppContext) {
     let (editor, cx, [_, board, _]) = open_board(cx);
-    click("whiteboard-new-database", cx);
+    take_document_tool("whiteboard-new-database", cx);
     click_canvas(&editor, FREE, Modifiers::none(), cx);
     cx.simulate_input("Books");
     cx.simulate_keystrokes("enter");
@@ -282,7 +359,7 @@ fn the_toolbar_adds_a_database_and_a_board_named_on_the_board(cx: &mut TestAppCo
     ));
     cx.simulate_keystrokes("secondary-z");
     cx.simulate_keystrokes("secondary-shift-z");
-    click("whiteboard-new-whiteboard", cx);
+    take_document_tool("whiteboard-new-whiteboard", cx);
     click_canvas(&editor, CanvasPoint::new(-30., 150.), Modifiers::none(), cx);
     cx.simulate_input("Ideas");
     cx.simulate_keystrokes("enter");
@@ -1322,7 +1399,7 @@ fn a_page_placed_on_the_board_goes_between_the_sidebar_and_the_panel(cx: &mut Te
         cx.notify();
     });
     cx.run_until_parked();
-    click("whiteboard-new-page", cx);
+    take_document_tool("whiteboard-new-page", cx);
     // Near the right edge: the panel would cover it.
     click_canvas(
         &editor,
