@@ -26,6 +26,7 @@ use gpui::{
 use super::Editor;
 use super::decoded_images::ImageUse;
 use super::file_blocks::readable_size;
+use super::tooltip;
 use super::whiteboard_gestures::BoardGesture;
 use super::whiteboard_strokes::render_stroke_in_hand;
 use super::whiteboard_strokes::{BoardPart, render_strokes};
@@ -823,7 +824,8 @@ pub(super) fn arrow_dot_place(
     camera.to_view(anchor) + point(px(out(anchor.x, centre.x)), px(out(anchor.y, centre.y)))
 }
 
-/// A dot starting an arrow from `side` of `element`; `shown` goes from 0 to
+/// A dot starting an arrow from `side` of `element`, or adding a sibling
+/// there when it is only clicked; `shown` goes from 0 to
 /// 1 as it appears.
 fn arrow_dot(
     id: &'static str,
@@ -836,6 +838,9 @@ fn arrow_dot(
     round_knob(id, place, cx)
         .opacity(0.65 * shown)
         .hover(|style| style.opacity(1.))
+        .tooltip(tooltip::plain(
+            "Click to add another, drag to draw an arrow",
+        ))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |editor, event: &MouseDownEvent, _, cx| {

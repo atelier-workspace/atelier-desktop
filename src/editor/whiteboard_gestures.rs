@@ -141,6 +141,9 @@ pub(super) struct ArrowInHand {
     existing: Option<ElementId>,
     /// The arrow as it is now.
     connector: Connector,
+    /// The dot of an element it is pulled from, if it is: only clicked, the
+    /// dot adds a sibling (see `whiteboard_siblings`).
+    pulled_from: Option<(ElementId, ElementSide)>,
     /// Whether the start moves, rather than the end.
     moves_start: bool,
     pressed_at: Point<Pixels>,
@@ -543,6 +546,7 @@ impl Editor {
             view.gesture = Some(BoardGesture::Connect(ArrowInHand {
                 existing: None,
                 connector,
+                pulled_from: from,
                 moves_start: false,
                 pressed_at: position,
                 is_dragged: false,
@@ -575,6 +579,7 @@ impl Editor {
         view.gesture = Some(BoardGesture::Connect(ArrowInHand {
             existing: Some(element),
             connector,
+            pulled_from: None,
             moves_start,
             pressed_at: position,
             is_dragged: false,
@@ -1110,12 +1115,16 @@ impl Editor {
     }
 
     /// Puts the drawn arrow, or the moved end, on the board. A click with an
-    /// arrow in hand places one of a usual length. One drawn from an element
-    /// to nothing asks what goes there (see `whiteboard_spawn`).
+    /// arrow in hand places one of a usual length; a click on a dot adds a
+    /// sibling. One drawn from an element to nothing asks what goes there
+    /// (see `whiteboard_spawn`).
     fn finish_arrow(&mut self, board: DocumentId, mut arrow: ArrowInHand, cx: &mut Context<Self>) {
         if !arrow.is_dragged {
             if arrow.existing.is_some() {
                 return;
+            }
+            if let Some((element, side)) = arrow.pulled_from {
+                return self.click_arrow_dot(board, element, side, cx);
             }
             let Some(start) = self.arrow_start_place(board, &arrow.connector) else {
                 return;

@@ -327,6 +327,30 @@ impl Editor {
         self.glide_to(frame.centre(), |free| zoom_showing(frame, free, 1.), cx);
     }
 
+    /// Glides the view to `element` when a part of it is out of the free
+    /// part of the view, at the same zoom unless it doesn't fit.
+    pub(super) fn glide_to_hidden_element(&mut self, element: ElementId, cx: &mut Context<Self>) {
+        let Some(view) = &self.pane.whiteboard else {
+            return;
+        };
+        let zoom = view.camera.zoom;
+        let frame = self
+            .workspace
+            .whiteboard(view.id)
+            .and_then(|board| board.bounds_of(element));
+        let (Some(frame), Some(bounds)) = (frame, view.canvas_bounds()) else {
+            return;
+        };
+        let free_area = self.whiteboard_free_area(bounds.size);
+        let corners = [frame.origin, frame.opposite_corner()];
+        let is_shown = corners
+            .into_iter()
+            .all(|corner| free_area.contains(&view.camera.to_view(corner)));
+        if !is_shown {
+            self.glide_to(frame.centre(), |free| zoom_showing(frame, free, zoom), cx);
+        }
+    }
+
     /// Glides the view to the element of a page just opened in the side
     /// panel: in the middle of what the panel leaves free. The zoom
     /// stays as it is, unless the page is too big for that part.

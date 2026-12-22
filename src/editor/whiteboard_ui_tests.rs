@@ -1873,3 +1873,103 @@ fn the_end_of_an_arrow_can_take_a_document_or_stay_free(cx: &mut TestAppContext)
     let end = board.element(arrow).unwrap().connector().unwrap().end;
     assert_eq!(end.element(), Some(link.id));
 }
+
+// --- Siblings -------------------------------------------------------------------
+
+/// The dot on the right of the element selected alone.
+const RIGHT_DOT: &str = "whiteboard-arrow-from-1";
+
+#[gpui::test]
+fn a_click_on_a_dot_adds_the_same_shape_joined_by_an_arrow(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let square = place_square(&editor, cx);
+    let count = saved(&editor, cx).elements.len();
+    click(RIGHT_DOT, cx);
+    let board = saved(&editor, cx);
+    assert_eq!(board.elements.len(), count + 2, "a shape and its arrow");
+    let sibling = &board.elements[count];
+    assert!(
+        matches!(&sibling.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::Rectangle)
+    );
+    assert_eq!(sibling.frame.size, square.frame.size);
+    assert_eq!(sibling.frame.origin.y, square.frame.origin.y);
+    assert!(sibling.frame.origin.x > square.frame.right());
+    let arrow = &board.elements[count + 1];
+    assert_eq!(
+        arrow_ends(arrow).map(ConnectorEnd::element),
+        [Some(square.id), Some(sibling.id)]
+    );
+    assert_eq!(selection(&editor, cx), [sibling.id]);
+
+    // The next click goes on from it.
+    click(RIGHT_DOT, cx);
+    assert_eq!(saved(&editor, cx).elements.len(), count + 4);
+    cx.simulate_keystrokes("secondary-z secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), count, "one step each");
+}
+
+#[gpui::test]
+fn the_sibling_of_a_sticky_note_is_written_in_at_once(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("n");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("escape");
+    click(RIGHT_DOT, cx);
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("escape");
+    let board = saved(&editor, cx);
+    let notes: Vec<&str> = board
+        .elements
+        .iter()
+        .filter(|element| matches!(element.kind, ElementKind::Shape(_)))
+        .filter_map(WhiteboardElement::text)
+        .collect();
+    assert_eq!(notes, ["First", "Second"]);
+}
+
+#[gpui::test]
+fn a_sibling_out_of_view_is_glided_to(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    place_square(&editor, cx);
+    for _ in 0..8 {
+        click(RIGHT_DOT, cx);
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            editor.pane.whiteboard.as_mut().unwrap().finish_glide();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let sibling = selection(&editor, cx)[0];
+    let frame = saved(&editor, cx).element(sibling).unwrap().frame;
+    let centre = on_screen(&editor, frame.centre(), cx);
+    assert_eq!(saved(&editor, cx).elements.len(), 3 + 1 + 2 * 8);
+    let bounds = editor.read_with(cx, |editor, _| {
+        editor.pane.whiteboard.as_ref().unwrap().canvas_bounds()
+    });
+    assert!(bounds.unwrap().contains(&centre));
+}
+
+#[gpui::test]
+fn a_click_on_the_dot_of_a_document_asks_what_goes_there(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let kyoto = saved(&editor, cx).elements[0].id;
+    let centre = center_of_card(0, cx);
+    cx.simulate_mouse_move(centre, None, Modifiers::none());
+    cx.run_until_parked();
+    click("whiteboard-hover-arrow-2", cx);
+    assert!(is_drawn("page-palette", cx));
+    cx.simulate_input("sticky");
+    cx.simulate_keystrokes("enter");
+    let board = saved(&editor, cx);
+    let arrow = board
+        .elements
+        .iter()
+        .find(|element| element.connector().is_some())
+        .expect("an arrow");
+    let [start, end] = arrow_ends(arrow).map(ConnectorEnd::element);
+    assert_eq!(start, Some(kyoto));
+    let note = board.element(end.expect("held")).unwrap();
+    assert!(matches!(&note.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::StickyNote));
+}

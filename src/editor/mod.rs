@@ -194,6 +194,7 @@ mod whiteboard_options;
 mod whiteboard_panning;
 mod whiteboard_previews;
 mod whiteboard_scenes;
+mod whiteboard_siblings;
 mod whiteboard_spawn;
 mod whiteboard_strokes;
 mod whiteboard_style_bar;
