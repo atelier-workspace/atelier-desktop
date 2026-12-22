@@ -166,6 +166,11 @@ pub const BOARD_FINE_LINER_WIDTHS: (f32, f32) = (1., 8.);
 pub const BOARD_ERASER_WIDTHS: (f32, f32) = (6., 60.);
 /// How opaque a see-through ink is.
 pub const BOARD_SEE_THROUGH_INK: f32 = 0.35;
+/// How opaque the bright inks of the highlighter are.
+pub const BOARD_HIGHLIGHTER_INK: f32 = 0.5;
+/// How opaque one layer of a pencil's ink is: its grain is several, one over
+/// another.
+pub const BOARD_PENCIL_INK: f32 = 0.5;
 /// How near the eraser erases, in pixels.
 pub const BOARD_ERASER_RADIUS: f32 = 8.;
 

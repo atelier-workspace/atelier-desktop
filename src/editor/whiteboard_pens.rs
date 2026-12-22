@@ -1,6 +1,7 @@
 //! What writes on a whiteboard, and how wide its lines are (ADR 0103).
 //!
-//! - Outside the tablet mode, the pen and the highlighter have one width.
+//! - Outside the tablet mode, the pen, the pencil and the highlighter have
+//!   one width.
 //! - In the tablet mode, each of the four pens has five sizes, and the
 //!   eraser too. The pen and the pencil follow the hand: the harder it
 //!   presses, the wider the line; a pencil lying flat shades. Without a
@@ -18,7 +19,6 @@ use crate::theme;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HandTool {
     Pen,
-    /// In the tablet mode only.
     Pencil,
     Highlighter,
     /// A line of one width. In the tablet mode only.
@@ -52,7 +52,7 @@ impl HandTool {
 
     /// Whether it exists only in the tablet mode.
     pub(super) fn needs_tablet_mode(self) -> bool {
-        matches!(self, Self::Pencil | Self::FineLiner)
+        self == Self::FineLiner
     }
 }
 

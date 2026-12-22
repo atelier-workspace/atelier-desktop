@@ -84,10 +84,20 @@ impl Palette {
         .to_hsla()
     }
 
-    /// The highlighter's colour: the ink, see-through, so what is under it
-    /// stays readable.
+    /// The highlighter's colour: a bright ink, brighter than the pen's, and
+    /// see-through, so what is under it stays readable.
     pub fn board_highlighter(&self, color: OptionColor) -> Hsla {
-        self.board_ink(color).opacity(theme::BOARD_SEE_THROUGH_INK)
+        let ink = match (option_hue(color), self.mode) {
+            (None, _) => return self.board_ink(color).opacity(theme::BOARD_SEE_THROUGH_INK),
+            (Some((hue, strength)), Mode::Light) => Oklch::new(0.86, 0.2 * strength, hue).to_hsla(),
+            (Some((hue, strength)), Mode::Dark) => Oklch::new(0.72, 0.18 * strength, hue).to_hsla(),
+        };
+        ink.opacity(theme::BOARD_HIGHLIGHTER_INK)
+    }
+
+    /// One layer of a pencil's ink.
+    pub fn board_pencil(&self, color: OptionColor) -> Hsla {
+        self.board_ink(color).opacity(theme::BOARD_PENCIL_INK)
     }
 
     /// The background of a whiteboard's section: its colour, light enough

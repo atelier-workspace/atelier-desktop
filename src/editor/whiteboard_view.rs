@@ -544,6 +544,9 @@ impl Editor {
         .on_action(cx.listener(|editor, _: &super::TakePen, _, cx| {
             editor.take_board_tool(BoardTool::Write(HandTool::Pen), cx);
         }))
+        .on_action(cx.listener(|editor, _: &super::TakePencil, _, cx| {
+            editor.take_board_tool(BoardTool::Write(HandTool::Pencil), cx);
+        }))
         .on_action(cx.listener(|editor, _: &super::TakeHighlighter, _, cx| {
             editor.take_board_tool(BoardTool::Write(HandTool::Highlighter), cx);
         }))

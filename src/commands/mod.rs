@@ -690,6 +690,7 @@ pub(crate) static COMMANDS: &[Command] = &[
     ),
     board("Table", || Box::new(editor::TakeTable), &[all("shift-t")]),
     board("Pen", || Box::new(editor::TakePen), &[all("p")]),
+    board("Pencil", || Box::new(editor::TakePencil), &[all("shift-p")]),
     board(
         "Highlighter",
         || Box::new(editor::TakeHighlighter),

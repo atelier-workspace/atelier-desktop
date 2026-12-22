@@ -267,6 +267,8 @@ fn each_tool_of_the_toolbar_has_its_key(cx: &mut TestAppContext) {
         ("x", "X", arrow),
         ("t", "T", BoardTool::Text),
         ("shift-s", "⇧S", BoardTool::Section),
+        ("p", "P", BoardTool::Write(HandTool::Pen)),
+        ("shift-p", "⇧P", BoardTool::Write(HandTool::Pencil)),
         ("shift-t", "⇧T", BoardTool::Table),
         ("s", "S", BoardTool::Shape(ShapeForm::StickyNote)),
     ] {
@@ -2186,7 +2188,8 @@ fn the_tablet_mode_moves_the_pens_to_their_own_bar(cx: &mut TestAppContext) {
     assert!(is_drawn("board-size-4", cx), "its sizes");
     assert!(is_drawn("board-color-0", cx), "and its colours");
 
-    // Off again, no tool of the mode stays in hand.
+    // Off again, a tool of the mode alone doesn't stay in hand.
+    click("whiteboard-ink-fine-liner", cx);
     click("whiteboard-tablet-mode", cx);
     assert!(!is_drawn("whiteboard-ink-bar", cx));
     assert!(is_drawn("whiteboard-pen", cx));

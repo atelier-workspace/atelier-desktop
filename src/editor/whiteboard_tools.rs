@@ -664,7 +664,7 @@ impl Editor {
             .into_any_element()
     }
 
-    /// The pen, the highlighter and the eraser. None in the tablet mode,
+    /// The pen, the pencil, the highlighter and the eraser. None in the tablet mode,
     /// whose own bar has them (see `whiteboard_tablet`).
     fn render_writing_tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.board_options.tablet_mode {
@@ -673,6 +673,7 @@ impl Editor {
         let highlighter = BoardTool::Write(HandTool::Highlighter);
         vec![
             self.render_tool("whiteboard-pen", BoardTool::Write(HandTool::Pen), cx),
+            self.render_tool("whiteboard-pencil", BoardTool::Write(HandTool::Pencil), cx),
             self.render_tool("whiteboard-highlighter", highlighter, cx),
             self.render_tool("whiteboard-eraser", BoardTool::Eraser, cx),
             tool_separator(cx).into_any_element(),
@@ -711,6 +712,7 @@ impl Editor {
         Some(match tool {
             BoardTool::Select => Box::new(super::TakePointer),
             BoardTool::Write(HandTool::Pen) => Box::new(super::TakePen),
+            BoardTool::Write(HandTool::Pencil) => Box::new(super::TakePencil),
             BoardTool::Write(HandTool::Highlighter) => Box::new(super::TakeHighlighter),
             BoardTool::Eraser => Box::new(super::TakeEraser),
             BoardTool::Shape(ShapeForm::Rectangle) => Box::new(super::TakeRectangle),

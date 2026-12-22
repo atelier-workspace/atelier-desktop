@@ -11,6 +11,8 @@
 //!   Moving a line, changing its colour or its layer keeps its triangles.
 //! - Seen from afar, lines are drawn with fewer points
 //!   ([`DETAIL_LEVELS`]): a whole board on screen stays light.
+//! - The grain of the pencils is many small triangles: it is drawn from near,
+//!   while there is not too much of it in sight ([`MOST_SPECKS`]).
 //! - What the board draws, in its order, is kept until the board changes
 //!   ([`DrawnBoard`]): panning and zooming over thousands of lines sort
 //!   nothing.
@@ -35,8 +37,9 @@ use gpui::{
     AnyElement, App, Bounds, Hsla, Path, PathVertex, Pixels, Point, Rgba, canvas, prelude::*,
 };
 
-use super::whiteboard_ink::{first_place, is_see_through, line_triangles, samples_of};
+use super::whiteboard_ink::{first_place, is_grainy, is_see_through, line_triangles, samples_of};
 use super::whiteboard_pens::{HandTool, HandWidth};
+use super::whiteboard_textures::{MOST_SPECKS, speck_count};
 use super::whiteboard_view::Camera;
 use crate::tablet_input::PenTip;
 use crate::theme;
@@ -75,6 +78,12 @@ const PREVIEW_COARSE_UP_TO: f32 = DETAIL_LEVELS[0].0;
 /// of [`DETAIL_LEVELS`].
 const PREVIEW_LEVEL: usize = DETAIL_LEVELS.len();
 
+/// The first of [`DETAIL_LEVELS`] near enough for the grain to show.
+const NEAR_LEVEL: usize = 3;
+
+/// The index of the level of a pencil seen from near without its grain.
+const BARE_LEVEL: usize = PREVIEW_LEVEL + 1;
+
 /// The level of [`DETAIL_LEVELS`] lines are drawn with at `zoom`.
 fn detail_level(zoom: f32) -> usize {
     DETAIL_LEVELS
@@ -88,9 +97,11 @@ fn detail_level(zoom: f32) -> usize {
 pub(super) struct StrokeMesh {
     /// The triangles of each of the [`DETAIL_LEVELS`]; empty for a line that
     /// can't be drawn.
-    levels: [OnceCell<Vec<PathVertex<Pixels>>>; DETAIL_LEVELS.len() + 1],
+    levels: [OnceCell<Vec<PathVertex<Pixels>>>; BARE_LEVEL + 1],
     /// What the line covers, from its first point too.
     covered: CanvasRect,
+    /// About how many specks its grain has; none for the other inks.
+    speck_count: usize,
 }
 
 impl StrokeMesh {
@@ -104,18 +115,32 @@ impl StrokeMesh {
                 CanvasPoint::new(bounds.origin.x - first.x, bounds.origin.y - first.y),
                 bounds.size,
             ),
+            speck_count: if is_grainy(&stroke.tool) {
+                speck_count(&samples_of(stroke))
+            } else {
+                0
+            },
         })
     }
 
     /// The triangles of `stroke`, the line this was made for, as seen at
     /// `zoom`.
-    fn triangles(&self, stroke: &Stroke, zoom: f32, is_preview: bool) -> &[PathVertex<Pixels>] {
+    fn triangles(
+        &self,
+        stroke: &Stroke,
+        zoom: f32,
+        is_preview: bool,
+        has_grain: bool,
+    ) -> &[PathVertex<Pixels>] {
         if is_preview && zoom <= PREVIEW_COARSE_UP_TO {
             return self.levels[PREVIEW_LEVEL]
-                .get_or_init(|| line_triangles(stroke, PREVIEW_TOLERANCE));
+                .get_or_init(|| line_triangles(stroke, PREVIEW_TOLERANCE, false));
         }
         let level = detail_level(zoom);
-        self.levels[level].get_or_init(|| line_triangles(stroke, DETAIL_LEVELS[level].1))
+        if !has_grain && self.speck_count > 0 && level >= NEAR_LEVEL {
+            return self.levels[BARE_LEVEL].get_or_init(|| line_triangles(stroke, 0., false));
+        }
+        self.levels[level].get_or_init(|| line_triangles(stroke, DETAIL_LEVELS[level].1, true))
     }
 }
 
@@ -148,6 +173,8 @@ pub(super) struct StrokeRun {
     strokes: Vec<DrawnStroke>,
     /// Whether they are drawn for a preview's small frame.
     is_preview: bool,
+    /// Whether the pencils have their grain: not when too many are in sight.
+    has_grain: bool,
 }
 
 impl StrokeRun {
@@ -155,7 +182,8 @@ impl StrokeRun {
     /// `origin`. Opaque lines of one colour that follow each other are one
     /// path: drawing thousands of paths costs much more than one of the same
     /// triangles. See-through lines stay apart: where they cross, each adds
-    /// its ink.
+    /// its ink. Those of the pencils do so within one path too, being made of
+    /// triangles that overlap.
     fn paths(
         &self,
         camera: Camera,
@@ -164,15 +192,19 @@ impl StrokeRun {
     ) -> Vec<(Path<Pixels>, Hsla)> {
         let mut paths: Vec<(Path<Pixels>, Hsla)> = Vec::new();
         for drawn in &self.strokes {
-            let triangles = drawn
-                .mesh
-                .triangles(&drawn.stroke, camera.zoom, self.is_preview);
+            let triangles =
+                drawn
+                    .mesh
+                    .triangles(&drawn.stroke, camera.zoom, self.is_preview, self.has_grain);
             if triangles.is_empty() {
                 continue;
             }
             let color = color_of(&drawn.stroke);
             match paths.last_mut() {
-                Some((path, path_color)) if *path_color == color && color.is_opaque() => {
+                Some((path, path_color))
+                    if *path_color == color
+                        && (color.is_opaque() || is_grainy(&drawn.stroke.tool)) =>
+                {
                     add_triangles(path, triangles, drawn.first, camera, origin);
                 }
                 _ => {
@@ -230,9 +262,7 @@ const SAME_PLACE: f32 = 0.01;
 
 /// Whether two lines have the same triangles, from their first points.
 fn has_same_shape(first: &Stroke, second: &Stroke) -> bool {
-    if first.points.len() != second.points.len()
-        || is_see_through(&first.tool) != is_see_through(&second.tool)
-    {
+    if first.points.len() != second.points.len() || first.tool != second.tool {
         return false;
     }
     samples_of(first)
@@ -240,6 +270,7 @@ fn has_same_shape(first: &Stroke, second: &Stroke) -> bool {
         .zip(samples_of(second))
         .all(|(before, after)| {
             (before.width - after.width).abs() < SAME_PLACE
+                && (before.darkness - after.darkness).abs() < SAME_PLACE
                 && (before.place - after.place).magnitude() < f64::from(SAME_PLACE)
         })
 }
@@ -327,6 +358,16 @@ impl DrawnBoard {
     /// that follow each other together. Elements are all given: their size
     /// on screen may go past their frame.
     pub(super) fn parts_in(&self, seen: CanvasRect) -> Vec<BoardPart> {
+        let specks_in_sight: usize = self
+            .parts
+            .iter()
+            .map(|part| match part {
+                DrawnPart::Stroke(stroke) if stroke.covered.touches(seen) => {
+                    stroke.mesh.speck_count
+                }
+                _ => 0,
+            })
+            .sum();
         let mut parts: Vec<BoardPart> = Vec::new();
         for part in &self.parts {
             match part {
@@ -338,6 +379,7 @@ impl DrawnBoard {
                         parts.push(BoardPart::Strokes(StrokeRun {
                             strokes: vec![stroke.clone()],
                             is_preview: self.is_for_previews,
+                            has_grain: specks_in_sight <= MOST_SPECKS,
                         }));
                     }
                 }
@@ -372,6 +414,9 @@ fn stroke_color(stroke: &Stroke, cx: &App) -> Hsla {
     let is_see_through = is_see_through(&stroke.tool);
     match stroke.color {
         StrokeColor::Named(color) if is_see_through => theme::palette(cx).board_highlighter(color),
+        StrokeColor::Named(color) if is_grainy(&stroke.tool) => {
+            theme::palette(cx).board_pencil(color)
+        }
         StrokeColor::Named(color) => theme::palette(cx).board_ink(color),
         StrokeColor::Rgba {
             red,
@@ -388,6 +433,8 @@ fn stroke_color(stroke: &Stroke, cx: &App) -> Hsla {
             });
             if is_see_through {
                 color.opacity(theme::BOARD_SEE_THROUGH_INK)
+            } else if is_grainy(&stroke.tool) {
+                color.opacity(theme::BOARD_PENCIL_INK)
             } else {
                 color
             }
@@ -430,7 +477,7 @@ pub(super) fn render_stroke_in_hand(line: &DrawnLine, camera: Camera) -> Option<
     let drawing = canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
-            let triangles = line_triangles(&stroke, 0.);
+            let triangles = line_triangles(&stroke, 0., true);
             if let Some(first) = first_place(&stroke)
                 && !triangles.is_empty()
             {
@@ -809,8 +856,8 @@ mod tests {
     fn a_preview_far_away_draws_a_line_with_fewer_triangles() {
         let stroke = handwriting();
         let mesh = StrokeMesh::new(&stroke).unwrap();
-        let ordinary = mesh.triangles(&stroke, 0.1, false).len();
-        let coarse = mesh.triangles(&stroke, 0.1, true).len();
+        let ordinary = mesh.triangles(&stroke, 0.1, false, true).len();
+        let coarse = mesh.triangles(&stroke, 0.1, true, true).len();
         assert!(coarse > 0);
         assert!(coarse < ordinary, "{coarse} against {ordinary}");
     }
@@ -820,8 +867,8 @@ mod tests {
         let stroke = handwriting();
         let mesh = StrokeMesh::new(&stroke).unwrap();
         for zoom in [0.2, 0.5, 1.5] {
-            let ordinary = mesh.triangles(&stroke, zoom, false).as_ptr();
-            let in_preview = mesh.triangles(&stroke, zoom, true).as_ptr();
+            let ordinary = mesh.triangles(&stroke, zoom, false, true).as_ptr();
+            let in_preview = mesh.triangles(&stroke, zoom, true, true).as_ptr();
             assert_eq!(ordinary, in_preview, "at zoom {zoom}");
         }
     }
@@ -898,6 +945,7 @@ mod tests {
                 })
                 .collect(),
             is_preview: false,
+            has_grain: true,
         }
     }
 
@@ -995,7 +1043,7 @@ mod tests {
     /// How high the drawing of `stroke` is between `from` and `to` across,
     /// from its first point.
     fn height_between(stroke: &Stroke, from: f32, to: f32) -> f32 {
-        let heights: Vec<f32> = line_triangles(stroke, 0.)
+        let heights: Vec<f32> = line_triangles(stroke, 0., true)
             .iter()
             .filter(|vertex| (px(from)..=px(to)).contains(&vertex.xy_position.x))
             .map(|vertex| f32::from(vertex.xy_position.y))
@@ -1015,7 +1063,7 @@ mod tests {
     #[test]
     fn a_see_through_line_has_one_width_so_nothing_overlaps() {
         let mut stroke = pen_line(0., &[4., 4., 4., 4., 12., 12., 12., 12.]);
-        stroke.tool = StrokeTool::Highlighter;
+        stroke.tool = StrokeTool::Watercolor;
         assert!((height_between(&stroke, 0., 20.) - 10.).abs() < 0.1);
     }
 

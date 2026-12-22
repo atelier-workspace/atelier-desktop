@@ -201,6 +201,7 @@ mod whiteboard_strokes;
 mod whiteboard_style_bar;
 mod whiteboard_tablet;
 mod whiteboard_text;
+mod whiteboard_textures;
 mod whiteboard_tools;
 mod whiteboard_top_bar;
 #[cfg(test)]
@@ -350,6 +351,7 @@ actions!(
         TakeSection,
         TakeTable,
         TakePen,
+        TakePencil,
         TakeHighlighter,
         TakeEraser,
         AddSiblingLeft,
