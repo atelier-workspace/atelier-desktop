@@ -88,6 +88,14 @@ impl Editor {
             return false;
         };
         let clip = board.copy(&selected);
+        // An image on its own is copied as the picture itself.
+        if clip.strokes.is_empty()
+            && let [element] = clip.elements.as_slice()
+            && let ElementKind::Image { image } = element.kind
+            && self.copy_image(image, encode_board_clip(&clip), cx)
+        {
+            return true;
+        }
         let texts: Vec<String> = clip
             .elements
             .iter()
@@ -174,9 +182,9 @@ impl Editor {
         let (Some(place), Some(clipboard)) = (self.paste_place(), cx.read_from_clipboard()) else {
             return true;
         };
-        if let Some(clip) = clipboard
-            .metadata()
-            .and_then(|metadata| decode_board_clip(metadata))
+        if let Some(clip) = self
+            .copied_content(&clipboard)
+            .and_then(|content| decode_board_clip(&content))
         {
             let Some(bounds) = clip.bounds() else {
                 return true;
@@ -202,7 +210,13 @@ impl Editor {
                 }
             }
             self.start_whiteboard_undo_step(board);
-            let pasted = self.workspace.paste_on_whiteboard(board, &clip, offset);
+            let mut pasted = self.workspace.paste_on_whiteboard(board, &clip, offset);
+            let left_out = self.elements_without_asset(board, &pasted);
+            if !left_out.is_empty() {
+                self.workspace.remove_from_whiteboard(board, &left_out);
+                pasted.retain(|element| !left_out.contains(element));
+                self.show_left_out_notice(cx);
+            }
             if let Some(view) = &mut self.pane.whiteboard {
                 view.selected = pasted;
             }

@@ -115,6 +115,7 @@ mod growth;
 mod hover_trail;
 mod icon_picker;
 mod image_blocks;
+mod image_copy;
 mod import_dialog;
 mod import_screen;
 pub(crate) use import_screen::{ImportSource, PendingImport};
@@ -861,6 +862,8 @@ pub struct Editor {
     table_menu: Option<table_blocks::TableMenu>,
     /// The rows last copied with the row menu, to paste them back.
     copied_rows: Option<CopiedRows>,
+    /// The last image copied on its own (see `image_copy`).
+    copied_image: Option<image_copy::CopiedImage>,
     /// A copy of rows waiting for `Confirmation::CopyRows`'s answer.
     asked_row_copy: Option<RowCopy>,
     /// The app's text system, to measure text without drawing it (see
@@ -1159,6 +1162,7 @@ impl Editor {
             table_cell_editing: None,
             table_menu: None,
             copied_rows: None,
+            copied_image: None,
             asked_row_copy: None,
             text_system: cx.text_system().clone(),
             page_palette: None,
@@ -2175,9 +2179,13 @@ impl Editor {
         let Some(clipboard) = cx.read_from_clipboard() else {
             return;
         };
+        let copied_blocks = self
+            .copied_content(&clipboard)
+            .and_then(|content| decode_blocks(&content));
         // An image (copied from a browser) or files (copied in the Finder)
-        // go below the cursor's block, as when dropped.
-        if self.paste_media(&clipboard, cx) {
+        // go below the cursor's block, as when dropped. An image copied
+        // here comes back as the block it was.
+        if copied_blocks.is_none() && self.paste_media(&clipboard, cx) {
             return;
         }
         // An address pasted over selected text makes it a link.
@@ -2204,12 +2212,15 @@ impl Editor {
         // Blocks copied in Atelier come back exactly; text of several lines
         // is read as Markdown, one block per line; one line of text goes
         // inside the cursor's block.
-        let copied_blocks = clipboard
-            .metadata()
-            .and_then(|metadata| decode_blocks(metadata));
         let pasted_text = clipboard.text().unwrap_or_default();
         let blocks = match copied_blocks {
-            Some(blocks) => blocks,
+            Some(blocks) => {
+                let (blocks, left_out) = self.blocks_with_known_assets(blocks);
+                if left_out > 0 {
+                    self.show_left_out_notice(cx);
+                }
+                blocks
+            }
             // Lines pasted in a code block stay lines of code.
             None if pasted_text.trim().contains('\n') && !self.pasting_into_code() => {
                 blocks_from_markdown(&pasted_text)
