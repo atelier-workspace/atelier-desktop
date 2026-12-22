@@ -45,7 +45,7 @@ use super::icon_picker::DisplayedIcon;
 use super::menu;
 use super::omnisearch::{self, Omnisearch};
 use super::text_field::TextField;
-use super::whiteboard_spawn::group_of;
+use super::whiteboard_spawn::{SHAPES_GROUP, group_of};
 use super::whiteboard_tools::BoardTool;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::commands::{self, COMMANDS};
@@ -405,7 +405,10 @@ impl Editor {
                 views.chain(new_view).collect()
             }
         };
-        choices.truncate(PALETTE_LENGTH);
+        // The menu of an arrow has its own length: every element is in it.
+        if !matches!(palette.purpose, PalettePurpose::SpawnAtArrow(_)) {
+            choices.truncate(PALETTE_LENGTH);
+        }
         choices
     }
 
@@ -843,6 +846,9 @@ impl Editor {
             let has_titles = matches!(palette.purpose, PalettePurpose::SpawnAtArrow(_));
             let mut list = menu::group();
             let mut group = None;
+            // The shapes go two by two, so that the whole menu fits in a
+            // small window.
+            let mut shapes = div().w_full().flex().flex_wrap();
             for (choice_index, &choice) in choices.iter().enumerate() {
                 if has_titles && group != Some(group_of(choice)) {
                     let title = group_of(choice);
@@ -856,8 +862,16 @@ impl Editor {
                     );
                 }
                 let is_highlighted = choice_index == palette.highlighted_choice;
-                list =
-                    list.child(self.render_palette_line(choice_index, choice, is_highlighted, cx));
+                let line = self.render_palette_line(choice_index, choice, is_highlighted, cx);
+                if has_titles && group_of(choice) == SHAPES_GROUP {
+                    shapes = shapes.child(div().w_1_2().child(line));
+                    let next = choices.get(choice_index + 1).copied();
+                    if next.map(group_of) != Some(SHAPES_GROUP) {
+                        list = list.child(std::mem::replace(&mut shapes, div()));
+                    }
+                } else {
+                    list = list.child(line);
+                }
             }
             list.into_any_element()
         };
@@ -994,16 +1008,22 @@ impl Editor {
             .items_center()
             .gap(px(theme::MENU_ICON_GAP))
             .child(div().flex_none().child(icon))
-            .child(div().flex_none().max_w_2_3().truncate().child(title))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(theme::MENU_TEXT_SIZE))
-                    .text_color(theme::palette(cx).text_muted)
-                    .child(SharedString::from(path)),
-            )
+            .map(|row| {
+                // Without a path, the title has the whole line.
+                if path.is_empty() {
+                    return row.child(div().flex_1().min_w_0().truncate().child(title));
+                }
+                row.child(div().flex_none().max_w_2_3().truncate().child(title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(theme::MENU_TEXT_SIZE))
+                            .text_color(theme::palette(cx).text_muted)
+                            .child(SharedString::from(path)),
+                    )
+            })
             .children(shortcut.map(|keys| {
                 div()
                     .flex_none()

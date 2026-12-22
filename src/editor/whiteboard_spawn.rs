@@ -50,11 +50,16 @@ const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
     (BoardTool::Shape(ShapeForm::TriangleDown), "shape"),
 ];
 
+/// The title of the shapes in the menu.
+pub(super) const SHAPES_GROUP: &str = "Shapes";
+
 /// The title `choice` is listed under in the menu.
 pub(super) fn group_of(choice: PaletteChoice) -> &'static str {
     match choice {
         PaletteChoice::Element(BoardTool::Document(_)) => "New document",
-        PaletteChoice::Element(BoardTool::Shape(form)) if form != ShapeForm::StickyNote => "Shapes",
+        PaletteChoice::Element(BoardTool::Shape(form)) if form != ShapeForm::StickyNote => {
+            SHAPES_GROUP
+        }
         PaletteChoice::Element(_) => "Text and notes",
         _ => "Existing documents",
     }

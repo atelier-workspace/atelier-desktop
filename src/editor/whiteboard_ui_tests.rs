@@ -1946,6 +1946,11 @@ fn what_goes_at_the_end_of_an_arrow_is_listed_by_group(cx: &mut TestAppContext) 
         assert!(is_drawn(group, cx), "{group}");
     }
     assert!(!is_drawn("palette-group-Existing documents", cx));
+    // More than a palette usually lists: none is cut.
+    let choices = editor.read_with(cx, |editor, _| editor.page_palette_choices());
+    for tool in [BoardTool::Table, BoardTool::Shape(ShapeForm::TriangleDown)] {
+        assert!(choices.contains(&PaletteChoice::Element(tool)), "{tool:?}");
+    }
     // Only the groups with a result keep their title.
     cx.simulate_input("osak");
     assert!(is_drawn("palette-group-Existing documents", cx));
