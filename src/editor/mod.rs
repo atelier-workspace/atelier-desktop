@@ -162,6 +162,7 @@ mod sidebar_folds;
 mod sidebar_keyboard;
 mod sidebar_motion;
 mod sidebar_pills;
+mod slash_menu;
 mod sync;
 mod sync_panel;
 mod sync_settings;
@@ -255,6 +256,7 @@ use settings::SettingsPanel;
 use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
 use sidebar_motion::SidebarMotion;
+use slash_menu::{MenuSide, SlashMenu, SlashMenuItem, SlashMenuPlace};
 use text_field::{FieldKey, TextField};
 use text_menu::TextMenuPopup;
 use trash::Confirmation;
@@ -403,118 +405,6 @@ const PAGE_TAIL_HEIGHT: f32 = 240.;
 /// Margin kept between the cursor and the top or bottom edge of the page
 /// when the page scrolls to show it.
 const CARET_SCROLL_MARGIN: f32 = 40.;
-
-/// State of the `/` menu while it is open.
-struct SlashMenu {
-    /// Block where `/` was typed.
-    block_index: usize,
-    /// Byte offset of the `/` character. The text between it and the cursor
-    /// is the search query (`/tod` → `"tod"`).
-    slash_offset: usize,
-    /// Position of the highlighted item in the filtered list.
-    highlighted_item: usize,
-}
-
-/// One choice of the `/` menu: a block type, or a new sub-page (which the
-/// workspace creates, so it isn't a plain block type).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SlashMenuItem {
-    /// Turn the block into this type, or add one below.
-    Block(BlockKind),
-    /// Create a sub-page here and open it.
-    NewPage,
-    /// Put a simple table here, and type in its first cell.
-    NewTable,
-    /// Create a database here, shown as a link, and open it.
-    NewDatabase,
-    /// Create a database here, shown in the page itself.
-    NewInlineDatabase,
-    /// Ask for an image file and show it here.
-    NewImage,
-    /// Ask for the address of an image and show it here (ADR 0080).
-    NewLinkedImage,
-    /// Ask for any file and attach it here.
-    NewFile,
-    /// Create a whiteboard here, shown as a link, and open it.
-    NewWhiteboard,
-    /// Show a whiteboard, or one of its scenes, here, in a frame.
-    NewWhiteboardPreview,
-    /// Open the import window, to bring another app's notes under this page.
-    Import,
-}
-
-impl SlashMenuItem {
-    /// Every item, in menu order: "Page" comes right after "Text".
-    fn all() -> Vec<SlashMenuItem> {
-        // A web address is pasted as a link, inside any text: the URL
-        // block is only reached by "Turn into".
-        let mut items: Vec<SlashMenuItem> = BlockKind::MENU
-            .into_iter()
-            .filter(|kind| *kind != BlockKind::Url)
-            .map(SlashMenuItem::Block)
-            .collect();
-        items.insert(1, SlashMenuItem::NewPage);
-        items.insert(2, SlashMenuItem::NewTable);
-        items.insert(3, SlashMenuItem::NewInlineDatabase);
-        items.insert(4, SlashMenuItem::NewDatabase);
-        items.insert(5, SlashMenuItem::NewImage);
-        items.insert(6, SlashMenuItem::NewLinkedImage);
-        items.insert(7, SlashMenuItem::NewFile);
-        items.insert(8, SlashMenuItem::NewWhiteboard);
-        items.insert(9, SlashMenuItem::NewWhiteboardPreview);
-        items.push(SlashMenuItem::Import);
-        items
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            SlashMenuItem::Block(kind) => kind.label(),
-            SlashMenuItem::NewPage => "Page",
-            SlashMenuItem::NewTable => BlockKind::Table.label(),
-            SlashMenuItem::NewDatabase => "Database – Full page",
-            SlashMenuItem::NewInlineDatabase => "Database – Inline",
-            SlashMenuItem::NewImage => "Image",
-            SlashMenuItem::NewLinkedImage => "Image from link",
-            SlashMenuItem::NewFile => "File",
-            SlashMenuItem::NewWhiteboard => "Whiteboard",
-            SlashMenuItem::NewWhiteboardPreview => "Whiteboard preview",
-            SlashMenuItem::Import => "Import",
-        }
-    }
-
-    fn keywords(self) -> &'static str {
-        match self {
-            SlashMenuItem::Block(kind) => kind.keywords(),
-            SlashMenuItem::NewPage => "page subpage document",
-            SlashMenuItem::NewTable => BlockKind::Table.keywords(),
-            SlashMenuItem::NewDatabase => "database table collection page",
-            SlashMenuItem::NewInlineDatabase => "database table collection inline",
-            SlashMenuItem::NewImage => "image picture photo",
-            SlashMenuItem::NewLinkedImage => "image picture photo link url web address paste",
-            SlashMenuItem::NewFile => "file attachment document pdf upload",
-            SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
-            SlashMenuItem::NewWhiteboardPreview => "whiteboard preview embed scene frame canvas",
-            SlashMenuItem::Import => "import zip notion obsidian vault",
-        }
-    }
-
-    /// The Markdown shortcut shown on the right of the item, if any.
-    fn shortcut_hint(self) -> &'static str {
-        match self {
-            SlashMenuItem::Block(kind) => kind.markdown_shortcut().unwrap_or_default(),
-            SlashMenuItem::NewPage
-            | SlashMenuItem::NewTable
-            | SlashMenuItem::NewDatabase
-            | SlashMenuItem::NewInlineDatabase
-            | SlashMenuItem::NewImage
-            | SlashMenuItem::NewLinkedImage
-            | SlashMenuItem::NewFile
-            | SlashMenuItem::NewWhiteboard
-            | SlashMenuItem::NewWhiteboardPreview
-            | SlashMenuItem::Import => "",
-        }
-    }
-}
 
 /// What one item of the scrolling list shows. The list holds the open
 /// page's blocks, then, for a database, its view tabs and its table
@@ -1732,6 +1622,7 @@ impl Editor {
         }
         if let Some(slash_menu) = &mut self.slash_menu {
             slash_menu.highlighted_item = slash_menu.highlighted_item.saturating_sub(1);
+            self.scroll_slash_menu_to_highlight();
             return cx.notify();
         }
         if self.move_mention_menu_highlight(false, cx) {
@@ -1756,6 +1647,7 @@ impl Editor {
                 slash_menu.highlighted_item =
                     (slash_menu.highlighted_item + 1).min(item_count.saturating_sub(1));
             }
+            self.scroll_slash_menu_to_highlight();
             return cx.notify();
         }
         if self.move_mention_menu_highlight(true, cx) {
@@ -2401,14 +2293,21 @@ impl Editor {
         let new_caret = self
             .edit_page(|page| page.apply_equation_shortcut(after_inline_shortcut))
             .unwrap_or(after_inline_shortcut);
-        // No `/` menu in the title, nor in code, where `/` is common.
-        let typed_kind = self.page().blocks[new_caret.block].kind;
-        if new_text == "/" && !matches!(typed_kind, BlockKind::Title | BlockKind::Code) {
+        // No `/` menu in the title, nor in code, where `/` is common, nor
+        // inside a word ("and/or", a date, an address).
+        let typed_block = &self.page().blocks[new_caret.block];
+        let text_before = typed_block.text.get(..range.start).unwrap_or_default();
+        if new_text == "/"
+            && !matches!(typed_block.kind, BlockKind::Title | BlockKind::Code)
+            && slash_menu::opens_after(text_before)
+        {
             self.set_aside_slash_menu = None;
             self.slash_menu = Some(SlashMenu {
                 block_index: new_caret.block,
                 slash_offset: range.start,
                 highlighted_item: 0,
+                scroll: ScrollHandle::new(),
+                place: SlashMenuPlace::default(),
             });
         }
         if new_text == "@" {
@@ -2787,11 +2686,7 @@ impl Editor {
         let query = self.slash_menu_query().unwrap_or("").to_lowercase();
         SlashMenuItem::all()
             .into_iter()
-            .filter(|item| {
-                query.is_empty()
-                    || item.label().to_lowercase().contains(&query)
-                    || item.keywords().contains(&query)
-            })
+            .filter(|item| slash_menu::answers_to(item.label(), item.keywords(), &query))
             .collect()
     }
 
@@ -2820,6 +2715,7 @@ impl Editor {
             self.set_aside_slash_menu = self.slash_menu.take();
         } else if let Some(slash_menu) = &mut self.slash_menu {
             slash_menu.highlighted_item = slash_menu.highlighted_item.min(item_count - 1);
+            self.scroll_slash_menu_to_highlight();
         }
     }
 
@@ -4183,6 +4079,19 @@ impl Editor {
             .child(row)
             .children(equation_preview);
 
+        // Before the block's content or after it, so that the menu never
+        // covers the text being typed.
+        let slash_menu = self
+            .slash_menu
+            .as_ref()
+            .filter(|_| has_caret)
+            .map(|menu| (menu.place.side, self.render_slash_menu(menu, cx)));
+        let (slash_menu_above, slash_menu_below) = match slash_menu {
+            Some((MenuSide::Above, menu)) => (Some(menu), None),
+            Some((MenuSide::Below, menu)) => (None, Some(menu)),
+            None => (None, None),
+        };
+
         div()
             .id(("block", block_index))
             .pt(metrics.space_above + px(1.))
@@ -4199,17 +4108,9 @@ impl Editor {
                     editor.on_block_mouse_down(block_index, event, window, cx)
                 }),
             )
+            .children(slash_menu_above)
             .child(row)
-            .when(has_caret && self.slash_menu.is_some(), |block_element| {
-                block_element.child(
-                    deferred(
-                        anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(self.render_slash_menu(cx)),
-                    )
-                    .with_priority(1),
-                )
-            })
+            .children(slash_menu_below)
             .when(has_caret && self.mention_menu.is_some(), |block_element| {
                 block_element.child(
                     deferred(
@@ -4481,71 +4382,6 @@ impl Editor {
                     editor.edit_page(|page| page.toggle_todo(block_index));
                     cx.notify();
                 }),
-            )
-    }
-
-    /// The floating `/` menu. The caller wraps it in `deferred(anchored(…))`
-    /// so it is painted above the following blocks.
-    fn render_slash_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let highlighted_item = self
-            .slash_menu
-            .as_ref()
-            .map_or(0, |slash_menu| slash_menu.highlighted_item);
-        div()
-            .id("slash-menu")
-            .occlude()
-            .mt(px(4.))
-            .w(px(280.))
-            .py(px(6.))
-            .bg(theme::palette(cx).surface)
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme::palette(cx).stroke)
-            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .text_color(theme::palette(cx).text)
-            .child(
-                div()
-                    .px(px(14.))
-                    .pb(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme::palette(cx).text_muted)
-                    .child("Basic blocks"),
-            )
-            .children(
-                self.slash_menu_items()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(item_index, item)| {
-                        div()
-                            .id(("slash-item", item_index))
-                            .mx(px(4.))
-                            .px(px(10.))
-                            .py(px(4.))
-                            .rounded(px(4.))
-                            .flex()
-                            .justify_between()
-                            .cursor(CursorStyle::PointingHand)
-                            .when(item_index == highlighted_item, |item| {
-                                item.bg(theme::palette(cx).hover)
-                            })
-                            .hover(|style| style.bg(theme::palette(cx).hover))
-                            .child(item.label())
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme::palette(cx).text_muted)
-                                    .child(item.shortcut_hint()),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |editor, _, _, cx| {
-                                    cx.stop_propagation();
-                                    editor.confirm_slash_menu(Some(item_index), cx);
-                                }),
-                            )
-                    }),
             )
     }
 }
@@ -4982,6 +4818,7 @@ impl Editor {
     /// page, moves its caret and flash, and resets what its blocks record
     /// while they are drawn.
     pub(super) fn prepare_pane_for_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.place_slash_menu(window.viewport_size().height);
         self.forget_last_frame_bounds();
         self.pane.page_viewport = self.pane.block_list.viewport_bounds();
         self.pane.page_scroll_top = self.pane.block_list.logical_scroll_top();
@@ -5966,14 +5803,6 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.pane.caret, Caret::new(1, 4))
         });
-    }
-
-    #[test]
-    fn the_slash_menu_offers_no_url_block_which_turn_into_still_does() {
-        assert!(
-            !super::SlashMenuItem::all().contains(&super::SlashMenuItem::Block(BlockKind::Url))
-        );
-        assert!(super::block_menu::turn_into_kinds().contains(&BlockKind::Url));
     }
 
     #[gpui::test]

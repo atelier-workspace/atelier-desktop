@@ -485,7 +485,7 @@ impl Editor {
         let gap = theme::SUBMENU_GAP;
         let (lines, wanted_origin): (Vec<AnyElement>, Point<Pixels>) = match popup {
             TextMenuPopupKind::TurnInto => {
-                let lines = turn_into_kinds()
+                let lines = turn_into_kinds(false)
                     .into_iter()
                     .enumerate()
                     .map(|(line_index, kind)| {
@@ -671,7 +671,7 @@ mod tests {
         assert!(is_drawn("text-menu-popup", cx));
         click("text-menu-kind-1", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.page().blocks[1].kind, turn_into_kinds()[1]);
+            assert_eq!(editor.page().blocks[1].kind, turn_into_kinds(false)[1]);
             assert_eq!(editor.page().blocks[1].text, "hello world");
         });
     }
