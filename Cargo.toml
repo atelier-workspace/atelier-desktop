@@ -111,6 +111,11 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 # GPUI. MIT OR Apache-2.0.
 libc = "0.2"
 
+# The text system of macOS, already part of GPUI: `tests/glyph_bounds.rs`
+# checks that letters are drawn whole.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["font-kit"] }
+
 [dev-dependencies]
 # Temporary folders for the tests of the startup (opening a workspace
 # folder). MIT OR Apache-2.0.
@@ -124,3 +129,8 @@ gpui = { version = "0.2.2", git = "https://github.com/zed-industries/zed", rev =
 # smooth while we develop, and our own code still compiles fast.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Our changed copy of the crate that measures letters on macOS: the original
+# cuts the edges of big letters off (ADR 0106, `vendor/README.md`).
+[patch."https://github.com/zed-industries/font-kit"]
+zed-font-kit = { path = "vendor/font-kit" }
