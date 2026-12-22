@@ -122,6 +122,11 @@ pub const BOARD_SMALL_TOOL_HEIGHT: f32 = 19.;
 pub const BOARD_SMALL_TOOL_ICON_SIZE: f32 = 13.;
 /// Width of the narrow button that lists all the tools of a group.
 pub const BOARD_LIST_BUTTON_WIDTH: f32 = 16.;
+/// The sticky note tool: its button, as wide as this, the side of each note
+/// drawn on it, and how far the one behind sticks out.
+pub const BOARD_NOTE_TOOL_WIDTH: f32 = 42.;
+pub const BOARD_NOTE_TOOL_SIDE: f32 = 23.;
+pub const BOARD_NOTE_TOOL_SHIFT: f32 = 4.;
 /// Space between the selection and its style bar.
 pub const BOARD_STYLE_BAR_GAP: f32 = 34.;
 /// Diameter of a colour in the style bar.

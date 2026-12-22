@@ -343,6 +343,7 @@ actions!(
         TakeEllipse,
         TakeArrow,
         TakeLine,
+        TakeStickyNote,
         TakeSection,
         TakePen,
         TakeHighlighter,

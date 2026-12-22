@@ -197,6 +197,41 @@ fn the_last_small_tool_is_the_last_shape_taken_from_the_list(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_sticky_note_is_placed_yellow_and_written_in_at_once(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    click("whiteboard-sticky-note", cx);
+    assert_eq!(
+        tool_in_hand(&editor, cx),
+        BoardTool::Shape(ShapeForm::StickyNote)
+    );
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Buy bread");
+    cx.simulate_keystrokes("escape");
+    let note = last_element(&editor, cx);
+    let ElementKind::Shape(shape) = &note.kind else {
+        panic!("a note is a shape: {note:?}");
+    };
+    assert_eq!(shape.form, ShapeForm::StickyNote);
+    assert_eq!(shape.color, OptionColor::Yellow);
+    assert_eq!(shape.text, "Buy bread");
+    assert_eq!(note.frame.size, ShapeForm::StickyNote.default_size());
+
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), 3, "one undo step");
+}
+
+#[gpui::test]
+fn the_letter_n_takes_a_sticky_note_even_an_empty_one_stays(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("n");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_keystrokes("escape");
+    let note = last_element(&editor, cx);
+    assert!(matches!(&note.kind, ElementKind::Shape(shape) if shape.form == ShapeForm::StickyNote));
+    assert_eq!(selection(&editor, cx), [note.id]);
+}
+
+#[gpui::test]
 fn dragging_with_a_shape_in_hand_draws_its_size(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     cx.simulate_keystrokes("o");

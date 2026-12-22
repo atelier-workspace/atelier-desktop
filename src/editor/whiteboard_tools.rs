@@ -10,6 +10,8 @@
 //!   taken ([`Editor::quick_shape`]). The button beside them lists all of
 //!   them above the toolbar. The file button lists what a file can come
 //!   from: the computer, or the address of an image.
+//! - The sticky note has a button of its own, a small pile of notes: it is
+//!   placed yellow, and written in at once.
 //! - What the tool in hand would place follows the pointer, faded.
 //! - Everything is placed on the dots of the board.
 
@@ -116,7 +118,7 @@ fn shape_look(form: ShapeForm) -> (&'static str, &'static str) {
         ShapeForm::TriangleDown => ("icons/shape-triangle-down.svg", "Triangle down"),
         ShapeForm::Pill => ("icons/shape-pill.svg", "Pill"),
         ShapeForm::Cylinder => ("icons/shape-cylinder.svg", "Cylinder"),
-        ShapeForm::StickyNote => ("icons/shape-square.svg", "Sticky note"),
+        ShapeForm::StickyNote => ("icons/sticky-note.svg", "Sticky note"),
     }
 }
 
@@ -126,6 +128,9 @@ const PINNED_SHAPES: [ShapeForm; 2] = [ShapeForm::Rectangle, ShapeForm::Ellipse]
 /// The shape of the last small tool before another one is taken from the
 /// list.
 pub(super) const FIRST_QUICK_SHAPE: ShapeForm = ShapeForm::Diamond;
+
+/// The colour of a new sticky note.
+const NEW_NOTE_COLOR: OptionColor = OptionColor::Yellow;
 
 impl BoardTool {
     /// Whether a click on the board places something with it.
@@ -202,6 +207,10 @@ impl BoardTool {
     /// else: `None` for those that create a document or ask for a file.
     pub(super) fn new_element(self, frame: CanvasRect) -> Option<WhiteboardElement> {
         let kind = match self {
+            Self::Shape(ShapeForm::StickyNote) => ElementKind::Shape(Shape {
+                color: NEW_NOTE_COLOR,
+                ..Shape::new(ShapeForm::StickyNote)
+            }),
             Self::Shape(form) => ElementKind::Shape(Shape::new(form)),
             Self::Text => ElementKind::Text(BoardText {
                 text: String::new(),
@@ -388,10 +397,11 @@ impl Editor {
         if let Some(view) = &mut self.pane.whiteboard {
             view.selected = vec![placed];
         }
-        // A text and a section's title are typed at once; a shape waits for
-        // a double-click or Enter, so the arrow keys still move it.
+        // A text, a sticky note and a section's title are typed at once; a
+        // shape waits for a double-click or Enter, so the arrow keys still
+        // move it.
         match tool {
-            BoardTool::Text => {
+            BoardTool::Text | BoardTool::Shape(ShapeForm::StickyNote) => {
                 self.edit_board_text(placed, BoardTextPlace::Element, false, true, cx);
             }
             BoardTool::Section => {
@@ -566,6 +576,7 @@ impl Editor {
             ))
             .child(self.render_tool("whiteboard-eraser", BoardTool::Eraser, cx))
             .child(tool_separator(cx))
+            .child(self.render_note_tool(cx))
             .child(self.render_quick_shapes(view, cx))
             .child(self.render_tool("whiteboard-text", BoardTool::Text, cx))
             .child(self.render_tool("whiteboard-section", BoardTool::Section, cx))
@@ -630,22 +641,68 @@ impl Editor {
         icon_size: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let is_in_hand = self
-            .pane
-            .whiteboard
-            .as_ref()
-            .is_some_and(|view| view.tool == tool);
-        let (icon, name) = tool.look();
-        sized_tool_button(id, icon, icon_size, is_in_hand, cx)
-            .tooltip(tooltip::plain(name))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&editor.focus_handle, cx);
-                    editor.press_board_tool(tool, event.position, cx);
-                }),
-            )
+        let (icon, _) = tool.look();
+        let button = sized_tool_button(id, icon, icon_size, self.is_in_hand(tool), cx);
+        Self::pressed_for_tool(button, tool, cx)
+    }
+
+    /// Whether `tool` is the one a press on the board uses.
+    fn is_in_hand(&self, tool: BoardTool) -> bool {
+        let view = self.pane.whiteboard.as_ref();
+        view.is_some_and(|view| view.tool == tool)
+    }
+
+    /// `button`, named after `tool`, which a press on it takes.
+    fn pressed_for_tool(
+        button: gpui::Stateful<gpui::Div>,
+        tool: BoardTool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (_, name) = tool.look();
+        button.tooltip(tooltip::plain(name)).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&editor.focus_handle, cx);
+                editor.press_board_tool(tool, event.position, cx);
+            }),
+        )
+    }
+
+    /// The sticky note tool: a small pile of notes, in the colour a new one
+    /// takes.
+    fn render_note_tool(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tool = BoardTool::Shape(ShapeForm::StickyNote);
+        let is_in_hand = self.is_in_hand(tool);
+        let palette = theme::palette(cx);
+        let edge = if is_in_hand {
+            palette.accent
+        } else {
+            palette.board_ink(NEW_NOTE_COLOR)
+        };
+        let paper = palette.board_note(NEW_NOTE_COLOR);
+        let shift = theme::BOARD_NOTE_TOOL_SHIFT;
+        let note = |distance: f32| {
+            div()
+                .absolute()
+                .left(px(distance))
+                .top(px(shift - distance))
+                .size(px(theme::BOARD_NOTE_TOOL_SIDE))
+                .rounded(px(theme::BOARD_NOTE_RADIUS))
+                .border_1()
+                .border_color(edge)
+                .bg(paper)
+        };
+        let pile = div()
+            .relative()
+            .flex_none()
+            .size(px(theme::BOARD_NOTE_TOOL_SIDE + shift))
+            .child(note(shift))
+            .child(note(0.));
+        let button = tool_box("whiteboard-sticky-note", is_in_hand, cx)
+            .w(px(theme::BOARD_NOTE_TOOL_WIDTH))
+            .child(pile);
+        Self::pressed_for_tool(button, tool, cx).into_any_element()
     }
 
     /// The small tools of the shapes and arrows used most, two by two, and
@@ -940,6 +997,11 @@ fn sized_tool_button(
 ) -> gpui::Stateful<gpui::Div> {
     let palette = theme::palette(cx);
     let icon_color = if is_lit { palette.accent } else { palette.text };
+    tool_box(id, is_lit, cx).child(svg().path(icon).size(px(icon_size)).text_color(icon_color))
+}
+
+/// A button of the toolbar, before what is drawn on it.
+fn tool_box(id: &'static str, is_lit: bool, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -952,7 +1014,6 @@ fn sized_tool_button(
         .cursor(CursorStyle::PointingHand)
         .hover(|style| style.bg(theme::palette(cx).hover))
         .when(is_lit, |button| button.bg(theme::palette(cx).hover))
-        .child(svg().path(icon).size(px(icon_size)).text_color(icon_color))
 }
 
 /// The narrow button beside some tools, opening the list of all of them.

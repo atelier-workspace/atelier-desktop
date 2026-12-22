@@ -18,7 +18,7 @@ use super::page_palette::{PALETTE_LENGTH, PaletteChoice, PalettePurpose};
 use super::whiteboard_tools::BoardTool;
 
 /// The elements an arrow can lead to, with other words that find them.
-const SPAWNED_ELEMENTS: [(BoardTool, &str); 12] = [
+const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
     (
         BoardTool::Document(DocumentKind::Page),
         "page note document",
@@ -32,6 +32,10 @@ const SPAWNED_ELEMENTS: [(BoardTool, &str); 12] = [
         "whiteboard board canvas document",
     ),
     (BoardTool::Text, "text"),
+    (
+        BoardTool::Shape(ShapeForm::StickyNote),
+        "shape sticky note paper",
+    ),
     (
         BoardTool::Shape(ShapeForm::Rectangle),
         "shape rectangle box",
@@ -98,7 +102,9 @@ impl Editor {
             .into_iter()
             .filter(|&document| Some(document) != board)
             .map(PaletteChoice::Page);
-        elements.chain(documents).take(PALETTE_LENGTH).collect()
+        // Every element fits in the list, whatever its usual length.
+        let length = PALETTE_LENGTH.max(SPAWNED_ELEMENTS.len());
+        elements.chain(documents).take(length).collect()
     }
 
     /// Places `choice` at the free end of `arrow`, which then holds on it.

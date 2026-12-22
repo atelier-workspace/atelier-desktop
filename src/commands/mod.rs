@@ -673,6 +673,11 @@ pub(crate) static COMMANDS: &[Command] = &[
     board("Circle", || Box::new(editor::TakeEllipse), &[all("o")]),
     board("Arrow", || Box::new(editor::TakeArrow), &[all("a")]),
     board("Line", || Box::new(editor::TakeLine), &[all("l")]),
+    board(
+        "Sticky note",
+        || Box::new(editor::TakeStickyNote),
+        &[all("n")],
+    ),
     board("Section", || Box::new(editor::TakeSection), &[all("s")]),
     board("Pen", || Box::new(editor::TakePen), &[all("p")]),
     board(

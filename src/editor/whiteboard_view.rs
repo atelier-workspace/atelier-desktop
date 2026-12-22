@@ -514,6 +514,9 @@ impl Editor {
         .on_action(cx.listener(move |editor, _: &super::TakeLine, _, cx| {
             editor.take_board_tool(straight_line(false), cx);
         }))
+        .on_action(cx.listener(|editor, _: &super::TakeStickyNote, _, cx| {
+            editor.take_board_tool(BoardTool::Shape(ShapeForm::StickyNote), cx);
+        }))
         .on_action(cx.listener(|editor, _: &super::TakeSection, _, cx| {
             editor.take_board_tool(BoardTool::Section, cx);
         }))
