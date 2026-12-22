@@ -45,6 +45,7 @@ use super::icon_picker::DisplayedIcon;
 use super::menu;
 use super::omnisearch::{self, Omnisearch};
 use super::text_field::TextField;
+use super::whiteboard_spawn::group_of;
 use super::whiteboard_tools::BoardTool;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::commands::{self, COMMANDS};
@@ -839,16 +840,26 @@ impl Editor {
                 })
                 .into_any_element()
         } else {
-            menu::group()
-                .children(choices.iter().enumerate().map(|(choice_index, &choice)| {
-                    self.render_palette_line(
-                        choice_index,
-                        choice,
-                        choice_index == palette.highlighted_choice,
-                        cx,
-                    )
-                }))
-                .into_any_element()
+            let has_titles = matches!(palette.purpose, PalettePurpose::SpawnAtArrow(_));
+            let mut list = menu::group();
+            let mut group = None;
+            for (choice_index, &choice) in choices.iter().enumerate() {
+                if has_titles && group != Some(group_of(choice)) {
+                    let title = group_of(choice);
+                    group = Some(title);
+                    list = list.child(
+                        menu::title(title, cx)
+                            .debug_selector(move || format!("palette-group-{title}"))
+                            .when(choice_index > 0, |title| {
+                                title.mt(px(theme::MENU_SECTION_GAP))
+                            }),
+                    );
+                }
+                let is_highlighted = choice_index == palette.highlighted_choice;
+                list =
+                    list.child(self.render_palette_line(choice_index, choice, is_highlighted, cx));
+            }
+            list.into_any_element()
         };
 
         let panel = menu::panel("page-palette", cx)

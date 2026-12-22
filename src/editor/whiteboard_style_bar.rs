@@ -367,7 +367,20 @@ impl Editor {
         let mut buttons: Vec<AnyElement> = Vec::new();
         if let Some(element) = single {
             buttons.extend(self.render_display_buttons(view.id, element, cx));
+            let mut follows_a_font = false;
             for button in buttons_for(element) {
+                // The fonts are a group of their own, after the sizes of a
+                // text or the fill of a shape.
+                let is_font = matches!(button.change, StyleChange::Font(_));
+                if is_font && !follows_a_font && !buttons.is_empty() {
+                    buttons.push(
+                        div()
+                            .debug_selector(|| "board-style-font-separator".to_string())
+                            .child(style_separator(cx))
+                            .into_any_element(),
+                    );
+                }
+                follows_a_font = is_font;
                 buttons.push(self.render_style_button(view.id, element.id, button, cx));
             }
             if element.connector().is_some() {

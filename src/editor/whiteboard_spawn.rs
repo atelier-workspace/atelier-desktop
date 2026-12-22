@@ -3,7 +3,7 @@
 //! An arrow drawn from an element of a whiteboard asks for what it leads
 //! to: the palette opens at its end (`PalettePurpose::SpawnAtArrow`) with
 //! the elements a board can hold, and, once something is typed, the
-//! documents of the workspace. The chosen one is placed there, its side
+//! documents of the workspace, each kind under its title. The chosen one is placed there, its side
 //! turned to the arrow, which holds on it. Without a choice, the arrow
 //! keeps its free end.
 
@@ -17,7 +17,8 @@ use super::Editor;
 use super::page_palette::{PALETTE_LENGTH, PaletteChoice, PalettePurpose};
 use super::whiteboard_tools::BoardTool;
 
-/// The elements an arrow can lead to, with other words that find them.
+/// The elements an arrow can lead to, with other words that find them. Those
+/// of one group ([`group_of`]) follow each other.
 const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
     (
         BoardTool::Document(DocumentKind::Page),
@@ -36,6 +37,7 @@ const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
         BoardTool::Shape(ShapeForm::StickyNote),
         "shape sticky note paper",
     ),
+    (BoardTool::Table, "simple grid"),
     (
         BoardTool::Shape(ShapeForm::Rectangle),
         "shape rectangle box",
@@ -46,8 +48,17 @@ const SPAWNED_ELEMENTS: [(BoardTool, &str); 13] = [
     (BoardTool::Shape(ShapeForm::Cylinder), "shape storage"),
     (BoardTool::Shape(ShapeForm::TriangleUp), "shape"),
     (BoardTool::Shape(ShapeForm::TriangleDown), "shape"),
-    (BoardTool::Table, "simple grid"),
 ];
+
+/// The title `choice` is listed under in the menu.
+pub(super) fn group_of(choice: PaletteChoice) -> &'static str {
+    match choice {
+        PaletteChoice::Element(BoardTool::Document(_)) => "New document",
+        PaletteChoice::Element(BoardTool::Shape(form)) if form != ShapeForm::StickyNote => "Shapes",
+        PaletteChoice::Element(_) => "Text and notes",
+        _ => "Existing documents",
+    }
+}
 
 /// Where an element of `size` goes to be held at `end` by an arrow coming
 /// from `start`, and the side that holds it: the one the arrow arrives on.
@@ -180,6 +191,16 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_group_of_the_menu_is_in_one_piece() {
+        let mut groups: Vec<&str> = SPAWNED_ELEMENTS
+            .iter()
+            .map(|&(tool, _)| group_of(PaletteChoice::Element(tool)))
+            .collect();
+        groups.dedup();
+        assert_eq!(groups, ["New document", "Text and notes", "Shapes"]);
+    }
 
     #[test]
     fn the_side_turned_to_the_arrow_is_at_its_end() {

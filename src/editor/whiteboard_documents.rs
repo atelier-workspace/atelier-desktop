@@ -9,6 +9,7 @@
 //!   shows its view.
 //! - The content scrolls when its element is the only one selected, so that
 //!   panning over a board full of pages never stops on one of them.
+//! - A page shown by its content shows its cover too, across its top.
 //! - Everything follows the zoom. The interface has no transformation that
 //!   scales a drawn element, so the content is drawn here at the board's
 //!   zoom, apart from the pages' and the databases' own drawing. Zoomed far
@@ -19,16 +20,19 @@
 
 use atelier_core::{
     Block, BlockKind, CalendarDate, CanvasRect, DocumentDisplay, DocumentId, DocumentKind,
-    ElementId, INLINE_OBJECT_CHARACTER, OptionColor, PageOpening, Property, PropertyType,
-    PropertyValue, SceneId, TextStyle, View, ViewId, ViewLayout, ViewsOwner, WhiteboardElement,
+    ElementId, INLINE_OBJECT_CHARACTER, OptionColor, PageCover, PageOpening, Property,
+    PropertyType, PropertyValue, SceneId, TextStyle, View, ViewId, ViewLayout, ViewsOwner,
+    WhiteboardElement,
 };
 use gpui::{
-    AnyElement, Bounds, Context, FontStyle, FontWeight, HighlightStyle, ObjectFit, Pixels, Point,
-    StyledText, UnderlineStyle, canvas, div, img, point, prelude::*, px, svg,
+    AnyElement, Bounds, Context, Corners, FontStyle, FontWeight, HighlightStyle, ObjectFit, Pixels,
+    Point, StyledText, UnderlineStyle, canvas, div, img, point, prelude::*, px, svg,
 };
 
+use super::cover_pattern::rounded_pattern_canvas;
 use super::decoded_images::ImageUse;
 use super::icon_picker::displayed_icon;
+use super::page_cover::cover_layout;
 use super::table::{find_option, layout_icon_path};
 use super::whiteboard_view::WhiteboardView;
 use super::{Editor, displayed_title};
@@ -325,6 +329,7 @@ impl Editor {
                 }
                 Some(DocumentKind::Page) => {
                     if let Some(page) = self.workspace.open_page(document) {
+                        images.extend(page.cover.and_then(PageCover::image));
                         images.extend(page.blocks.iter().take(MAX_SHOWN_BLOCKS).filter_map(
                             |block| match block.kind {
                                 BlockKind::Image { image } => Some(image),
@@ -604,6 +609,9 @@ impl Editor {
                 .child(div().min_w_0().child(
                     displayed_title(info.map_or("", |info| info.title.as_str())).to_string(),
                 ));
+        let cover = page
+            .cover
+            .map(|cover| self.render_read_cover(cover, element.frame.size.width, zoom, cx));
         div()
             .size_full()
             .relative()
@@ -614,16 +622,81 @@ impl Editor {
                     .top(px(-offset.y * zoom))
                     .left_0()
                     .w_full()
-                    .p(px(theme::BOARD_PAGE_PADDING * zoom))
-                    .flex()
-                    .flex_col()
-                    .text_size(px(theme::BOARD_PAGE_TEXT_SIZE * zoom))
-                    .line_height(px(theme::BOARD_PAGE_TEXT_SIZE * 1.55 * zoom))
                     .child(measure)
-                    .child(title)
-                    .children(blocks),
+                    .children(cover)
+                    .child(
+                        div()
+                            .p(px(theme::BOARD_PAGE_PADDING * zoom))
+                            .flex()
+                            .flex_col()
+                            .text_size(px(theme::BOARD_PAGE_TEXT_SIZE * zoom))
+                            .line_height(px(theme::BOARD_PAGE_TEXT_SIZE * 1.55 * zoom))
+                            .child(title)
+                            .children(blocks),
+                    ),
             )
             .into_any_element()
+    }
+
+    /// The cover of a page `width` wide, in canvas units, across its top: the
+    /// part of the image chosen on the page. It scrolls with the page.
+    fn render_read_cover(
+        &self,
+        cover: PageCover,
+        width: f32,
+        zoom: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (band_width, band_height) =
+            (width * zoom, width * theme::BOARD_PAGE_COVER_SHARE * zoom);
+        // Clipping only cuts square corners: the cover rounds its own, to
+        // follow the frame's.
+        let radius = theme::WHITEBOARD_CARD_RADIUS * zoom;
+        let band = div()
+            .debug_selector(|| "whiteboard-page-cover".to_string())
+            .relative()
+            .w_full()
+            .h(px(band_height))
+            .overflow_hidden();
+        let (image, vertical_position) = match cover {
+            PageCover::Pattern(pattern) => {
+                let pitch =
+                    (theme::COVER_PATTERN_PITCH * zoom).max(theme::BOARD_PAGE_COVER_CLOSEST_MARKS);
+                return band
+                    .child(rounded_pattern_canvas(pattern, pitch, radius))
+                    .into_any_element();
+            }
+            PageCover::Image {
+                image,
+                vertical_position,
+            } => (image, vertical_position),
+        };
+        let shown = self
+            .decoded_images
+            .copy(image, ImageUse::Block)
+            .zip(self.decoded_images.natural_size(image));
+        // Until it is decoded, its place: the text under it doesn't jump.
+        let Some((copy, size)) = shown.filter(|(_, size)| size.0 > 0 && size.1 > 0) else {
+            return band.bg(theme::palette(cx).hover).into_any_element();
+        };
+        let layout = cover_layout(size, band_width, band_height, f32::from(vertical_position));
+        let picture = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let corner = bounds.origin + point(px(layout.left), px(layout.top));
+                let whole_image =
+                    Bounds::new(corner, gpui::size(px(layout.width), px(layout.height)));
+                let corners = Corners {
+                    top_left: px(radius),
+                    top_right: px(radius),
+                    ..Corners::default()
+                };
+                window
+                    .paint_image(bounds, whole_image, corners, copy, 0, false)
+                    .ok();
+            },
+        );
+        band.child(picture.size_full()).into_any_element()
     }
 
     /// A block of a page, to read.

@@ -9,6 +9,8 @@
 //!   where it was drawn to its new place instead of jumping, as in some
 //!   code editors. Moves inside a block (typing, Left, Right) stay
 //!   instant: a glide there would lag behind the typing.
+//! - **In a field** (a search, a cell, a text on a whiteboard), the cursor
+//!   blinks the same way, without gliding ([`FieldCaretMotion`]).
 //! - **Look**: inside inline code (see `code_edges`), the cursor takes the
 //!   code's color and is a little wider, so the user sees where typing
 //!   goes.
@@ -24,6 +26,7 @@ use atelier_core::Caret;
 use gpui::{Bounds, Context, Pixels, Point, Task, Window};
 
 use super::Editor;
+use super::text_field::TextField;
 use crate::theme;
 
 /// The cursor as it was last painted: its block and where, in the window.
@@ -125,7 +128,67 @@ fn smooth(linear: f32) -> f32 {
     linear * linear * (3. - 2. * linear)
 }
 
+/// The blink of the cursor of the field that has the keyboard.
+#[derive(Default)]
+pub(super) struct FieldCaretMotion {
+    /// The field as it was in the last frame: a change (typing, a move)
+    /// restarts the blink.
+    seen_field: Option<TextField>,
+    last_activity: Option<Instant>,
+    /// Wakes the editor when the next fade starts.
+    blink_timer: Option<Task<()>>,
+}
+
+impl FieldCaretMotion {
+    /// How opaque the cursor of `field` is at `now`, and how long until that
+    /// changes.
+    fn blink(&mut self, field: &TextField, now: Instant) -> (f32, Duration) {
+        let mut seen = field.clone();
+        seen.set_caret_opacity(1.);
+        if self.seen_field.as_ref() != Some(&seen) {
+            self.seen_field = Some(seen);
+            self.last_activity = Some(now);
+        }
+        let since_activity = now.saturating_duration_since(self.last_activity.unwrap_or(now));
+        (
+            blink_opacity(since_activity),
+            until_next_fade(since_activity),
+        )
+    }
+}
+
 impl Editor {
+    /// Called once per frame, before the fields are drawn: blinks the cursor
+    /// of the one that has the keyboard, and asks for the frames (or the
+    /// timer) it needs. Without a field, nothing is kept running.
+    pub(super) fn advance_field_caret(
+        &mut self,
+        now: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut motion = std::mem::take(&mut self.field_caret_motion);
+        if let Some(field) = self.focused_field_mut() {
+            let (opacity, wait) = motion.blink(field, now);
+            field.set_caret_opacity(opacity);
+            if wait.is_zero() {
+                window.request_animation_frame();
+                motion.blink_timer = None;
+            } else if motion.blink_timer.is_none() {
+                motion.blink_timer = Some(cx.spawn(async move |editor, cx| {
+                    cx.background_executor().timer(wait).await;
+                    editor
+                        .update(cx, |editor, cx| {
+                            editor.field_caret_motion.blink_timer = None;
+                            cx.notify();
+                        })
+                        .ok();
+                }));
+            }
+            self.field_caret_motion = motion;
+        }
+    }
+
     /// Called once per frame, before the blocks are drawn: notices a moved
     /// cursor, starts a glide when it changed block, and asks for the
     /// frames (or the timer) the blink and the glide need. Returns how the
@@ -199,6 +262,26 @@ mod tests {
             blink_opacity(millis(theme::CARET_SOLID_AFTER_ACTIVITY_MS - 1)),
             1.
         );
+    }
+
+    #[test]
+    fn the_cursor_of_a_field_blinks_until_something_is_typed() {
+        let mut motion = FieldCaretMotion::default();
+        let start = Instant::now();
+        let off_middle = millis(
+            theme::CARET_SOLID_AFTER_ACTIVITY_MS
+                + theme::CARET_BLINK_ON_MS
+                + theme::CARET_BLINK_FADE_MS
+                + theme::CARET_BLINK_OFF_MS / 2,
+        );
+        let mut field = TextField::new("Kyoto");
+        assert_eq!(motion.blink(&field, start).0, 1.);
+        let (opacity, _) = motion.blink(&field, start + off_middle);
+        assert_eq!(opacity, 0.);
+        field.set_caret_opacity(opacity);
+        assert_eq!(motion.blink(&field, start + off_middle).0, 0., "still off");
+        field.replace(None, "s", false);
+        assert_eq!(motion.blink(&field, start + off_middle).0, 1.);
     }
 
     #[test]

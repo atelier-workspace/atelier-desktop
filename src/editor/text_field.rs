@@ -87,9 +87,22 @@ pub(super) struct TextField {
     /// Whether it holds several lines (a text on a whiteboard): what is
     /// typed or pasted keeps its line breaks.
     keeps_lines: bool,
+    /// How faded its cursor is, from 0 (solid) to 1, as it blinks (see
+    /// `caret_motion`).
+    caret_fade: f32,
 }
 
 impl TextField {
+    /// Draws the cursor with this opacity from now on.
+    pub(super) fn set_caret_opacity(&mut self, opacity: f32) {
+        self.caret_fade = 1. - opacity;
+    }
+
+    /// How opaque the cursor is, as it blinks.
+    pub(super) fn caret_opacity(&self) -> f32 {
+        1. - self.caret_fade
+    }
+
     /// The same field, holding several lines.
     pub(super) fn of_several_lines(mut self) -> Self {
         self.keeps_lines = true;
@@ -121,6 +134,7 @@ impl TextField {
             anchor: end,
             marked_range: None,
             keeps_lines: false,
+            caret_fade: 0.,
         }
     }
 
@@ -265,6 +279,7 @@ impl TextField {
                 .w(px(1.5))
                 .h(px(18.))
                 .flex_none()
+                .opacity(self.caret_opacity())
                 .bg(theme::palette(cx).text)
         };
         if self.text.is_empty() {
@@ -337,6 +352,7 @@ impl TextField {
                     .w(px(1.5))
                     .h(px(18.))
                     .flex_none()
+                    .opacity(self.caret_opacity())
                     .bg(theme::palette(cx).text),
             )
             .child(side().flex_1().children(after.map(piece)))

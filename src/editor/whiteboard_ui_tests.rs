@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use atelier_core::{
-    CanvasOffset, CanvasPoint, CanvasSize, Caret, ConnectorEnd, DocumentDisplay, DocumentId,
-    DocumentKind, ElementId, ElementKind, GRID_STEP, OptionColor, ShapeForm, StrokeTool,
-    TABLE_CELL_SIZE, Whiteboard, WhiteboardElement, Workspace,
+    CanvasOffset, CanvasPoint, CanvasSize, Caret, ConnectorEnd, CoverPattern, DocumentDisplay,
+    DocumentId, DocumentKind, ElementId, ElementKind, GRID_STEP, OptionColor, PageCover, ShapeForm,
+    StrokeTool, TABLE_CELL_SIZE, Whiteboard, WhiteboardElement, Workspace,
 };
 use gpui::{
     ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
@@ -865,6 +865,37 @@ fn a_page_shown_by_its_content_opens_beside_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_page_shown_by_its_content_shows_its_cover_scrolling_with_it(cx: &mut TestAppContext) {
+    let (editor, cx, [_, _, kyoto]) = open_board(cx);
+    shift_click_card(0, cx);
+    click("board-style-content", cx);
+    assert!(!is_drawn("whiteboard-page-cover", cx), "no cover yet");
+    editor.update(cx, |editor, cx| {
+        let image = editor.workspace.add_image(small_image()).unwrap();
+        editor.workspace.edit_page(kyoto, |page| {
+            page.cover = Some(PageCover::centered(image));
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let frame = last_element(&editor, cx).frame;
+    let cover = cx.debug_bounds("whiteboard-page-cover").expect("a cover");
+    let corner = on_screen(&editor, frame.origin, cx);
+    assert!((cover.top() - corner.y).abs() < px(2.), "at the top");
+    assert!((f32::from(cover.size.width) - frame.size.width).abs() < 3.);
+    assert!(cover.size.height < cover.size.width / 2.);
+
+    editor.update(cx, |editor, cx| {
+        let pattern = PageCover::Pattern(CoverPattern::DotGrid);
+        editor
+            .workspace
+            .edit_page(kyoto, |page| page.cover = Some(pattern));
+        cx.notify();
+    });
+    assert!(is_drawn("whiteboard-page-cover", cx));
+}
+
+#[gpui::test]
 fn a_row_of_a_database_on_the_board_opens_beside_it(cx: &mut TestAppContext) {
     let mut workspace = Workspace::new();
     let notes = workspace.create_page("Notes");
@@ -1406,6 +1437,22 @@ fn the_font_of_a_text_is_chosen_in_the_style_bar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_line_parts_the_sizes_of_a_text_from_its_fonts(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Kyoto");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let left_of = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(selector).expect(selector).left()
+    };
+    let line = left_of("board-style-font-separator", cx);
+    assert!(left_of("board-style-huge", cx) < line);
+    assert!(line < left_of("board-style-sans", cx));
+}
+
+#[gpui::test]
 fn the_last_line_of_the_text_being_typed_can_be_clicked(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
     cx.simulate_keystrokes("t");
@@ -1885,6 +1932,24 @@ fn an_arrow_released_over_nothing_asks_what_goes_there(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("secondary-z");
     assert_eq!(end_of_arrow(cx).element(), None);
     assert!(saved(&editor, cx).element(shape.id).is_none());
+}
+
+#[gpui::test]
+fn what_goes_at_the_end_of_an_arrow_is_listed_by_group(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    arrow_from_first_card(&editor, FREE, cx);
+    for group in [
+        "palette-group-New document",
+        "palette-group-Text and notes",
+        "palette-group-Shapes",
+    ] {
+        assert!(is_drawn(group, cx), "{group}");
+    }
+    assert!(!is_drawn("palette-group-Existing documents", cx));
+    // Only the groups with a result keep their title.
+    cx.simulate_input("osak");
+    assert!(is_drawn("palette-group-Existing documents", cx));
+    assert!(!is_drawn("palette-group-Shapes", cx));
 }
 
 #[gpui::test]

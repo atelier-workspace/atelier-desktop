@@ -616,6 +616,8 @@ pub struct Editor {
     /// The last shape taken that has no small tool of its own in the
     /// whiteboards' toolbar, for the session: it gets one.
     quick_shape: atelier_core::ShapeForm,
+    /// How the cursor of the field that has the keyboard blinks.
+    field_caret_motion: caret_motion::FieldCaretMotion,
     /// What every whiteboard does unless told otherwise.
     board_options: crate::preferences::BoardOptions,
     /// Pages whose sub-pages are shown in the sidebar.
@@ -1052,6 +1054,7 @@ impl Editor {
             tablet_input: None,
             watched_pen: None,
             quick_shape: whiteboard_tools::FIRST_QUICK_SHAPE,
+            field_caret_motion: caret_motion::FieldCaretMotion::default(),
             board_options: crate::preferences::BoardOptions::default(),
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
@@ -5067,6 +5070,7 @@ impl Render for Editor {
         if cx.reduce_motion() {
             self.tab_bar_motion.settle();
         }
+        self.advance_field_caret(Instant::now(), window, cx);
         let showing_whiteboard = self.shows_whiteboard();
         if showing_whiteboard {
             self.prepare_whiteboard_for_frame(cx);

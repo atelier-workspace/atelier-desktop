@@ -87,6 +87,12 @@ pub const BOARD_LABEL_MAX_WIDTH: f32 = 216.;
 pub const BOARD_IMAGE_MAX_SIDE: f32 = 486.;
 /// The title and the text of a page shown by its content.
 pub const BOARD_PAGE_PADDING: f32 = 24.;
+/// The share of a page's width its cover is high, when the page is read on a
+/// board: as on the page itself, a wide band.
+pub const BOARD_PAGE_COVER_SHARE: f32 = 0.3;
+/// The closest marks of a pattern cover seen from afar, in pixels: closer,
+/// they would be a grey block, and thousands of them.
+pub const BOARD_PAGE_COVER_CLOSEST_MARKS: f32 = 6.;
 pub const BOARD_PAGE_TITLE_SIZE: f32 = 26.;
 pub const BOARD_PAGE_TEXT_SIZE: f32 = 14.;
 /// The rows of a database shown by its content, and its other parts.

@@ -9,7 +9,7 @@
 //! cards.
 
 use atelier_core::CoverPattern;
-use gpui::{Bounds, IntoElement, Styled, canvas, fill, point, px, size};
+use gpui::{Bounds, Corners, IntoElement, Styled, canvas, fill, point, px, size};
 
 use crate::theme;
 
@@ -25,11 +25,24 @@ fn mark_offsets(length: f32, pitch: f32) -> impl Iterator<Item = f32> {
 
 /// An element filling its parent with `pattern`, every `pitch` pixels.
 pub(super) fn pattern_canvas(pattern: CoverPattern, pitch: f32) -> impl IntoElement {
+    rounded_pattern_canvas(pattern, pitch, 0.)
+}
+
+/// The same, its two top corners as round as `top_radius`.
+pub(super) fn rounded_pattern_canvas(
+    pattern: CoverPattern,
+    pitch: f32,
+    top_radius: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
             let palette = theme::palette(cx);
-            window.paint_quad(fill(bounds, palette.app_background));
+            window.paint_quad(fill(bounds, palette.app_background).corner_radii(Corners {
+                top_left: px(top_radius),
+                top_right: px(top_radius),
+                ..Corners::default()
+            }));
             // Whole pixels for the origin too: the frame can start between two.
             let origin = point(bounds.origin.x.round(), bounds.origin.y.round());
             let width = f32::from(bounds.size.width);
