@@ -32,7 +32,7 @@ use gpui::{
 
 use super::Editor;
 use super::file_blocks::{readable_size, safe_file_name, write_file_copy};
-use super::image_blocks::{ReadFile, computer_name, read_dropped_file};
+use super::image_blocks::{ReadFile, computer_name, is_image_file_name, read_dropped_file};
 use super::menu::{self, Shortcut};
 use super::preview_resize::{EDGE_THICKNESS, Side, handle_sides};
 use super::tooltip;
@@ -156,20 +156,10 @@ fn dragged_width(side: Side, align: EmbedAlign, start_width: f32, moved: f32, ro
     (start_width + direction * rate * moved).clamp(smallest, biggest)
 }
 
-/// The name a saved copy of an image gets when it has no better one: the
-/// last part of its address, else "Image" and the extension of its kind.
+/// The name a saved copy of an image gets: its file's, else the last part of
+/// its address, else "Image". It always ends with an image's extension (the
+/// one of its `kind`): without it, the system can't tell what the file is.
 fn default_image_name(source_name: &str, address: &str, kind: Option<ImageKind>) -> String {
-    if !source_name.is_empty() {
-        return source_name.to_string();
-    }
-    let from_address = address
-        .split(['?', '#'])
-        .next()
-        .and_then(|path| path.rsplit('/').next())
-        .filter(|last| last.contains('.'));
-    if let Some(name) = from_address {
-        return name.to_string();
-    }
     let extension = match kind {
         Some(ImageKind::Png) => "png",
         Some(ImageKind::Jpeg) => "jpg",
@@ -177,7 +167,29 @@ fn default_image_name(source_name: &str, address: &str, kind: Option<ImageKind>)
         Some(ImageKind::Webp) => "webp",
         None => "img",
     };
-    format!("Image.{extension}")
+    let from_address = address
+        .split(['?', '#'])
+        .next()
+        .and_then(|path| path.rsplit('/').next())
+        .filter(|last| last.contains('.'));
+    let name = if source_name.is_empty() {
+        from_address.unwrap_or("Image")
+    } else {
+        source_name
+    };
+    let path = Path::new(name);
+    // A HEIC photo was turned into a JPEG when it was added.
+    let was_heic = path
+        .extension()
+        .is_some_and(|old| old.eq_ignore_ascii_case("heic") || old.eq_ignore_ascii_case("heif"));
+    if was_heic && kind.is_some() {
+        return path.with_extension(extension).display().to_string();
+    }
+    if is_image_file_name(path) {
+        name.to_string()
+    } else {
+        format!("{name}.{extension}")
+    }
 }
 
 impl Editor {
@@ -1637,5 +1649,19 @@ mod tests {
             default_image_name("", "https://example.com/", Some(ImageKind::Webp)),
             "Image.webp"
         );
+    }
+
+    #[test]
+    fn a_saved_copy_always_has_the_extension_of_an_image() {
+        let png = Some(ImageKind::Png);
+        for (source_name, address, kind, expected) in [
+            ("Pasted image", "", png, "Pasted image.png"),
+            ("Trip v1.2", "", png, "Trip v1.2.png"),
+            ("Cat.PNG", "", png, "Cat.PNG"),
+            ("IMG_1.HEIC", "", Some(ImageKind::Jpeg), "IMG_1.jpg"),
+            ("", "https://example.com/show.php", png, "show.php.png"),
+        ] {
+            assert_eq!(default_image_name(source_name, address, kind), expected);
+        }
     }
 }

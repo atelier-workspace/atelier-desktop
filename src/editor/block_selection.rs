@@ -381,11 +381,27 @@ impl Editor {
 
     /// Cmd+C while blocks are selected: the clipboard gets them as Markdown
     /// (for other apps) and, beside it, as blocks (a paste in Atelier gives
-    /// them back exactly). Returns `false` when no block is selected.
+    /// them back exactly). An image selected on its own is copied as the
+    /// picture itself (see `image_copy`). Returns `false` when no block is
+    /// selected.
     pub(super) fn copy_selected_blocks(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(group) = self.selected_group() else {
             return false;
         };
+        let blocks = &self.page().blocks[group.clone()];
+        if let [block] = blocks {
+            let image = match block.kind {
+                BlockKind::Image { image } => Some(image),
+                BlockKind::LinkedImage { preview, full } => full.or(preview),
+                _ => None,
+            };
+            let content = encode_blocks(blocks);
+            if let Some(image) = image
+                && self.copy_image(image, content, cx)
+            {
+                return true;
+            }
+        }
         let blocks = &self.page().blocks[group];
         cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
             blocks_to_markdown_with_titles(blocks, &|page| self.mention_title(page)),
