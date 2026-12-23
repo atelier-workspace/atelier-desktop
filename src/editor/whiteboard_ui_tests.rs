@@ -795,6 +795,33 @@ fn an_arrow_is_named_on_its_line(cx: &mut TestAppContext) {
     assert_eq!(last_element(&editor, cx).text(), Some("then"));
 }
 
+#[gpui::test]
+fn the_font_of_an_arrow_s_text_is_offered_once_it_has_some(cx: &mut TestAppContext) {
+    use atelier_core::BlockFont;
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("l");
+    let to = CanvasPoint::new(FREE.x + 216., FREE.y);
+    drag_canvas(&editor, FREE, to, Modifiers::none(), cx);
+    assert!(is_drawn("board-style-elbow", cx));
+    assert!(!is_drawn("board-style-mono", cx), "nothing to write yet");
+
+    let middle = on_screen(&editor, CanvasPoint::new(FREE.x + 108., FREE.y), cx);
+    double_click(middle, cx);
+    cx.simulate_input("then");
+    // Offered while the text is typed, which goes on.
+    click("board-style-mono", cx);
+    assert_eq!(typed_text(&editor, cx).as_deref(), Some("then"));
+    cx.simulate_keystrokes("enter");
+    let arrow = last_element(&editor, cx);
+    assert_eq!(arrow.text(), Some("then"));
+    assert_eq!(arrow.font(), Some(BlockFont::Mono));
+
+    click("board-style-serif", cx);
+    assert_eq!(last_element(&editor, cx).font(), Some(BlockFont::Serif));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(last_element(&editor, cx).font(), Some(BlockFont::Mono));
+}
+
 // --- Writing by hand ------------------------------------------------------------------
 
 #[gpui::test]
