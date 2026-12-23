@@ -122,6 +122,7 @@ fn connector(from: ElementId, to: ElementId, route: ConnectorRoute) -> Connector
         end_arrow: true,
         color: OptionColor::Default,
         label: String::new(),
+        font: BlockFont::Sans,
     }
 }
 

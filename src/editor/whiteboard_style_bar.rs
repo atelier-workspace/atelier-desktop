@@ -4,7 +4,7 @@
 //! - Any selection with a colour: the ten colours of the app's options.
 //! - A shape: filled or only outlined, and the font of its text. A free
 //!   text: its four sizes and its font (the three of the blocks). An
-//!   arrow: its route and its two heads. A table: its rows, its columns and
+//!   arrow: its route, its two heads and, once it has text, its font. A table: its rows, its columns and
 //!   its header. A page or a database: its card or its content.
 //! - Each click is one undo step.
 
@@ -56,8 +56,9 @@ enum StyleIcon {
     Letters(BlockFont),
 }
 
-/// The buttons for `element` alone.
-fn buttons_for(element: &WhiteboardElement) -> Vec<StyleButton> {
+/// The buttons for `element` alone; `typed` is its text while it is being
+/// typed, not saved yet.
+fn buttons_for(element: &WhiteboardElement, typed: Option<&str>) -> Vec<StyleButton> {
     let button = |id, icon, hint, change, is_on| StyleButton {
         id,
         icon,
@@ -112,7 +113,7 @@ fn buttons_for(element: &WhiteboardElement) -> Vec<StyleButton> {
         })
         .chain(fonts(text.font))
         .collect(),
-        ElementKind::Connector(connector) => vec![
+        ElementKind::Connector(connector) => [
             button(
                 "board-style-elbow",
                 StyleIcon::Svg("icons/arrow-elbow.svg"),
@@ -148,7 +149,16 @@ fn buttons_for(element: &WhiteboardElement) -> Vec<StyleButton> {
                 StyleChange::EndArrow,
                 connector.end_arrow,
             ),
-        ],
+        ]
+        .into_iter()
+        // Without text, a font would change nothing in sight.
+        .chain(
+            (!typed.unwrap_or(&connector.label).is_empty())
+                .then(|| fonts(connector.font))
+                .into_iter()
+                .flatten(),
+        )
+        .collect(),
         ElementKind::Table(table) => vec![
             button(
                 "board-style-header",
@@ -382,10 +392,15 @@ impl Editor {
         if let Some(element) = single {
             buttons.extend(self.render_display_buttons(view.id, element, cx));
             let mut follows_a_font = false;
-            for button in buttons_for(element) {
+            let typed = self.typed_board_text(element.id);
+            let is_arrow = element.connector().is_some();
+            for button in buttons_for(element, typed.as_deref()) {
                 // The fonts are a group of their own, after the sizes of a
-                // text or the fill of a shape.
+                // text, the fill of a shape or what an arrow looks like.
                 let is_font = matches!(button.change, StyleChange::Font(_));
+                if is_font && !follows_a_font && is_arrow {
+                    buttons.push(self.render_snap_button(cx));
+                }
                 if is_font && !follows_a_font && !buttons.is_empty() {
                     buttons.push(
                         div()
@@ -397,7 +412,8 @@ impl Editor {
                 follows_a_font = is_font;
                 buttons.push(self.render_style_button(view.id, element.id, button, cx));
             }
-            if element.connector().is_some() {
+            // Before the fonts when there are some: it is about the arrow.
+            if is_arrow && !follows_a_font {
                 buttons.push(self.render_snap_button(cx));
             }
         }
@@ -675,7 +691,7 @@ mod tests {
                 ElementKind::Shape(atelier_core::Shape::new(form)),
                 CanvasRect::new(CanvasPoint::default(), CanvasSize::new(180., 180.)),
             );
-            let buttons = buttons_for(&shape);
+            let buttons = buttons_for(&shape, None);
             (
                 buttons.len(),
                 buttons.iter().any(|button| button.hint == "Fill"),
@@ -683,5 +699,34 @@ mod tests {
         };
         assert_eq!(hints(ShapeForm::Rectangle), (4, true));
         assert_eq!(hints(ShapeForm::StickyNote), (3, false));
+    }
+
+    #[test]
+    fn an_arrow_offers_its_fonts_only_once_it_has_text() {
+        use atelier_core::{Connector, ConnectorEnd};
+        let end = |x| ConnectorEnd::Free(CanvasPoint::new(x, 0.));
+        let mut arrow = WhiteboardElement::new(
+            ElementKind::Connector(Connector::new(
+                end(0.),
+                end(300.),
+                ConnectorRoute::Straight,
+                true,
+            )),
+            CanvasRect::default(),
+        );
+        let chosen_fonts = |arrow: &WhiteboardElement, typed: Option<&str>| -> Vec<bool> {
+            buttons_for(arrow, typed)
+                .iter()
+                .filter(|button| matches!(button.change, StyleChange::Font(_)))
+                .map(|button| button.is_on)
+                .collect()
+        };
+        assert!(chosen_fonts(&arrow, None).is_empty());
+        assert_eq!(chosen_fonts(&arrow, Some("the")), [true, false, false]);
+
+        arrow.set_text("then");
+        apply(&mut arrow, StyleChange::Font(BlockFont::Mono));
+        assert_eq!(chosen_fonts(&arrow, None), [false, false, true]);
+        assert!(chosen_fonts(&arrow, Some("")).is_empty(), "being erased");
     }
 }

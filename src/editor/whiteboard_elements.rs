@@ -13,9 +13,9 @@
 //!   at each end, to take it elsewhere.
 
 use atelier_core::{
-    BlockFont, CanvasPoint, CanvasRect, Connector, DocumentDisplay, ElementId, ElementKind,
-    ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, ShapeForm, TextTable,
-    Whiteboard, WhiteboardElement, arrowhead, path_middle,
+    BlockFont, BlockKind, CanvasPoint, CanvasRect, Connector, DocumentDisplay, ElementId,
+    ElementKind, ElementSide, OptionColor, ResizeHandle, SECTION_TITLE_HEIGHT, Shape, ShapeForm,
+    TextTable, Whiteboard, WhiteboardElement, arrowhead, path_middle,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -576,6 +576,10 @@ impl Editor {
                             .px(px(6. * zoom))
                             .rounded(px(4. * zoom))
                             .bg(theme::palette(cx).app_background)
+                            .font_family(theme::block_font_family(
+                                BlockKind::Paragraph,
+                                connector.font,
+                            ))
                             .text_size(px(font_size))
                             .line_height(px(line_height))
                             .text_center()
@@ -587,7 +591,7 @@ impl Editor {
                     color: theme::palette(cx).text,
                     weight: FontWeight::NORMAL,
                     is_centred: true,
-                    font: BlockFont::Sans,
+                    font: connector.font,
                     free_box: None,
                 };
                 place
