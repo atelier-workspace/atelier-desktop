@@ -13,7 +13,7 @@
 //! written before its words were checked: only then are the atelier and its
 //! first workspace made, and opened in the editor.
 //!
-//! On a computer whose workspaces were made before ateliers (ADR 0106), only
+//! On a computer whose workspaces were made before ateliers (ADR 0110), only
 //! the phrase's screens show: it replaces theirs.
 
 mod appearance;
@@ -39,7 +39,7 @@ const WELCOME_TEXT: &str = "Your pages, databases and whiteboards, kept on this 
     encrypted. No account, and nothing to sign up to.";
 
 /// The link of the first screen for an atelier that already exists on another
-/// device (ADR 0106).
+/// device (ADR 0110).
 const JOIN_LABEL: &str = "Already use Atelier on another device? Join it";
 
 /// The first screen of a computer whose workspaces were made before ateliers.

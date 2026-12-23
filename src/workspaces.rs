@@ -1,4 +1,4 @@
-//! Which of the atelier's workspaces opens at launch (ADR 0106).
+//! Which of the atelier's workspaces opens at launch (ADR 0110).
 //!
 //! `current-workspace.txt`, in the app's data folder, holds the folder's name
 //! of the one open last. Switching writes another name there and restarts the

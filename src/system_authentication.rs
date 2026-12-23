@@ -1,6 +1,6 @@
 //! Asks the system whether the person at the computer is its user (Touch
 //! ID, or the session's password), before showing the recovery phrase
-//! (ADR 0106 §10).
+//! (ADR 0110 §10).
 //!
 //! Only macOS offers it to the app for now: elsewhere, the phrase isn't
 //! shown again.

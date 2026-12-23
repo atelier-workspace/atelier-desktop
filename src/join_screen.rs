@@ -1,4 +1,4 @@
-//! Joining the atelier of a recovery phrase (ADR 0086, 0106), once the
+//! Joining the atelier of a recovery phrase (ADR 0086, 0110), once the
 //! phrase was typed (`key_screens`): a sync service with only the phrase's
 //! key looks for a device of the atelier on this network. The first that
 //! proves the key tells which atelier it is, and `joining` takes it from

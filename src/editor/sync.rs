@@ -1,5 +1,5 @@
 //! Sync with the atelier's other devices on the local network (ADR 0083,
-//! 0106): the editor starts `atelier-sync`'s [`AtelierSync`] when the window
+//! 0110): the editor starts `atelier-sync`'s [`AtelierSync`] when the window
 //! opens, answers what it asks between two frames, tells it after each
 //! save, and shows the atelier's list of devices (ADR 0087): this device
 //! names itself there, and stops syncing once removed from it. Settings ›

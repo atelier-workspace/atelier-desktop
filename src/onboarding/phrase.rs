@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 use atelier_core::{KeyVault, NewAtelier, RECOVERY_PHRASE_WORD_COUNT};
 use gpui::{
     App, AsyncApp, ClipboardItem, Context, CursorStyle, Div, FontWeight, KeyDownEvent,
-    SharedString, Task, Window, div, prelude::*, px, svg,
+    SharedString, Window, div, prelude::*, px, svg,
 };
 use zeroize::Zeroizing;
 
 use super::Onboarding;
 use crate::arrival_screen::NEW_WORKSPACE_NAME;
-use crate::editor::{blink_opacity, until_next_fade};
+use crate::editor::CaretBlink;
 use crate::joining::JoinInto;
 use crate::key_screens::{PhraseTarget, button, sentence, title};
 use crate::startup::{self, Startup};
@@ -60,11 +60,7 @@ pub(super) struct Phrase {
     typed: [Zeroizing<String>; ASKED_WORD_COUNT],
     /// The field the keyboard writes in.
     active_field: usize,
-    /// When the keyboard or the mouse last moved the caret: its blink starts
-    /// over from solid.
-    last_activity: Instant,
-    /// Wakes the window when the caret's next fade starts.
-    blink_timer: Option<Task<()>>,
+    caret_blink: CaretBlink,
     /// Why the atelier couldn't be made.
     error: Option<SharedString>,
 }
@@ -79,16 +75,14 @@ impl Phrase {
             asked: random_places(),
             typed: Default::default(),
             active_field: 0,
-            last_activity: Instant::now(),
-            blink_timer: None,
+            caret_blink: CaretBlink::default(),
             error: None,
         }
     }
 
     /// Shows the caret solid again, as after any move.
     pub(super) fn wake_caret(&mut self) {
-        self.last_activity = Instant::now();
-        self.blink_timer = None;
+        self.caret_blink.restart(Instant::now());
     }
 
     /// Whether what was typed in field `field` is the word asked for.
@@ -132,23 +126,11 @@ impl Onboarding {
     /// How visible the caret is in this frame, asking for the next one the
     /// way the editor's caret does.
     pub(super) fn blink_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        let since_activity = self.phrase.last_activity.elapsed();
-        let wait = until_next_fade(since_activity);
-        if wait.is_zero() {
-            window.request_animation_frame();
-            self.phrase.blink_timer = None;
-        } else if self.phrase.blink_timer.is_none() {
-            self.phrase.blink_timer = Some(cx.spawn(async move |onboarding, cx| {
-                cx.background_executor().timer(wait).await;
-                onboarding
-                    .update(cx, |onboarding, cx| {
-                        onboarding.phrase.blink_timer = None;
-                        cx.notify();
-                    })
-                    .ok();
-            }));
-        }
-        blink_opacity(since_activity)
+        let find: fn(&mut Self) -> &mut CaretBlink =
+            |onboarding| &mut onboarding.phrase.caret_blink;
+        self.phrase
+            .caret_blink
+            .advance(Instant::now(), false, find, window, cx)
     }
 
     fn copy_words(&mut self, cx: &mut Context<Self>) {
@@ -208,7 +190,7 @@ impl Onboarding {
     }
 
     /// "Already use Atelier on another device?": asks for the phrase of the
-    /// atelier to join instead (ADR 0106), and closes the onboarding.
+    /// atelier to join instead (ADR 0110), and closes the onboarding.
     pub(super) fn join_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new_atelier) = self.phrase.new_atelier.take() else {
             return;

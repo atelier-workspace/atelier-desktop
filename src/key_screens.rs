@@ -48,7 +48,7 @@ pub enum PhraseTarget {
     RestoreBackup(Box<MissingDatabase>, PathBuf),
     /// Opening the atelier, whose key isn't on this computer.
     UnlockAtelier(Box<LockedAtelier>),
-    /// Joining the atelier another device has (ADR 0106).
+    /// Joining the atelier another device has (ADR 0110).
     Join(JoinInto),
     /// Checking a phrase against the atelier open in this editor.
     Check(WeakEntity<Editor>),

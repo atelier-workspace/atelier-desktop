@@ -1,5 +1,5 @@
 //! The window of an atelier with no workspace ready on this computer
-//! (ADR 0106): it just joined, and they are on their way; or all were
+//! (ADR 0110): it just joined, and they are on their way; or all were
 //! offloaded or deleted. It syncs, shows where each is, and opens the first
 //! that arrives. A workspace can be made or downloaded from here.
 

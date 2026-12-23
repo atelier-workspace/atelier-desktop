@@ -1,5 +1,5 @@
 //! The window that pairs this computer with a device of an atelier (ADR
-//! 0105, 0106): it lists the devices around that accept it, asks one, shows
+//! 0105, 0110): it lists the devices around that accept it, asks one, shows
 //! the digits both must show, and takes what that device gives once its
 //! user allowed it and this one said the digits match.
 //!

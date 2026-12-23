@@ -1,7 +1,7 @@
 //! Which workspace the app opens at launch, and where it lives on disk
 //! (ADR 0007 in the docs repository).
 //!
-//! - By default, the atelier of the app's data folder (ADR 0106),
+//! - By default, the atelier of the app's data folder (ADR 0110),
 //!   `~/Library/Application Support/Atelier/` on macOS, on the workspace
 //!   open last (`workspaces`). The first launch makes the atelier and a
 //!   workspace with the welcome pages. Only an official build uses that

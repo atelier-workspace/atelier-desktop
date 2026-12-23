@@ -1,5 +1,5 @@
 //! The menu on the workspace's name, at the bottom of the sidebar: the
-//! workspaces of the atelier, and "New workspace" (ADR 0106). One that isn't
+//! workspaces of the atelier, and "New workspace" (ADR 0110). One that isn't
 //! on this computer is downloaded by a click.
 //!
 //! Another workspace opens by restarting the app on it, which closes this

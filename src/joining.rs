@@ -1,4 +1,4 @@
-//! What joins another device's atelier (ADR 0106): a computer that has none
+//! What joins another device's atelier (ADR 0110): a computer that has none
 //! yet, or the one open in an editor, with its workspaces. Pairing
 //! (`pairing_join`) and the recovery phrase (`join_screen`) both end here,
 //! with the id and the key the other device gave.

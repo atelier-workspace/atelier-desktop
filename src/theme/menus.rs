@@ -17,6 +17,14 @@ pub const TOOLTIP_SHORTCUT_GAP: f32 = 8.;
 /// Width of a menu (Figma "Menu").
 pub const MENU_WIDTH: f32 = 230.;
 
+/// The `/` menu scrolls past this height.
+pub const SLASH_MENU_MAX_HEIGHT: f32 = 360.;
+/// With less room than this around its block, the `/` menu goes beside the
+/// line being typed instead.
+pub const SLASH_MENU_MIN_HEIGHT: f32 = 120.;
+/// Space between the `/` menu and its block.
+pub const SLASH_MENU_GAP: f32 = 4.;
+
 /// The width of the sync's panel: a device's name and when it was seen
 /// on one line.
 pub const SYNC_PANEL_WIDTH: f32 = 300.;

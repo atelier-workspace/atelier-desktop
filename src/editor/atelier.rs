@@ -1,4 +1,4 @@
-//! The atelier in the editor (ADR 0106): its workspaces, made, offloaded,
+//! The atelier in the editor (ADR 0110): its workspaces, made, offloaded,
 //! downloaded, deleted and put back; joining another atelier; its recovery
 //! phrase. Drawn by `workspace_switcher` (the sidebar's menu) and
 //! `atelier_settings`.

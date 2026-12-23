@@ -551,6 +551,7 @@ dependencies = [
  "block2 0.6.2",
  "emojis",
  "gpui",
+ "gpui_apple",
  "gpui_platform",
  "image",
  "latex-rust",
@@ -10001,7 +10002,6 @@ dependencies = [
 [[package]]
 name = "zed-font-kit"
 version = "0.14.1-zed"
-source = "git+https://github.com/zed-industries/font-kit?rev=94b0f28166665e8fd2f53ff6d268a14955c82269#94b0f28166665e8fd2f53ff6d268a14955c82269"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",

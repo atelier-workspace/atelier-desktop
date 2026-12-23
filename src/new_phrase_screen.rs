@@ -1,4 +1,4 @@
-//! The window that gives the atelier a new recovery phrase (ADR 0106 §10):
+//! The window that gives the atelier a new recovery phrase (ADR 0110 §10):
 //! what it changes and the 24 new words, then three of them asked back.
 //! Only after that check is the phrase changed: closed before, the window
 //! changes nothing.

@@ -1,4 +1,4 @@
-//! Settings › Workspaces and Settings › Encryption (ADR 0106): where each
+//! Settings › Workspaces and Settings › Encryption (ADR 0110): where each
 //! workspace of the atelier is, with "Offload", "Download", "Delete" and
 //! "Restore"; its recovery phrase, shown or checked. What they do is in
 //! `atelier`.

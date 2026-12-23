@@ -16,7 +16,8 @@ use gpui::{
 };
 
 use super::Editor;
-use super::page_palette::PaletteChoice;
+use super::cell_editing::OPTION_COLORS;
+use super::page_palette::{PaletteChoice, PalettePurpose};
 use super::test_support::{click, is_drawn, open_editor_on};
 use super::whiteboard_clipboard::tests::small_image;
 use super::whiteboard_pens::HandTool;
@@ -794,6 +795,33 @@ fn an_arrow_is_named_on_its_line(cx: &mut TestAppContext) {
     assert_eq!(last_element(&editor, cx).text(), Some("then"));
 }
 
+#[gpui::test]
+fn the_font_of_an_arrow_s_text_is_offered_once_it_has_some(cx: &mut TestAppContext) {
+    use atelier_core::BlockFont;
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("l");
+    let to = CanvasPoint::new(FREE.x + 216., FREE.y);
+    drag_canvas(&editor, FREE, to, Modifiers::none(), cx);
+    assert!(is_drawn("board-style-elbow", cx));
+    assert!(!is_drawn("board-style-mono", cx), "nothing to write yet");
+
+    let middle = on_screen(&editor, CanvasPoint::new(FREE.x + 108., FREE.y), cx);
+    double_click(middle, cx);
+    cx.simulate_input("then");
+    // Offered while the text is typed, which goes on.
+    click("board-style-mono", cx);
+    assert_eq!(typed_text(&editor, cx).as_deref(), Some("then"));
+    cx.simulate_keystrokes("enter");
+    let arrow = last_element(&editor, cx);
+    assert_eq!(arrow.text(), Some("then"));
+    assert_eq!(arrow.font(), Some(BlockFont::Mono));
+
+    click("board-style-serif", cx);
+    assert_eq!(last_element(&editor, cx).font(), Some(BlockFont::Serif));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(last_element(&editor, cx).font(), Some(BlockFont::Mono));
+}
+
 // --- Writing by hand ------------------------------------------------------------------
 
 #[gpui::test]
@@ -1438,6 +1466,62 @@ fn the_font_of_a_text_is_chosen_in_the_style_bar(cx: &mut TestAppContext) {
     assert_eq!(last_element(&editor, cx).font(), Some(BlockFont::Sans));
 }
 
+/// The text being typed on the board, `None` while none is.
+fn typed_text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<String> {
+    editor.read_with(cx, |editor, _| {
+        let editing = editor.pane.whiteboard.as_ref()?.text_editing.as_ref()?;
+        Some(editing.field.text().to_string())
+    })
+}
+
+#[gpui::test]
+fn the_style_of_a_text_can_be_chosen_before_writing_it(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let count = saved(&editor, cx).elements.len();
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    for button in ["board-style-huge", "board-style-mono", "board-color-3"] {
+        click(button, cx);
+        assert_eq!(typed_text(&editor, cx).as_deref(), Some(""), "{button}");
+        assert!(is_drawn("whiteboard-style-bar", cx), "{button}");
+    }
+    cx.simulate_input("Kyoto");
+    cx.simulate_keystrokes("escape");
+    let text = last_element(&editor, cx);
+    let ElementKind::Text(written) = &text.kind else {
+        panic!("a text");
+    };
+    assert_eq!(written.text, "Kyoto");
+    assert_eq!(written.size, atelier_core::BoardTextSize::Huge);
+    assert_eq!(written.font, atelier_core::BlockFont::Mono);
+    assert_eq!(text.color(), Some(OPTION_COLORS[3]));
+    // Placing, styling and writing it are one thing to undo.
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(saved(&editor, cx).elements.len(), count);
+}
+
+#[gpui::test]
+fn a_text_never_written_still_goes_away_after_its_style_was_chosen(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let count = saved(&editor, cx).elements.len();
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    click("board-style-large", cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(saved(&editor, cx).elements.len(), count);
+}
+
+#[gpui::test]
+fn the_style_of_a_text_changes_while_it_is_typed(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    cx.simulate_keystrokes("t");
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    cx.simulate_input("Kyo");
+    click("board-style-huge", cx);
+    cx.simulate_input("to");
+    assert_eq!(typed_text(&editor, cx).as_deref(), Some("Kyoto"));
+}
+
 #[gpui::test]
 fn a_line_parts_the_sizes_of_a_text_from_its_fonts(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);
@@ -1941,7 +2025,7 @@ fn what_goes_at_the_end_of_an_arrow_is_listed_by_group(cx: &mut TestAppContext) 
     let (editor, cx, _) = open_cities(cx);
     arrow_from_first_card(&editor, FREE, cx);
     for group in [
-        "palette-group-New document",
+        "palette-group-Documents",
         "palette-group-Text and notes",
         "palette-group-Shapes",
     ] {
@@ -1957,6 +2041,27 @@ fn what_goes_at_the_end_of_an_arrow_is_listed_by_group(cx: &mut TestAppContext) 
     cx.simulate_input("osak");
     assert!(is_drawn("palette-group-Existing documents", cx));
     assert!(!is_drawn("palette-group-Shapes", cx));
+}
+
+#[gpui::test]
+fn the_end_of_an_arrow_can_take_a_link_to_a_document(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    let arrow = arrow_from_first_card(&editor, FREE, cx);
+    cx.simulate_input("link");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let purpose = editor.page_palette.as_ref().map(|palette| palette.purpose);
+        assert_eq!(purpose, Some(PalettePurpose::LinkAtArrow(arrow)));
+    });
+    cx.simulate_input("notes");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let link = last_element(&editor, cx);
+    assert!(matches!(link.kind, ElementKind::Link(_)));
+    let board = saved(&editor, cx);
+    let connector = board.element(arrow).unwrap().connector().unwrap();
+    assert_eq!(connector.end.element(), Some(link.id));
 }
 
 #[gpui::test]
