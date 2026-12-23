@@ -59,6 +59,7 @@ mod update_atelier_button;
 mod updates;
 mod upgrade_screen;
 mod window_frame;
+mod workspaces;
 
 use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
@@ -261,6 +262,9 @@ fn open_editor_window_after_update(
                     }
                     if let Ok(tabs_file) = tabs_file::TabsFile::in_app_data_folder() {
                         editor.use_tabs_file(tabs_file, cx);
+                    }
+                    if let Some((workspaces, folder)) = startup::chosen_workspace() {
+                        editor.use_workspaces(workspaces, folder);
                     }
                     editor.start_backups(cx);
                     // After the preferences: they may turn it off.

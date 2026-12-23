@@ -47,6 +47,7 @@ use crate::sample;
 use crate::stress_databases::StressDatabases;
 use crate::stress_previews;
 use crate::stress_whiteboard;
+use crate::workspaces::Workspaces;
 
 /// What the app opens at launch.
 pub enum Startup {
@@ -439,24 +440,23 @@ fn unreadable_workspace(workspace: &mut Workspace) -> OpenFailure {
     }
 }
 
-/// The folder of the user's workspace: the one already in the app's data
-/// folder, or a new one (named after a fresh id) on first launch.
+/// The folder of the user's workspace to open at this launch (see
+/// [`Workspaces::folder_to_open`]).
 fn default_workspace_folder() -> Result<PathBuf, String> {
-    let workspaces = app_data_folder()?.join("workspaces");
-    if let Ok(entries) = std::fs::read_dir(&workspaces) {
-        let mut existing: Vec<PathBuf> = entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.is_dir())
-            .collect();
-        // One workspace for now (choosing among several comes later): the
-        // oldest, as ids sort by creation time.
-        existing.sort();
-        if let Some(folder) = existing.into_iter().next() {
-            return Ok(folder);
-        }
-    }
-    Ok(workspaces.join(DocumentId::new().0.to_string()))
+    let workspaces = Workspaces::in_data_folder(app_data_folder()?);
+    let folder = workspaces.folder_to_open();
+    // Set once, at launch: the editor window reads it later.
+    let _ = CHOSEN_WORKSPACE.set((workspaces, folder.clone()));
+    Ok(folder)
 }
+
+/// The app's workspaces and the folder opened, unless `--workspace` named
+/// one of its own.
+pub fn chosen_workspace() -> Option<(Workspaces, PathBuf)> {
+    CHOSEN_WORKSPACE.get().cloned()
+}
+
+static CHOSEN_WORKSPACE: OnceLock<(Workspaces, PathBuf)> = OnceLock::new();
 
 /// Where this build keeps its data (workspaces, backups, preferences): the
 /// folder each OS expects, named "Atelier" for the installed app (an

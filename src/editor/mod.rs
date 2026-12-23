@@ -210,6 +210,7 @@ mod whiteboard_ui_tests;
 mod whiteboard_view;
 mod whiteboard_zoom;
 mod workspace_name;
+mod workspace_switcher;
 
 pub(crate) use backups::backup_folder_of;
 pub(crate) use page_cover::read_image_file;
@@ -796,6 +797,8 @@ pub struct Editor {
     trash_panel_open: bool,
     /// Whether the sidebar's feedback menu is open (see `feedback`).
     feedback_menu_open: bool,
+    /// The workspaces of this computer, offered on the sidebar's name.
+    switcher: Option<workspace_switcher::Switcher>,
     /// A deletion for good waiting for the user's yes, if any.
     confirmation: Option<Confirmation>,
     /// The import running, if any (see `import_screen`).
@@ -1133,6 +1136,7 @@ impl Editor {
             notification_card: None,
             trash_panel_open: false,
             feedback_menu_open: false,
+            switcher: None,
             confirmation: None,
             import: None,
             backups: None,
@@ -2089,6 +2093,7 @@ impl Editor {
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
             || self.close_feedback_menu(cx)
+            || self.close_workspace_menu(cx)
             || self.clear_row_selection(cx)
         {
             return;
@@ -5112,6 +5117,7 @@ impl Render for Editor {
         let sidebar_is_in_use = self.settings_panel.is_some()
             || self.trash_panel_open
             || self.feedback_menu_open
+            || self.switcher.as_ref().is_some_and(|switcher| switcher.open)
             || self.page_menu.is_some()
             || self.sync.panel.is_some()
             || self.is_moving_a_page_with_the_palette()
