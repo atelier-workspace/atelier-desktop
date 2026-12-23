@@ -24,7 +24,7 @@ use crate::theme;
 const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(60);
 
 /// How many words the check asks for, each from its own part of the phrase.
-const ASKED_WORD_COUNT: usize = 3;
+pub(crate) const ASKED_WORD_COUNT: usize = 3;
 
 /// The questions of the first screen, and their answers.
 const EXPLANATIONS: [(&str, &str); 3] = [
@@ -104,10 +104,28 @@ impl Phrase {
 
 /// One place in each third of the phrase, different from one launch to the
 /// next. Not a secret: it only chooses which words are asked for.
-fn random_places() -> [usize; ASKED_WORD_COUNT] {
+pub(crate) fn random_places() -> [usize; ASKED_WORD_COUNT] {
     let part = RECOVERY_PHRASE_WORD_COUNT / ASKED_WORD_COUNT;
     let random = RandomState::new();
     std::array::from_fn(|field| field * part + random.hash_one(field) as usize % part)
+}
+
+/// Copies `words`, and empties the clipboard after [`CLIPBOARD_LIFETIME`] if
+/// it still holds them.
+pub(crate) fn copy_for_a_minute(words: &[&'static str], cx: &mut App) {
+    let words = Zeroizing::new(words.join(" "));
+    cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
+    // On the app, not on a window: it may be closed by then.
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        cx.background_executor().timer(CLIPBOARD_LIFETIME).await;
+        cx.update(|cx| {
+            let held = cx.read_from_clipboard().and_then(|item| item.text());
+            if held.as_deref() == Some(words.as_str()) {
+                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            }
+        });
+    })
+    .detach();
 }
 
 impl Onboarding {
@@ -133,24 +151,10 @@ impl Onboarding {
         blink_opacity(since_activity)
     }
 
-    /// Copies the words, and empties the clipboard later if it still holds
-    /// them.
     fn copy_words(&mut self, cx: &mut Context<Self>) {
-        let words = Zeroizing::new(self.phrase.words.join(" "));
-        cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
+        copy_for_a_minute(&self.phrase.words, cx);
         self.phrase.copied = true;
         cx.notify();
-        // On the app, not on this window: it may be closed by then.
-        App::spawn(cx, async move |cx: &mut AsyncApp| {
-            cx.background_executor().timer(CLIPBOARD_LIFETIME).await;
-            cx.update(|cx| {
-                let held = cx.read_from_clipboard().and_then(|item| item.text());
-                if held.as_deref() == Some(words.as_str()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                }
-            });
-        })
-        .detach();
     }
 
     /// Opens the print panel on the words.

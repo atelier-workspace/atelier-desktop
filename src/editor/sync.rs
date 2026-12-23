@@ -315,6 +315,7 @@ impl Editor {
                 self.sync.removed_here = true;
                 self.read_sync_devices();
             }
+            AtelierEvent::NewKey(new_key) => self.take_new_key(&new_key, cx),
             AtelierEvent::Failed(error) => log::error!("sync: {error}"),
             AtelierEvent::Service(event) => return self.take_service_event(event, cx),
         }
@@ -377,6 +378,7 @@ impl Editor {
             SyncEvent::Request { .. }
             | SyncEvent::ThisDeviceRemoved
             | SyncEvent::KeptElsewhere { .. }
+            | SyncEvent::NewKey { .. }
             | SyncEvent::WorkspaceFound { .. } => {}
         }
     }

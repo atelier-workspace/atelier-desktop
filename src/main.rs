@@ -42,6 +42,7 @@ mod key_screens;
 mod last_version;
 mod navigation;
 mod network;
+mod new_phrase_screen;
 mod newer_workspace_screen;
 mod onboarding;
 mod page_icons;
@@ -503,6 +504,24 @@ fn open_phrase_window(
 ) {
     let window = open_small_window(size(px(560.), px(420.)), cx, |_, cx| {
         cx.new(|cx| key_screens::UnlockScreen::new(target, vault, cx))
+    });
+    window
+        .update(cx, |screen, window, cx| {
+            let focus_handle = screen.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        })
+        .ok();
+}
+
+/// Opens the window that gives the atelier of `editor` a new recovery
+/// phrase, ready to type.
+fn open_new_phrase_window(
+    editor: gpui::WeakEntity<editor::Editor>,
+    phrase: atelier_core::RecoveryPhrase,
+    cx: &mut App,
+) {
+    let window = open_small_window(size(px(640.), px(480.)), cx, |_, cx| {
+        cx.new(|cx| new_phrase_screen::NewPhraseScreen::new(editor, phrase, cx))
     });
     window
         .update(cx, |screen, window, cx| {

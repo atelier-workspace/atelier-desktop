@@ -31,25 +31,30 @@ pub struct ArrivalScreen {
     _events: Task<()>,
 }
 
+/// Starts syncing `atelier`, or says why it can't.
+fn start_sync(atelier: &mut Atelier) -> (Option<AtelierSync>, Option<SharedString>) {
+    let started = AtelierSync::start(
+        atelier,
+        None,
+        &computer_name(),
+        startup::this_device_vault().as_mut(),
+        // The tests never touch the network.
+        cfg!(not(test)),
+        || {},
+    );
+    match started {
+        Ok(sync) => (Some(sync), None),
+        Err(error) => {
+            log::warn!("sync: {error}");
+            (None, Some(sentence(&error.to_string()).into()))
+        }
+    }
+}
+
 impl ArrivalScreen {
     /// A window that syncs `atelier` at once.
     pub fn new(mut atelier: Atelier, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // The tests never touch the network.
-        let started = AtelierSync::start(
-            &mut atelier,
-            None,
-            &computer_name(),
-            startup::this_device_vault().as_mut(),
-            cfg!(not(test)),
-            || {},
-        );
-        let (sync, error) = match started {
-            Ok(sync) => (Some(sync), None),
-            Err(error) => {
-                log::warn!("sync: {error}");
-                (None, Some(sentence(&error.to_string()).into()))
-            }
-        };
+        let (sync, error) = start_sync(&mut atelier);
         let events = cx.spawn_in(window, async move |screen, cx| {
             loop {
                 cx.background_executor().timer(EVENTS_EVERY).await;
@@ -74,10 +79,27 @@ impl ArrivalScreen {
             return;
         };
         while let Some(event) = sync.next_event(atelier, None) {
-            if let AtelierEvent::Failed(error) = event {
-                log::error!("sync: {error}");
-            }
             cx.notify();
+            match event {
+                AtelierEvent::NewKey(new_key) => {
+                    let mut vault = startup::this_device_vault();
+                    match atelier.take_new_key(&new_key, vault.as_mut()) {
+                        Ok(()) => log::info!("sync: the recovery phrase was changed"),
+                        Err(error) => {
+                            log::error!("sync: the new key couldn't be kept: {error}");
+                            // Given again at the next connection.
+                            continue;
+                        }
+                    }
+                    // It still has the former key.
+                    self.sync = None;
+                    let (sync, error) = start_sync(atelier);
+                    (self.sync, self.error) = (sync, error);
+                    return;
+                }
+                AtelierEvent::Failed(error) => log::error!("sync: {error}"),
+                _ => {}
+            }
         }
         if workspaces::to_open(atelier).is_some() {
             self.open(window, cx);

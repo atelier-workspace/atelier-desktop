@@ -116,6 +116,11 @@ impl Editor {
                 let target = PhraseTarget::Check(cx.entity().downgrade());
                 crate::open_phrase_window(target, crate::startup::this_device_vault(), cx);
             }));
+        let change = settings_button("settings-new-phrase", "Change…", cx)
+            .debug_selector(|| "settings-new-phrase".to_string())
+            .on_click(cx.listener(|editor, _, _, cx| editor.ask_for_new_phrase(cx)));
+        // A device removed would only change it for itself.
+        let can_change = system_authentication::IS_AVAILABLE && !self.sync.removed_here;
         Some(
             section("settings-encryption", "Encryption", cx)
                 .child(row("Recovery phrase".into(), detail.into(), cx).when(
@@ -131,6 +136,17 @@ impl Editor {
                     )
                     .child(check),
                 )
+                .when(can_change, |rows| {
+                    rows.child(
+                        row(
+                            "New recovery phrase".into(),
+                            "If someone may have seen the words, or after removing a lost device"
+                                .into(),
+                            cx,
+                        )
+                        .child(change),
+                    )
+                })
                 .into_any_element(),
         )
     }

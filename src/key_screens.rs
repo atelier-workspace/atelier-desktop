@@ -632,7 +632,7 @@ pub(crate) fn title(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-fn explanation(text: &'static str, cx: &gpui::App) -> impl IntoElement {
+pub(crate) fn explanation(text: &'static str, cx: &gpui::App) -> impl IntoElement {
     div().text_color(theme::palette(cx).text_muted).child(text)
 }
 

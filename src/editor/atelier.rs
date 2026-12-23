@@ -9,8 +9,8 @@
 use std::time::SystemTime;
 
 use atelier_core::{
-    Atelier, KeyVault, KeyringWorkspace, OpenedAtelier, RecoveryPhrase, StoreError, WorkspaceId,
-    WorkspaceKey, WorkspacePlace, open_atelier,
+    Atelier, KeyVault, KeyringWorkspace, NewKey, OpenedAtelier, RecoveryPhrase, StoreError,
+    WorkspaceId, WorkspaceKey, WorkspacePlace, open_atelier,
 };
 use gpui::Context;
 
@@ -404,6 +404,68 @@ impl Editor {
         cx.notify();
     }
 
+    /// "New recovery phrase": the system asks for the person first, then a
+    /// window shows the words.
+    pub(super) fn ask_for_new_phrase(&mut self, cx: &mut Context<Self>) {
+        let asked = crate::system_authentication::ask("change your recovery phrase", cx);
+        cx.spawn(async move |editor, cx| {
+            if !asked.await {
+                return;
+            }
+            cx.update(|cx| match RecoveryPhrase::generate() {
+                Ok(phrase) => crate::open_new_phrase_window(editor, phrase, cx),
+                Err(error) => log::error!("a phrase couldn't be drawn: {error}"),
+            });
+        })
+        .detach();
+    }
+
+    /// Makes `phrase`, kept and checked, the atelier's. The sync starts again
+    /// with the new key, and gives it to the other devices.
+    pub fn change_recovery_phrase(
+        &mut self,
+        phrase: &RecoveryPhrase,
+        vault: &mut dyn KeyVault,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.stop_sync();
+        let changed = match &mut self.atelier_state.atelier {
+            Some(atelier) => atelier
+                .change_phrase(phrase, vault)
+                .map_err(|error| error.to_string()),
+            None => Err("this workspace has no atelier".to_string()),
+        };
+        // The words shown may be the former ones.
+        self.atelier_state.shown_phrase = None;
+        self.start_sync(cx);
+        cx.notify();
+        changed
+    }
+
+    /// The phrase was changed on another device, which gave `new_key`.
+    pub(super) fn take_new_key(&mut self, new_key: &NewKey, cx: &mut Context<Self>) {
+        self.stop_sync();
+        let mut vault = startup::this_device_vault();
+        let taken = self
+            .atelier_state
+            .atelier
+            .as_mut()
+            .map(|atelier| atelier.take_new_key(new_key, vault.as_mut()));
+        match taken {
+            Some(Ok(())) => {
+                self.atelier_state.shown_phrase = None;
+                self.show_notice(
+                    "Your recovery phrase was changed on another device: the words you kept \
+                     before are of no use any more",
+                );
+            }
+            // Given again at the next connection.
+            Some(Err(error)) => log::error!("sync: the new key couldn't be kept: {error}"),
+            None => {}
+        }
+        self.start_sync(cx);
+    }
+
     /// Settings closes: the words go, and the first clicks are forgotten.
     pub(super) fn forget_atelier_settings(&mut self) {
         let state = &mut self.atelier_state;
@@ -556,6 +618,31 @@ mod tests {
             assert_eq!(editor.is_recovery_phrase(&phrase), Ok(true));
             editor.close_settings(cx);
             assert!(editor.atelier_state.shown_phrase.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_phrase_changed_elsewhere_is_taken_and_said(cx: &mut TestAppContext) {
+        let (_data, editor, _, cx) = open_home(cx);
+        // Another device of the same atelier, where the phrase was changed.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut vault = test_vault(elsewhere.path());
+        let given = editor.read_with(cx, |editor, _| {
+            let atelier = editor.atelier_state.atelier.as_ref().unwrap();
+            atelier.keyring().key_to_give().unwrap().unwrap()
+        });
+        let OpenedAtelier::New(new) = open_atelier(elsewhere.path(), &mut vault).unwrap() else {
+            panic!("an empty folder has no atelier");
+        };
+        let mut other = new.join(given.0, given.1, &mut vault).unwrap();
+        let phrase = RecoveryPhrase::generate().unwrap();
+        other.change_phrase(&phrase, &mut vault).unwrap();
+        let new_key = other.new_key().unwrap().unwrap();
+
+        editor.update(cx, |editor, cx| {
+            editor.take_new_key(&new_key, cx);
+            assert_eq!(editor.is_recovery_phrase(&phrase), Ok(true));
+            assert_eq!(names(editor), ["Home", "Work"]);
         });
     }
 

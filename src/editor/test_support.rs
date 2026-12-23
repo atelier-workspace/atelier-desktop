@@ -41,7 +41,7 @@ pub(super) fn open_editor<'test>(
 
 /// Opens an editor on `page_id` of `workspace`, focused, with the app's
 /// shortcuts and the cursor at `caret`.
-pub(super) fn open_editor_on(
+pub(crate) fn open_editor_on(
     cx: &mut TestAppContext,
     workspace: Workspace,
     page_id: DocumentId,
@@ -64,7 +64,7 @@ pub(super) fn test_vault(data_folder: &Path) -> InsecureFileKeyVault {
 }
 
 /// A new atelier in `data_folder`, without a workspace.
-pub(super) fn new_atelier(data_folder: &Path) -> Atelier {
+pub(crate) fn new_atelier(data_folder: &Path) -> Atelier {
     let mut vault = test_vault(data_folder);
     let Ok(OpenedAtelier::New(mut new)) = open_atelier(data_folder, &mut vault) else {
         panic!("an empty folder has no atelier");
@@ -93,7 +93,7 @@ pub(super) fn sync_off_network(editor: &mut Editor, mut atelier: Atelier) {
 /// Clicks the middle of the element tagged `selector` (`debug_selector`),
 /// once everything pending has run. Panics when it isn't drawn, which
 /// makes the test fail with its name.
-pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(crate) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
     let bounds = cx
         .debug_bounds(selector)
@@ -103,7 +103,7 @@ pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
 
 /// Whether the element tagged `selector` (`debug_selector`) is on screen,
 /// once everything pending has run.
-pub(super) fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+pub(crate) fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.run_until_parked();
     cx.debug_bounds(selector).is_some()
 }
