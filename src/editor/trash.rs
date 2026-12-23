@@ -725,7 +725,7 @@ pub(super) fn time_ago(trashed_at: u64, now: u64) -> String {
 }
 
 /// Now, in seconds since 1970 (as the core dates the trash).
-pub(super) fn seconds_since_1970() -> u64 {
+pub(crate) fn seconds_since_1970() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())

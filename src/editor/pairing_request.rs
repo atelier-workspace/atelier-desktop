@@ -1,4 +1,4 @@
-//! The window shown when a device without the workspace asks for it: its
+//! The window shown when another device asks to join the atelier: its
 //! name, the code it must show too, "Allow" and "Refuse".
 //!
 //! Only a click allows: Enter does not answer, since the window may appear
@@ -12,13 +12,15 @@ use super::Editor;
 use crate::{theme, window_frame};
 
 impl Editor {
-    /// Gives the workspace to the device asking for it.
+    /// Gives the atelier to the device asking to join it.
     pub(super) fn allow_pairing(&mut self, cx: &mut Context<Self>) {
         let Some(request) = self.sync.pairing.take() else {
             return;
         };
-        if let Err(error) = request.allow(&self.workspace) {
-            log::warn!("sync: the workspace couldn't be given: {error}");
+        if let Some(atelier) = &self.atelier_state.atelier
+            && let Err(error) = request.allow(atelier.keyring())
+        {
+            log::warn!("sync: the atelier couldn't be given: {error}");
         }
         cx.notify();
     }
@@ -81,7 +83,7 @@ impl Editor {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(16.))
                                 .child(format!(
-                                    "“{}” asks to join this workspace",
+                                    "“{}” asks to join this atelier",
                                     request.device_name
                                 )),
                         )
@@ -99,7 +101,7 @@ impl Editor {
                                 .text_size(px(14.))
                                 .text_color(theme::palette(cx).text_muted)
                                 .child(
-                                    "Allow it only if it shows the same code. It will get every document of this workspace.",
+                                    "Allow it only if it shows the same code. It will get every workspace of this atelier.",
                                 ),
                         )
                         .child(
@@ -134,17 +136,19 @@ impl Editor {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use atelier_core::{Caret, MemoryKeyVault, OpenedFolder, open_workspace_folder};
-    use atelier_sync::{DeviceAddress, PairingEvent, PairingSearch, SyncConfig, SyncService};
+    use atelier_core::Caret;
+    use atelier_sync::{DeviceAddress, PairingEvent, PairingSearch};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use crate::editor::Editor;
-    use crate::editor::test_support::{click, is_drawn, open_editor_on};
+    use crate::editor::test_support::{
+        click, is_drawn, new_atelier, open_editor_on, sync_off_network,
+    };
 
     const PATIENCE: Duration = Duration::from_secs(20);
 
-    /// An editor syncing a workspace on disk, and an "iPad" that just asked
-    /// for it: its search, and the code it shows.
+    /// An editor syncing its atelier, and an "iPad" that just asked to join
+    /// it: its search, and the code it shows.
     fn asked<'cx>(
         folder: &tempfile::TempDir,
         cx: &'cx mut TestAppContext,
@@ -154,29 +158,22 @@ mod tests {
         PairingSearch,
         String,
     ) {
-        let mut vault = MemoryKeyVault::default();
-        let OpenedFolder::New(mut new) = open_workspace_folder(folder.path(), &mut vault).unwrap()
-        else {
-            panic!("a new folder creates a workspace");
-        };
-        let mut workspace = new.create(&mut vault).unwrap();
+        let mut atelier = new_atelier(folder.path());
+        let mut workspace = atelier.create_workspace("Garden").unwrap();
         let page = workspace.create_page("Garden");
         workspace.save_changes().unwrap();
-        // Not announced: the test says where the computer is.
-        let config = SyncConfig::for_workspace(&workspace, &mut vault, false)
-            .unwrap()
-            .unwrap();
-        let service = SyncService::start(config).unwrap();
-        service.accept_pairing(Some("Computer"));
-        let announcement = service.announcement();
-        let computer = DeviceAddress::announced(
-            &announcement.name,
-            [([127, 0, 0, 1], announcement.port).into()],
-        )
-        .unwrap();
-
         let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
-        editor.update(cx, |editor, _| editor.sync.service = Some(service));
+        // Not announced: the test says where the computer is.
+        let computer = editor.update(cx, |editor, _| {
+            sync_off_network(editor, atelier);
+            let sync = editor.sync.service.as_ref().unwrap();
+            let announcement = sync.announcement().unwrap();
+            DeviceAddress::announced(
+                &announcement.name,
+                [([127, 0, 0, 1], announcement.port).into()],
+            )
+            .unwrap()
+        });
         let search = PairingSearch::start(false, || {}).unwrap();
         search.found(&computer);
         let Some(PairingEvent::Found { device, .. }) = search.wait_event(PATIENCE) else {
@@ -203,9 +200,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_device_asking_is_shown_with_its_code_and_allow_gives_the_workspace(
-        cx: &mut TestAppContext,
-    ) {
+    fn a_device_asking_is_shown_with_its_code_and_allow_gives_the_atelier(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let (editor, cx, search, code) = asked(&folder, cx);
         assert!(is_drawn("pairing-request", cx));

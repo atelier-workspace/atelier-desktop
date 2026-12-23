@@ -79,6 +79,8 @@
 //! - `whiteboard_view`: a whiteboard shown in the window: its canvas, its
 //!   cards, its title and its toolbar (ADR 0025).
 
+mod atelier;
+mod atelier_settings;
 mod backups;
 mod block_drag;
 mod block_flash;
@@ -215,6 +217,7 @@ mod workspace_switcher;
 pub(crate) use backups::backup_folder_of;
 pub(crate) use page_cover::read_image_file;
 pub(crate) use sync::computer_name;
+pub(crate) use trash::seconds_since_1970;
 
 use std::{
     cell::{Cell, RefCell},
@@ -798,8 +801,8 @@ pub struct Editor {
     trash_panel_open: bool,
     /// Whether the sidebar's feedback menu is open (see `feedback`).
     feedback_menu_open: bool,
-    /// The workspaces of this computer, offered on the sidebar's name.
-    switcher: Option<workspace_switcher::Switcher>,
+    /// The atelier the open workspace belongs to (see `atelier`).
+    atelier_state: atelier::AtelierState,
     /// A deletion for good waiting for the user's yes, if any.
     confirmation: Option<Confirmation>,
     /// The import running, if any (see `import_screen`).
@@ -1137,7 +1140,7 @@ impl Editor {
             notification_card: None,
             trash_panel_open: false,
             feedback_menu_open: false,
-            switcher: None,
+            atelier_state: Default::default(),
             confirmation: None,
             import: None,
             backups: None,
@@ -1355,6 +1358,7 @@ impl Editor {
         }
         // The workspace is closed: a confirmed restore can replace it.
         self.restore_after_closing();
+        self.finish_after_closing();
     }
 
     /// Saves every change now (after the timer, when changing page). If saving fails, the changes stay in memory and the next
@@ -5118,7 +5122,7 @@ impl Render for Editor {
         let sidebar_is_in_use = self.settings_panel.is_some()
             || self.trash_panel_open
             || self.feedback_menu_open
-            || self.switcher.as_ref().is_some_and(|switcher| switcher.open)
+            || self.atelier_state.menu_open
             || self.page_menu.is_some()
             || self.sync.panel.is_some()
             || self.is_moving_a_page_with_the_palette()

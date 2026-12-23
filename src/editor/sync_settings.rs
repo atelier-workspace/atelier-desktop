@@ -1,9 +1,9 @@
 //! Settings › Sync (ADR 0087): the switch, this device's name, the
-//! workspace's other devices with "Remove". The sync itself is in
+//! atelier's other devices with "Remove", and joining another atelier. The sync itself is in
 //! `sync`; its icon and panel in `sync_panel`.
 
+use crate::joining::JoinInto;
 use crate::key_screens::button;
-use crate::pairing_join::PairingPurpose;
 use atelier_core::{SyncDevice, SyncDeviceId, SyncPacketError};
 use atelier_sync::{DeviceId, Refusal};
 use gpui::{AnyElement, Context, CursorStyle, Hsla, IntoElement, div, prelude::*, px};
@@ -17,11 +17,16 @@ use crate::theme;
 impl Editor {
     /// Opens the Settings panel on its Sync section.
     pub(super) fn open_sync_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_on("Sync", cx);
+    }
+
+    /// Opens the Settings panel on the section called `section`.
+    pub(super) fn open_settings_on(&mut self, section: &str, cx: &mut Context<Self>) {
         if self.settings_panel.is_none() {
             self.toggle_settings(cx);
         }
         if let Some(panel) = &mut self.settings_panel {
-            panel.search_field = TextField::all_selected("Sync");
+            panel.search_field = TextField::all_selected(section);
             panel.focus = SettingsFocus::Search;
         }
         cx.notify();
@@ -38,7 +43,7 @@ impl Editor {
     }
 
     /// Settings › Sync: on or off on this device, what it does now, its
-    /// name and the workspace's other devices.
+    /// name and the atelier's other devices.
     pub(super) fn render_sync_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = cx.entity();
         let status = self.sync_status();
@@ -57,7 +62,7 @@ impl Editor {
             .child(div().child("Sync"))
             .child(choice_row(
                 "Sync on this network",
-                "Find this workspace's other devices on this network and exchange changes with them",
+                "Find your other devices on this network and keep your workspaces the same on all of them",
                 [("On", true), ("Off", false)],
                 self.sync.on,
                 "settings-sync-on",
@@ -70,24 +75,78 @@ impl Editor {
                 div().text_size(px(12.)).text_color(muted).child(line)
             }))
             .when(self.sync.on && self.sync.removed_here, |rows| {
-                rows.child(
-                    div().flex().child(
-                        button("settings-sync-rejoin", "Ask to sync again", false, cx).on_click(
-                            cx.listener(|_, _, _, cx| {
-                                crate::open_pairing_window(
-                                    PairingPurpose::Rejoin(cx.entity().downgrade()),
-                                    crate::startup::this_device_vault(),
-                                    cx,
-                                );
-                            }),
-                        ),
-                    ),
-                )
+                rows.child(div().flex().child(
+                    button("settings-sync-rejoin", "Ask to sync again", false, cx)
+                        .on_click(cx.listener(|editor, _, _, cx| editor.open_pairing(cx))),
+                ))
             })
             .when(shows_devices && !self.sync.removed_here, |rows| {
                 rows.children(self.render_this_device_row(cx))
                     .children(self.render_other_device_rows(cx))
+                    .child(self.render_join_row(cx))
             })
+    }
+
+    /// Opens the window that asks a device of an atelier to join it.
+    fn open_pairing(&mut self, cx: &mut Context<Self>) {
+        self.atelier_state.confirming_join = false;
+        let into = JoinInto::Open(cx.entity().downgrade());
+        crate::open_pairing_window(into, crate::startup::this_device_vault(), cx);
+    }
+
+    /// "Join another atelier": a second click confirms, once what it changes
+    /// was said.
+    fn render_join_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let confirming = self.atelier_state.confirming_join;
+        let has_other_devices = self
+            .sync
+            .listed
+            .iter()
+            .any(|device| Some(device.id) != self.sync.this_device && !device.removed);
+        let detail = match (confirming, has_other_devices) {
+            (false, _) => "For devices that each started on their own",
+            (true, false) => {
+                "The workspaces of this computer go to the other atelier's devices, and theirs \
+                 come here. Its recovery phrase replaces yours. Atelier then restarts."
+            }
+            (true, true) => {
+                "The workspaces of this computer go to the other atelier's devices, and theirs \
+                 come here. Its recovery phrase replaces yours. The devices above stay in this \
+                 atelier, without this computer, until they join the other one too. Atelier then \
+                 restarts."
+            }
+        };
+        let label = if confirming {
+            "Continue"
+        } else {
+            "Join another atelier…"
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().flex_1().min_w_0().child("Other atelier").child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::palette(cx).text_muted)
+                        .child(detail),
+                ),
+            )
+            .child(
+                super::settings::settings_button("settings-join-atelier", label, cx)
+                    .debug_selector(|| "settings-join-atelier".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        if editor.atelier_state.confirming_join {
+                            editor.open_pairing(cx);
+                        } else {
+                            editor.atelier_state.confirming_join = true;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
     }
 
     /// This device's name, changed by a click on it.
@@ -143,7 +202,7 @@ impl Editor {
         )
     }
 
-    /// The workspace's other devices, each with "Remove"; the removed ones
+    /// The atelier's other devices, each with "Remove"; the removed ones
     /// on one line.
     fn render_other_device_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let others: Vec<&SyncDevice> = self
@@ -231,7 +290,7 @@ impl Editor {
             )
         };
         let detail = if confirming {
-            "It will stop syncing with this workspace. It keeps what it has."
+            "It will stop syncing with your other devices. It keeps what it has."
         } else if connected {
             "Connected"
         } else {
@@ -266,7 +325,7 @@ impl Editor {
         }
         if self.sync.removed_here {
             return vec![
-                "This device was removed from this workspace: it keeps what it has, \
+                "This device was removed from this atelier: it keeps what it has, \
                  but doesn't sync any more."
                     .to_string(),
             ];
@@ -279,7 +338,7 @@ impl Editor {
         }
         let mut lines = Vec::new();
         if self.sync.devices.is_empty() {
-            lines.push("No other device of this workspace found on this network yet.".to_string());
+            lines.push("None of your other devices found on this network yet.".to_string());
         }
         if let Some((device, refusal)) = &self.sync.refused {
             lines.push(refusal_line(*device, refusal));
@@ -304,8 +363,7 @@ fn device_index(device: SyncDeviceId) -> usize {
 
 /// Whether a refusal is worth telling the user: one that asks them to
 /// do something (update Atelier) or explains a device left out. A device
-/// of another workspace is not: another Atelier nearby (the user's other
-/// workspace, a neighbour's) is the usual case, and nothing to fix.
+/// of another atelier is not: one nearby (a neighbour's) is the usual case, and nothing to fix.
 pub(super) fn needs_the_user(refusal: &Refusal) -> bool {
     !matches!(
         refusal,
@@ -317,7 +375,7 @@ pub(super) fn needs_the_user(refusal: &Refusal) -> bool {
 fn refusal_line(device: DeviceId, refusal: &Refusal) -> String {
     match refusal {
         Refusal::NotThisWorkspace | Refusal::Packet(SyncPacketError::NotThisWorkspace) => {
-            format!("{device} belongs to another workspace: it isn't synced with.")
+            format!("{device} belongs to another atelier: it isn't synced with.")
         }
         Refusal::OtherProtocol
         | Refusal::Packet(SyncPacketError::NewerFormat(_))
@@ -329,7 +387,7 @@ fn refusal_line(device: DeviceId, refusal: &Refusal) -> String {
         }
         Refusal::Packet(_) => format!("{device} sent changes that couldn't be read."),
         Refusal::Removed => {
-            format!("{device} was removed from this workspace: it isn't synced with.")
+            format!("{device} was removed from this atelier: it isn't synced with.")
         }
     }
 }
@@ -342,7 +400,7 @@ mod tests {
     use gpui::TestAppContext;
 
     #[test]
-    fn a_device_of_another_workspace_is_not_worth_telling() {
+    fn a_device_of_another_atelier_is_not_worth_telling() {
         assert!(!needs_the_user(&Refusal::NotThisWorkspace));
         assert!(!needs_the_user(&Refusal::Packet(
             SyncPacketError::NotThisWorkspace

@@ -1,182 +1,27 @@
 //! The menu on the workspace's name, at the bottom of the sidebar: the
-//! workspaces of this computer, and "Add a workspace…" (ADR 0104).
+//! workspaces of the atelier, and "New workspace" (ADR 0106). One that isn't
+//! on this computer is downloaded by a click.
 //!
 //! Another workspace opens by restarting the app on it, which closes this
-//! one the way quitting does.
+//! one the way quitting does. What the menu does is in `atelier`.
 
-use std::path::{Path, PathBuf};
-
-use atelier_core::WorkspaceSummary;
+use atelier_core::WorkspacePlace;
 use gpui::{Context, IntoElement, MouseButton, MouseDownEvent, deferred, div, prelude::*, px};
 
 use super::Editor;
 use super::menu::{self, Shortcut};
 use super::sidebar::sidebar_icon;
-use super::workspace_name::DEFAULT_WORKSPACE_NAME;
-use crate::key_screens::button;
 use crate::theme;
-use crate::workspaces::Workspaces;
-
-/// Restarts the app, which closes the workspace the way quitting does.
-// The app restarts for real, using neither; the tests only note the request.
-#[allow(unused_variables)]
-fn restart(switcher: &mut Switcher, cx: &mut Context<Editor>) {
-    #[cfg(not(test))]
-    cx.restart();
-    #[cfg(test)]
-    {
-        switcher.restarted = true;
-    }
-}
-
-/// The workspaces the switcher offers.
-pub(super) struct Switcher {
-    workspaces: Workspaces,
-    /// The folder of the one open.
-    current: PathBuf,
-    /// Those held, read as the menu opens.
-    listed: Vec<WorkspaceSummary>,
-    pub(super) open: bool,
-    /// "Remove" was clicked once in Settings, and waits for the second.
-    confirming_removal: bool,
-    /// The app was asked to restart: the tests don't restart it.
-    #[cfg(test)]
-    restarted: bool,
-}
 
 impl Editor {
-    /// Offers the other workspaces of `workspaces` from the sidebar; the one
-    /// in `folder` is open. Without it (tests, `--workspace`), the sidebar
-    /// only shows the name.
-    pub fn use_workspaces(&mut self, workspaces: Workspaces, folder: PathBuf) {
-        if let Err(error) = workspaces.remember(&folder) {
-            log::warn!("the open workspace couldn't be remembered: {error}");
-        }
-        self.switcher = Some(Switcher {
-            workspaces,
-            current: folder,
-            listed: Vec::new(),
-            open: false,
-            confirming_removal: false,
-            #[cfg(test)]
-            restarted: false,
-        });
-    }
-
-    fn toggle_workspace_menu(&mut self, cx: &mut Context<Self>) {
-        let mut vault = crate::startup::this_device_vault();
-        let Some(switcher) = &mut self.switcher else {
-            return;
-        };
-        switcher.open = !switcher.open;
-        if switcher.open {
-            switcher.listed = switcher.workspaces.list(vault.as_mut());
-        }
-        cx.notify();
-    }
-
     /// Escape or a click outside closes the menu. Returns `false` when it
     /// wasn't open.
     pub(super) fn close_workspace_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        match &mut self.switcher {
-            Some(switcher) if switcher.open => {
-                switcher.open = false;
-                cx.notify();
-                true
-            }
-            _ => false,
+        let was_open = std::mem::take(&mut self.atelier_state.menu_open);
+        if was_open {
+            cx.notify();
         }
-    }
-
-    /// Restarts on the workspace in `folder`, or on a new one to make.
-    fn restart_on(&mut self, folder: Option<&Path>, cx: &mut Context<Self>) {
-        self.close_workspace_menu(cx);
-        let Some(switcher) = &mut self.switcher else {
-            return;
-        };
-        let folder = folder.map_or_else(|| switcher.workspaces.new_folder(), Path::to_path_buf);
-        if folder == switcher.current {
-            return;
-        }
-        if let Err(error) = switcher.workspaces.open_next(&folder) {
-            log::error!("the workspace couldn't be chosen: {error}");
-            return;
-        }
-        restart(switcher, cx);
-    }
-
-    /// Forgets a first click on "Remove", as Settings closes.
-    pub(super) fn forget_workspace_removal(&mut self) {
-        if let Some(switcher) = &mut self.switcher {
-            switcher.confirming_removal = false;
-        }
-    }
-
-    /// "Remove" in Settings: the second click takes the open workspace off
-    /// this computer, by restarting.
-    fn remove_this_workspace(&mut self, cx: &mut Context<Self>) {
-        let Some(switcher) = &mut self.switcher else {
-            return;
-        };
-        cx.notify();
-        if !switcher.confirming_removal {
-            switcher.confirming_removal = true;
-            return;
-        }
-        if let Err(error) = switcher.workspaces.remove_at_next_launch(&switcher.current) {
-            log::error!("the workspace couldn't be removed: {error}");
-            return;
-        }
-        restart(switcher, cx);
-    }
-
-    /// The row of Settings that takes this workspace off the computer, with
-    /// what would be lost.
-    pub(super) fn render_remove_workspace_row(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let switcher = self.switcher.as_ref()?;
-        let has_other_devices = self
-            .sync
-            .listed
-            .iter()
-            .any(|device| Some(device.id) != self.sync.this_device && !device.removed);
-        let warning = if has_other_devices {
-            "Deletes its pages from this computer. The other devices keep theirs; the backups \
-             made here stay."
-        } else {
-            "This may be the only copy: only a backup made here, with the 24 words, brings it \
-             back."
-        };
-        let label = if switcher.confirming_removal {
-            "Click again to remove"
-        } else {
-            "Remove from this computer"
-        };
-        let colour = theme::palette(cx).danger;
-        Some(
-            div()
-                .mt(px(12.))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::palette(cx).text_muted)
-                        .child(warning),
-                )
-                .child(
-                    div().flex().child(
-                        button("settings-remove-workspace", label, false, cx)
-                            .text_color(colour)
-                            .on_click(
-                                cx.listener(|editor, _, _, cx| editor.remove_this_workspace(cx)),
-                            ),
-                    ),
-                ),
-        )
+        was_open
     }
 
     /// The button right of the workspace's name, with its menu above it.
@@ -184,7 +29,7 @@ impl Editor {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let switcher = self.switcher.as_ref()?;
+        self.atelier_state.atelier.as_ref()?;
         Some(
             div()
                 .id("workspace-switcher")
@@ -212,47 +57,52 @@ impl Editor {
                         }
                         cx.stop_propagation();
                         window.focus(&editor.focus_handle, cx);
-                        editor.toggle_workspace_menu(cx);
+                        editor.atelier_state.menu_open = !editor.atelier_state.menu_open;
+                        cx.notify();
                     },
                 ))
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .when(switcher.open, |button| {
+                .when(self.atelier_state.menu_open, |button| {
                     button.child(
-                        div().absolute().bottom(px(24.)).right_0().child(
-                            deferred(self.render_workspace_menu(switcher, cx)).with_priority(1),
-                        ),
+                        div()
+                            .absolute()
+                            .bottom(px(24.))
+                            .right_0()
+                            .child(deferred(self.render_workspace_menu(cx)).with_priority(1)),
                     )
                 }),
         )
     }
 
-    fn render_workspace_menu(
-        &self,
-        switcher: &Switcher,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let workspaces = switcher.listed.iter().enumerate().map(|(index, summary)| {
-            let is_current = summary.folder == switcher.current;
-            let name = match &summary.contents {
-                Some(contents) if !contents.name.is_empty() => contents.name.clone(),
-                _ => DEFAULT_WORKSPACE_NAME.to_string(),
+    fn render_workspace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut shown = self.shown_workspaces();
+        shown.retain(|workspace| !matches!(workspace.place, WorkspacePlace::Deleted(_)));
+        let count = shown.len();
+        let workspaces = shown.into_iter().enumerate().map(|(index, workspace)| {
+            let icon = match workspace.place {
+                _ if workspace.is_open => Some("icons/check.svg"),
+                WorkspacePlace::Elsewhere => Some("icons/download.svg"),
+                WorkspacePlace::Downloading => Some("icons/cloud-sync.svg"),
+                WorkspacePlace::Here | WorkspacePlace::Deleted(_) => None,
             };
-            let mark = div()
-                .size(px(theme::MENU_ICON_SIZE))
-                .when(is_current, |mark| {
-                    mark.child(sidebar_icon(
-                        "icons/check.svg",
-                        theme::MENU_ICON_SIZE,
-                        theme::palette(cx).icon,
-                    ))
-                });
-            let folder = summary.folder.clone();
+            let mark =
+                div()
+                    .size(px(theme::MENU_ICON_SIZE))
+                    .children(icon.map(|icon| {
+                        sidebar_icon(icon, theme::MENU_ICON_SIZE, theme::palette(cx).icon)
+                    }));
+            let hint = match workspace.place {
+                WorkspacePlace::Elsewhere => Shortcut::Hint("Download"),
+                WorkspacePlace::Downloading => Shortcut::Hint("Downloading…"),
+                WorkspacePlace::Here | WorkspacePlace::Deleted(_) => Shortcut::None,
+            };
+            let id = workspace.id;
             self.with_menu_hover(
-                menu::button_with_icon(("workspace", index), mark, name, Shortcut::None, cx)
+                menu::button_with_icon(("workspace", index), mark, workspace.name, hint, cx)
                     .debug_selector(move || format!("workspace-{index}"))
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         cx.stop_propagation();
-                        editor.restart_on(Some(&folder), cx);
+                        editor.choose_workspace(id, cx);
                     })),
                 ("workspace-menu", index),
                 cx,
@@ -263,16 +113,33 @@ impl Editor {
             menu::button(
                 "workspace-add",
                 "icons/plus.svg",
-                "Add a workspace…",
+                "New workspace",
                 Shortcut::None,
                 cx,
             )
             .debug_selector(|| "workspace-add".to_string())
             .on_click(cx.listener(|editor, _, _, cx| {
                 cx.stop_propagation();
-                editor.restart_on(None, cx);
+                editor.add_workspace(cx);
             })),
-            ("workspace-menu", switcher.listed.len()),
+            ("workspace-menu", count),
+            cx,
+        );
+        let manage = self.with_menu_hover(
+            menu::button(
+                "workspace-manage",
+                "icons/sliders-horizontal.svg",
+                "Manage workspaces…",
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "workspace-manage".to_string())
+            .on_click(cx.listener(|editor, _, _, cx| {
+                cx.stop_propagation();
+                editor.close_workspace_menu(cx);
+                editor.open_settings_on("Workspaces", cx);
+            })),
+            ("workspace-menu", count + 1),
             cx,
         );
         let panel = menu::panel("workspace-menu", cx)
@@ -283,67 +150,7 @@ impl Editor {
             .child(self.popover_layers(cx))
             .child(menu::group().children(workspaces))
             .child(menu::separator(cx))
-            .child(menu::group().child(add));
+            .child(menu::group().child(add).child(manage));
         menu::fade_in("workspace-menu-fade", panel)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use atelier_core::{Caret, Workspace};
-    use gpui::TestAppContext;
-
-    use crate::editor::test_support::{click, is_drawn, open_editor_on};
-    use crate::workspaces::Workspaces;
-
-    #[gpui::test]
-    fn removing_the_workspace_takes_a_second_click(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let workspaces = Workspaces::in_data_folder(data.path());
-        let open = workspaces.new_folder();
-        std::fs::create_dir_all(&open).unwrap();
-        let mut workspace = Workspace::new();
-        let page = workspace.create_page("Today");
-        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
-        editor.update(cx, |editor, cx| {
-            editor.use_workspaces(workspaces.clone(), open.clone());
-            editor.remove_this_workspace(cx);
-        });
-        editor.read_with(cx, |editor, _| {
-            assert!(!editor.switcher.as_ref().unwrap().restarted);
-        });
-
-        editor.update(cx, |editor, cx| editor.remove_this_workspace(cx));
-
-        editor.read_with(cx, |editor, _| {
-            assert!(editor.switcher.as_ref().unwrap().restarted);
-        });
-        assert!(data.path().join("remove-workspace.txt").exists());
-    }
-
-    #[gpui::test]
-    fn the_menu_adds_a_workspace_by_restarting_on_a_new_folder(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let workspaces = Workspaces::in_data_folder(data.path());
-        let open = workspaces.new_folder();
-        std::fs::create_dir_all(&open).unwrap();
-        let mut workspace = Workspace::new();
-        let page = workspace.create_page("Today");
-        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
-        editor.update(cx, |editor, cx| {
-            editor.use_workspaces(workspaces.clone(), open.clone());
-            cx.notify();
-        });
-        cx.run_until_parked();
-
-        click("workspace-switcher", cx);
-        assert!(is_drawn("workspace-menu", cx));
-        click("workspace-add", cx);
-
-        editor.read_with(cx, |editor, _| {
-            assert!(editor.switcher.as_ref().unwrap().restarted);
-        });
-        assert_ne!(workspaces.folder_to_open(), open);
-        assert_eq!(workspaces.folder_to_open(), open);
     }
 }

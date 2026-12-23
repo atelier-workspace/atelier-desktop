@@ -1,4 +1,4 @@
-//! The first launch of a new workspace: a small window that stays above the
+//! The first launch on a computer without an atelier: a small window that stays above the
 //! others and takes the user through a few screens before the editor opens.
 //!
 //! - [`OnboardingStep`]: the screens, in the order they are shown;
@@ -9,28 +9,28 @@
 //! - `phrase`: the recovery phrase, explained, shown and checked;
 //! - `print`: its words sent to the printer (macOS).
 //!
-//! The last screens are those of the recovery phrase (`phrase`). Nothing of
-//! the workspace is written before its words were checked: only then is it
-//! created and opened in the editor.
+//! The last screens are those of the recovery phrase (`phrase`). Nothing is
+//! written before its words were checked: only then are the atelier and its
+//! first workspace made, and opened in the editor.
+//!
+//! On a computer whose workspaces were made before ateliers (ADR 0106), only
+//! the phrase's screens show: it replaces theirs.
 
 mod appearance;
 mod import;
-mod phrase;
+pub(crate) mod phrase;
 #[cfg(any(target_os = "macos", test))]
 mod print;
 
-use std::path::PathBuf;
-
-use atelier_core::{KeyVault, NewWorkspace};
+use atelier_core::{KeyVault, NewAtelier};
 use gpui::{Context, FocusHandle, Window, div, img, prelude::*, px};
 
 use crate::editor::full_background;
+use crate::joining::JoinInto;
 use crate::key_screens::{button, screen_frame, title};
-use crate::pairing_join::PairingPurpose;
 use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, Appearance, TintChoice};
 use crate::window_frame;
-use crate::workspaces::Workspaces;
 use import::ImportChoice;
 use phrase::Phrase;
 
@@ -38,15 +38,15 @@ use phrase::Phrase;
 const WELCOME_TEXT: &str = "Your pages, databases and whiteboards, kept on this computer and \
     encrypted. No account, and nothing to sign up to.";
 
-/// The link of the first screen for a workspace that already exists on
-/// another device (ADR 0086).
-const JOIN_LABEL: &str = "Already use Atelier on another computer? Join its workspace";
+/// The link of the first screen for an atelier that already exists on another
+/// device (ADR 0106).
+const JOIN_LABEL: &str = "Already use Atelier on another device? Join it";
 
-/// The first screen's texts when another workspace is added to those of
-/// this computer (ADR 0104).
-const ADD_TEXT: &str = "A new workspace, kept apart from the others, with its own recovery \
-    phrase.";
-const ADD_JOIN_LABEL: &str = "Or join a workspace that another computer has";
+/// The first screen of a computer whose workspaces were made before ateliers.
+const ADOPT_TITLE: &str = "One recovery phrase for everything";
+const ADOPT_TEXT: &str = "Your workspaces and your devices now belong to one atelier, with a \
+    single recovery phrase in place of one per workspace. Your pages don't change, and the \
+    former phrases still open the backups made until now.";
 
 /// Puts the onboarding window above the others, so that it is seen at
 /// launch. Call it once the window is open, while it is the only one.
@@ -121,11 +121,10 @@ impl OnboardingStep {
         Self::PhraseCheck,
     ];
 
-    /// The screens of an added workspace: the look of this computer is
-    /// chosen already.
-    const ADDED: [Self; 5] = [
+    /// The screens of a computer that already has workspaces: only their new
+    /// phrase is new.
+    const ADOPTING: [Self; 4] = [
         Self::Welcome,
-        Self::Import,
         Self::PhraseExplanation,
         Self::PhraseWords,
         Self::PhraseCheck,
@@ -173,79 +172,57 @@ pub struct Onboarding {
     /// Where the chosen look is kept; without one it only lasts until the
     /// app closes.
     preferences_file: Option<PreferencesFile>,
-    /// When a workspace is added: those of this computer, and the folder of
-    /// the one to go back to.
-    added: Option<(Workspaces, PathBuf)>,
+    /// Whether this computer already has workspaces, made before ateliers.
+    adopts: bool,
     /// Whether the devices around were already offered, after the welcome.
     nearby_offered: bool,
 }
 
 impl Onboarding {
-    /// The onboarding of `new_workspace`. It ends by creating it, its key
-    /// going into `vault`, and opening the editor.
+    /// The onboarding of `new_atelier`. It ends by making it, its key going
+    /// into `vault`, and opening the editor.
     pub fn new(
-        new_workspace: Box<NewWorkspace>,
+        new_atelier: Box<NewAtelier>,
         vault: Box<dyn KeyVault>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             step: OnboardingStep::Welcome,
-            phrase: Phrase::new(new_workspace, vault),
+            adopts: new_atelier.has_workspaces(),
+            phrase: Phrase::new(new_atelier, vault),
             import: ImportChoice::default(),
             focus_handle: cx.focus_handle(),
             preferences_file: None,
             used: false,
-            added: None,
             nearby_offered: false,
         }
     }
 
-    /// Makes this the onboarding of a workspace added to `workspaces`:
-    /// "Cancel" goes back to the one in `previous`.
-    pub fn add_to(&mut self, workspaces: Workspaces, previous: PathBuf) {
-        self.added = Some((workspaces, previous));
-    }
-
     /// Starts at the screen after the welcome: the user looked for their
-    /// devices and chose a new workspace.
+    /// devices and chose to start from nothing.
     pub fn skip_nearby(&mut self) {
         self.nearby_offered = true;
         self.step = self.steps()[1];
     }
 
-    /// "Get started" first looks for a device that has a workspace to join
+    /// "Get started" first looks for a device whose atelier can be joined
     /// (`pairing_join`), in its own window.
     fn offer_nearby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(new_workspace) = self.phrase.new_workspace.take() else {
+        let Some(new_atelier) = self.phrase.new_atelier.take() else {
             return;
         };
         let vault = std::mem::replace(&mut self.phrase.vault, crate::startup::this_device_vault());
-        crate::open_pairing_window(PairingPurpose::Join(Some(new_workspace)), vault, cx);
+        crate::open_pairing_window(JoinInto::New(Some(new_atelier)), vault, cx);
         window.remove_window();
     }
 
     /// The screens of this onboarding, in order.
     fn steps(&self) -> &'static [OnboardingStep] {
-        if self.added.is_some() {
-            &OnboardingStep::ADDED
+        if self.adopts {
+            &OnboardingStep::ADOPTING
         } else {
             &OnboardingStep::ALL
         }
-    }
-
-    /// "Cancel": restarts on the workspace that was open.
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        let Some((workspaces, previous)) = &self.added else {
-            return;
-        };
-        if let Err(error) = workspaces.open_next(previous) {
-            log::error!("the previous workspace couldn't be chosen: {error}");
-            return;
-        }
-        #[cfg(not(test))]
-        cx.restart();
-        #[cfg(test)]
-        cx.notify();
     }
 
     /// The first click or key: from then on the window stacks like any other.
@@ -308,7 +285,7 @@ impl Onboarding {
         }
         match self.step.next_in(self.steps()) {
             Some(step) => self.show(Some(step), window, cx),
-            None => self.create_workspace(window, cx),
+            None => self.create_atelier(window, cx),
         }
     }
 
@@ -323,16 +300,16 @@ impl Onboarding {
             .max_w(px(460.))
             .text_center()
             .child(img("app-icon/atelier.svg").size(px(theme::ONBOARDING_ICON_SIZE)))
-            .child(title(if self.added.is_some() {
-                "Add a workspace"
+            .child(title(if self.adopts {
+                ADOPT_TITLE
             } else {
                 "Welcome to Atelier"
             }))
             .child(
                 div()
                     .text_color(theme::palette(cx).text_muted)
-                    .child(if self.added.is_some() {
-                        ADD_TEXT
+                    .child(if self.adopts {
+                        ADOPT_TEXT
                     } else {
                         WELCOME_TEXT
                     }),
@@ -346,11 +323,7 @@ impl Onboarding {
                     .text_color(theme::palette(cx).accent)
                     .cursor_pointer()
                     .hover(|style| style.underline())
-                    .child(if self.added.is_some() {
-                        ADD_JOIN_LABEL
-                    } else {
-                        JOIN_LABEL
-                    })
+                    .child(JOIN_LABEL)
                     .on_click(cx.listener(|onboarding, _, window, cx| {
                         onboarding.join_instead(window, cx);
                     })),
@@ -385,23 +358,13 @@ impl Onboarding {
             .flex()
             .items_center()
             .justify_between()
-            .child(
-                side()
-                    .when(previous.is_some(), |side| {
-                        side.child(button("onboarding-back", "Back", false, cx).on_click(
-                            cx.listener(move |onboarding, _, window, cx| {
-                                onboarding.show(previous, window, cx)
-                            }),
-                        ))
-                    })
-                    .when(previous.is_none() && self.added.is_some(), |side| {
-                        side.child(
-                            button("onboarding-cancel", "Cancel", false, cx).on_click(
-                                cx.listener(|onboarding, _, _, cx| onboarding.cancel(cx)),
-                            ),
-                        )
-                    }),
-            )
+            .child(side().when(previous.is_some(), |side| {
+                side.child(
+                    button("onboarding-back", "Back", false, cx).on_click(cx.listener(
+                        move |onboarding, _, window, cx| onboarding.show(previous, window, cx),
+                    )),
+                )
+            }))
             .child(div().flex().gap(px(6.)).children(dots))
             .child(
                 side().justify_end().child(
@@ -476,7 +439,7 @@ impl Render for Onboarding {
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{MemoryKeyVault, OpenedFolder, open_workspace_folder};
+    use atelier_core::{MemoryKeyVault, OpenedAtelier, open_atelier};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -492,12 +455,11 @@ mod tests {
     ) {
         let root = tempfile::tempdir().expect("a temporary folder");
         let mut vault = MemoryKeyVault::default();
-        let Ok(OpenedFolder::New(new_workspace)) = open_workspace_folder(root.path(), &mut vault)
-        else {
-            panic!("an empty folder is new");
+        let Ok(OpenedAtelier::New(new_atelier)) = open_atelier(root.path(), &mut vault) else {
+            panic!("an empty folder has no atelier");
         };
-        let (view, cx) = cx
-            .add_window_view(|_, cx| Onboarding::new(Box::new(new_workspace), Box::new(vault), cx));
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Onboarding::new(Box::new(new_atelier), Box::new(vault), cx));
         // The offer of nearby devices has its own test.
         view.update(cx, |onboarding, _| onboarding.nearby_offered = true);
         cx.run_until_parked();
@@ -521,7 +483,13 @@ mod tests {
             })
             .count();
         assert_eq!(pairing_windows, 1);
-        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
+        assert!(!is_made(&root));
+    }
+
+    /// Whether an atelier was written in `root`.
+    fn is_made(root: &tempfile::TempDir) -> bool {
+        let keyring = root.path().join("atelier");
+        keyring.join(atelier_core::KEYS_FILE_NAME).exists()
     }
 
     fn onboarding(cx: &mut TestAppContext) -> &mut VisualTestContext {
@@ -547,24 +515,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_added_workspace_can_be_cancelled_and_keeps_the_look(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().expect("a temporary folder");
-        let workspaces = Workspaces::in_data_folder(data.path());
-        let previous = workspaces.new_folder();
-        let (root, onboarding, cx) = new_onboarding(cx);
+    fn a_computer_with_workspaces_only_gets_their_new_phrase(cx: &mut TestAppContext) {
+        let (_root, onboarding, cx) = new_onboarding(cx);
         onboarding.update(cx, |onboarding, cx| {
-            onboarding.add_to(workspaces.clone(), previous.clone());
+            onboarding.adopts = true;
             cx.notify();
         });
         cx.run_until_parked();
 
         click("onboarding-next", cx);
-        assert!(cx.debug_bounds("onboarding-import").is_some());
-        click("onboarding-back", cx);
-        click("onboarding-cancel", cx);
 
-        assert_eq!(workspaces.folder_to_open(), previous);
-        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
+        assert!(cx.debug_bounds("onboarding-explanation").is_some());
     }
 
     #[gpui::test]
@@ -576,13 +537,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_welcome_screen_offers_to_join_a_workspace_instead(cx: &mut TestAppContext) {
+    fn the_welcome_screen_offers_to_join_instead(cx: &mut TestAppContext) {
         let (root, onboarding, cx) = new_onboarding(cx);
         click("onboarding-join", cx);
 
         // The empty folder goes to the phrase window, which joins.
         assert!(onboarding.read_with(cx, |onboarding, _| {
-            onboarding.phrase.new_workspace.is_none()
+            onboarding.phrase.new_atelier.is_none()
         }));
         let phrase_windows = cx
             .windows()
@@ -595,7 +556,7 @@ mod tests {
             .count();
         assert_eq!(phrase_windows, 1);
         // Nothing was written: the folder still waits for a workspace.
-        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
+        assert!(!is_made(&root));
     }
 
     /// Every screen after the welcome, by the name of its content.
@@ -647,7 +608,7 @@ mod tests {
         // The last button does nothing: no workspace is written.
         click("onboarding-next", cx);
         assert!(cx.debug_bounds("onboarding-check").is_some());
-        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
+        assert!(!is_made(&root));
         for _ in 0.."wrong".len() {
             cx.simulate_keystrokes("backspace");
         }

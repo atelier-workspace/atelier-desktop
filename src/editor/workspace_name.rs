@@ -40,6 +40,7 @@ impl Editor {
             return false;
         };
         self.workspace.rename_workspace(field.text());
+        self.share_workspace_name();
         cx.notify();
         true
     }

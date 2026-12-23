@@ -58,7 +58,9 @@ enum SettingsSection {
     Export,
     Backups,
     LinkedImages,
+    Workspaces,
     Sync,
+    Encryption,
     Updates,
     About,
 }
@@ -79,7 +81,13 @@ impl SettingsSection {
             SettingsSection::LinkedImages => {
                 "Linked images web load keep full size copies original"
             }
-            SettingsSection::Sync => "Sync devices network computer other share",
+            SettingsSection::Workspaces => {
+                "Workspaces workspace offload download delete restore remove space atelier"
+            }
+            SettingsSection::Sync => "Sync devices network computer other share join atelier",
+            SettingsSection::Encryption => {
+                "Encryption recovery phrase words key password check atelier"
+            }
             SettingsSection::Updates => "Updates update version automatic release",
             SettingsSection::About => "About version Atelier workspace format",
         }
@@ -224,7 +232,7 @@ impl Editor {
         if self.settings_panel.take().is_none() {
             return false;
         }
-        self.forget_workspace_removal();
+        self.forget_atelier_settings();
         cx.notify();
         true
     }
@@ -312,7 +320,9 @@ impl Editor {
             SettingsSection::Export,
             SettingsSection::Backups,
             SettingsSection::LinkedImages,
+            SettingsSection::Workspaces,
             SettingsSection::Sync,
+            SettingsSection::Encryption,
             SettingsSection::Updates,
             SettingsSection::About,
         ]
@@ -388,9 +398,14 @@ impl Editor {
             .when(show(SettingsSection::LinkedImages), |rows| {
                 rows.child(self.render_linked_image_rows(cx))
             })
+            .when(show(SettingsSection::Workspaces), |rows| {
+                rows.children(self.render_workspaces_rows(cx))
+            })
             .when(show(SettingsSection::Sync), |rows| {
                 rows.child(self.render_sync_rows(cx))
-                    .children(self.render_remove_workspace_row(cx))
+            })
+            .when(show(SettingsSection::Encryption), |rows| {
+                rows.children(self.render_encryption_rows(cx))
             })
             .when(show(SettingsSection::Updates), |rows| {
                 rows.children(self.render_updates_rows(cx))

@@ -1,7 +1,7 @@
 //! The sync's icon in the sidebar's footer, and the panel it opens
 //! (ADR 0088): where the sync stands at a glance (synced, syncing,
 //! looking for devices, a problem), then in detail: this device, the
-//! workspace's other devices, and what went between them lately.
+//! atelier's other devices, and what went between them lately.
 
 use atelier_sync::{DeviceId, Direction};
 use gpui::{AnyElement, ClickEvent, Context, CursorStyle, Hsla, IntoElement, div, prelude::*, px};
@@ -29,7 +29,7 @@ pub(super) enum SyncState {
     Synced,
     /// Changes or a file are on their way, or just went.
     Syncing,
-    /// Running, with no other device of the workspace around: it keeps
+    /// Running, with no other device of the atelier around: it keeps
     /// looking.
     Looking,
     /// Something the user should know: sync couldn't start, this device
@@ -57,7 +57,7 @@ impl Editor {
             return None;
         }
         if self.sync.removed_here {
-            return Some((SyncState::Issue, "Removed from this workspace".to_string()));
+            return Some((SyncState::Issue, "Removed from this atelier".to_string()));
         }
         if self.sync.problem.is_some() {
             return Some((SyncState::Issue, "Sync couldn't start".to_string()));
@@ -255,7 +255,7 @@ impl Editor {
         let issue = self
             .sync_status()
             .into_iter()
-            .filter(|status| !status.starts_with("No other device"))
+            .filter(|status| !status.starts_with("None of your other"))
             .map(|status| {
                 div()
                     .w_full()
@@ -430,26 +430,15 @@ mod tests {
         assert_eq!(size_in_words(1_400_000), "1.4 MB");
     }
 
-    /// A sync service on this computer only, for a device id.
-    fn service() -> atelier_sync::SyncService {
-        let key = atelier_core::WorkspaceKey::from_bytes(&[7; atelier_core::KEY_LENGTH]).unwrap();
-        atelier_sync::SyncService::start(atelier_sync::SyncConfig {
-            keys: atelier_core::SyncKeys::new(&key),
-            device_secret: atelier_core::DeviceSyncSecret::from_bytes(&[1; 32]).unwrap(),
-            local_network: false,
-            role: atelier_sync::SyncRole::Member(atelier_core::WorkspaceId::new()),
-        })
-        .unwrap()
-    }
-
     #[gpui::test]
     fn a_transfer_shows_as_syncing_then_ticked(cx: &mut TestAppContext) {
         let (editor, cx) = open_garden(cx);
+        let data = tempfile::tempdir().unwrap();
         editor.update(cx, |editor, _| {
-            let service = service();
+            sync_off_network(editor, new_atelier(data.path()));
+            let sync = editor.sync.service.as_ref().unwrap();
             // Its own id stands for another device here.
-            let other = service.device();
-            editor.sync.service = Some(service);
+            let other = sync.service().unwrap().device();
             assert_eq!(
                 editor.sync_state().map(|(state, _)| state),
                 Some(SyncState::Looking)
@@ -462,6 +451,7 @@ mod tests {
 
             let garden = editor.pane.shown_page;
             let transfer = atelier_sync::Transfer {
+                workspace: atelier_core::WorkspaceId::new(),
                 direction: Direction::Received,
                 what: atelier_sync::Transferred::Changes {
                     documents: vec![garden],
@@ -509,7 +499,7 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(
                 editor.sync_state(),
-                Some((SyncState::Issue, "Removed from this workspace".to_string()))
+                Some((SyncState::Issue, "Removed from this atelier".to_string()))
             );
         });
         cx.run_until_parked();

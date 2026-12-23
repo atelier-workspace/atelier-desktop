@@ -27,14 +27,17 @@
 //! next to this one).
 
 mod app_log;
+mod arrival_screen;
 mod assets;
 mod build_kind;
 mod commands;
 mod editor;
 mod fonts;
 mod haptics;
+mod held_atelier;
 mod icon_search;
 mod join_screen;
+mod joining;
 mod key_screens;
 mod last_version;
 mod navigation;
@@ -52,6 +55,7 @@ mod stress_databases;
 mod stress_previews;
 mod stress_whiteboard;
 mod system_accent;
+mod system_authentication;
 mod tablet_input;
 mod tabs;
 mod tabs_file;
@@ -62,7 +66,7 @@ mod upgrade_screen;
 mod window_frame;
 mod workspaces;
 
-use atelier_core::{DocumentId, Workspace};
+use atelier_core::{Atelier, DocumentId, Workspace};
 use editor::Editor;
 use gpui::{
     App, Bounds, Context, Focusable, FontWeight, Menu, MenuItem, QuitMode, Render, SharedString,
@@ -90,7 +94,7 @@ fn main() {
         None => eprintln!("no home folder: the log is only written to the terminal"),
     }
     log::info!("Atelier {} starts", crate::build_kind::APP_VERSION);
-    let startup = startup::open_from_args();
+    let (startup, atelier) = startup::open_from_args();
 
     // Everything below runs once the app has launched. The program ends when
     // the user quits (Cmd+Q, or closing the last window).
@@ -136,66 +140,73 @@ fn main() {
                 items: vec![MenuItem::action("Quit Atelier", Quit)],
                 disabled: false,
             }]);
-            match startup {
-                Startup::Ready(workspace, start_page) => {
-                    open_editor_window(*workspace, start_page, cx);
-                }
-                Startup::Onboarding(new_workspace, vault) => {
-                    open_onboarding_window(new_workspace, vault, cx);
-                }
-                Startup::Join(new_workspace, vault) => {
-                    open_phrase_window(
-                        key_screens::PhraseTarget::Join(Some(new_workspace)),
-                        vault,
-                        cx,
-                    );
-                }
-                Startup::WaitingForPages(workspace, vault) => {
-                    open_join_window(join_screen::JoinStart::Receive(workspace), vault, cx);
-                }
-                Startup::AskPhrase(locked, vault) => {
-                    open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
-                }
-                Startup::DatabaseMissing(missing, vault) => {
-                    open_small_window(size(px(600.), px(320.)), cx, |_, cx| {
-                        cx.new(|_| key_screens::MissingDatabaseScreen::new(missing, vault))
-                    });
-                }
-                Startup::WrongDatabase(folder) => open_message_window(
-                    "This folder holds another workspace's pages",
-                    "The pages file (workspace.db) in this workspace folder belongs to another workspace than its keys file. Put this workspace's own pages back, or keep each pages file with its own keys file. Nothing was changed.",
-                    Some(folder),
-                    cx,
-                ),
-                Startup::NeedsUpgrade(pending) => open_upgrade_window(pending, cx),
-                Startup::Newer(newer) => open_newer_workspace_window(newer, cx),
-                Startup::SimulatedNewer(workspace, start_page) => {
-                    open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
-                        cx.new(|cx| {
-                            newer_workspace_screen::NewerWorkspaceScreen::simulated(
-                                workspace, start_page, cx,
-                            )
-                        })
-                    });
-                }
-                Startup::SimulatedUpdate(workspace, start_page, simulation) => {
-                    open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
-                        cx.new(|cx| {
-                            upgrade_screen::UpgradeScreen::simulated(
-                                workspace, start_page, simulation, window, cx,
-                            )
-                        })
-                    });
-                }
-                Startup::AlreadyOpen => open_message_window(
-                    "Atelier is already open",
-                    "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
-                    None,
-                    cx,
-                ),
-                Startup::Failed(failure) => open_failure_window(failure, cx),
-            }
+            show_startup(startup, atelier, cx);
         });
+}
+
+/// Opens the window of `startup`. `atelier` is the one of its workspace, that
+/// the editor takes once it opens.
+fn show_startup(startup: Startup, atelier: Option<Atelier>, cx: &mut App) {
+    if let Some(atelier) = atelier {
+        held_atelier::hold(atelier, cx);
+    }
+    match startup {
+        Startup::Ready(workspace, start_page) => {
+            open_editor_window(*workspace, start_page, cx);
+        }
+        Startup::Onboarding(new_atelier, vault) => {
+            open_onboarding(new_atelier, vault, false, cx);
+        }
+        Startup::UnlockAtelier(locked, vault) => {
+            open_phrase_window(key_screens::PhraseTarget::UnlockAtelier(locked), vault, cx);
+        }
+        Startup::NoWorkspace(atelier) => {
+            open_small_window(size(px(560.), px(400.)), cx, |window, cx| {
+                cx.new(|cx| arrival_screen::ArrivalScreen::new(*atelier, window, cx))
+            });
+        }
+        Startup::AskPhrase(locked, vault) => {
+            open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
+        }
+        Startup::DatabaseMissing(missing, vault) => {
+            open_small_window(size(px(600.), px(320.)), cx, |_, cx| {
+                cx.new(|_| key_screens::MissingDatabaseScreen::new(missing, vault))
+            });
+        }
+        Startup::WrongDatabase(folder) => open_message_window(
+            "This folder holds another workspace's pages",
+            "The pages file (workspace.db) in this workspace folder belongs to another workspace than its keys file. Put this workspace's own pages back, or keep each pages file with its own keys file. Nothing was changed.",
+            Some(folder),
+            cx,
+        ),
+        Startup::NeedsUpgrade(pending) => open_upgrade_window(pending, cx),
+        Startup::Newer(newer) => open_newer_workspace_window(newer, cx),
+        Startup::SimulatedNewer(workspace, start_page) => {
+            open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
+                cx.new(|cx| {
+                    newer_workspace_screen::NewerWorkspaceScreen::simulated(
+                        workspace, start_page, cx,
+                    )
+                })
+            });
+        }
+        Startup::SimulatedUpdate(workspace, start_page, simulation) => {
+            open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
+                cx.new(|cx| {
+                    upgrade_screen::UpgradeScreen::simulated(
+                        workspace, start_page, simulation, window, cx,
+                    )
+                })
+            });
+        }
+        Startup::AlreadyOpen => open_message_window(
+            "Atelier is already open",
+            "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
+            None,
+            cx,
+        ),
+        Startup::Failed(failure) => open_failure_window(failure, cx),
+    }
 }
 
 /// Opens the main window, showing `start_page` of `workspace`, with the
@@ -216,7 +227,20 @@ fn open_editor_window_after_update(
     previous_version: Option<String>,
     cx: &mut App,
 ) -> gpui::WindowHandle<Editor> {
-    startup::use_this_device_peer_id(&mut workspace, startup::this_device_vault().as_mut());
+    let atelier = held_atelier::take(cx);
+    let mut vault = startup::this_device_vault();
+    match atelier
+        .as_ref()
+        .map(|atelier| atelier.vault(vault.as_mut()))
+    {
+        Some(Ok(mut vault)) => {
+            startup::use_this_device_peer_id(&mut workspace, &mut vault);
+        }
+        Some(Err(error)) => log::warn!("the atelier's keys couldn't be read: {error}"),
+        None => {
+            startup::use_this_device_peer_id(&mut workspace, vault.as_mut());
+        }
+    }
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let window = cx
         .open_window(
@@ -264,8 +288,8 @@ fn open_editor_window_after_update(
                     if let Ok(tabs_file) = tabs_file::TabsFile::in_app_data_folder() {
                         editor.use_tabs_file(tabs_file, cx);
                     }
-                    if let Some((workspaces, folder)) = startup::chosen_workspace() {
-                        editor.use_workspaces(workspaces, folder);
+                    if let Some(atelier) = atelier {
+                        editor.use_atelier(atelier);
                     }
                     editor.start_backups(cx);
                     // After the preferences: they may turn it off.
@@ -307,28 +331,11 @@ fn updated_from() -> Option<String> {
     file.record_launch(crate::build_kind::APP_VERSION)
 }
 
-/// Opens the onboarding of a new workspace (see `onboarding`), in a window
-/// that stays above the others.
-fn open_onboarding_window(
-    new_workspace: Box<atelier_core::NewWorkspace>,
-    vault: Box<dyn atelier_core::KeyVault>,
-    cx: &mut App,
-) {
-    open_onboarding(new_workspace, vault, false, cx);
-}
-
-/// The onboarding after the devices around were offered: it goes on to the
-/// screen after the welcome.
-fn open_onboarding_past_nearby(
-    new_workspace: Box<atelier_core::NewWorkspace>,
-    vault: Box<dyn atelier_core::KeyVault>,
-    cx: &mut App,
-) {
-    open_onboarding(new_workspace, vault, true, cx);
-}
-
+/// Opens the onboarding of a computer without an atelier (see `onboarding`),
+/// in a window that stays above the others: after the welcome if the devices
+/// around were already offered (`past_nearby`).
 fn open_onboarding(
-    new_workspace: Box<atelier_core::NewWorkspace>,
+    new_atelier: Box<atelier_core::NewAtelier>,
     vault: Box<dyn atelier_core::KeyVault>,
     past_nearby: bool,
     cx: &mut App,
@@ -338,12 +345,7 @@ fn open_onboarding(
         cx.new(|cx| {
             // The "System" tint follows an accent changed meanwhile.
             system_accent::follow(window, cx);
-            let mut onboarding = onboarding::Onboarding::new(new_workspace, vault, cx);
-            if let Some((workspaces, folder)) = startup::chosen_workspace()
-                && let Some(previous) = workspaces.open_before(&folder)
-            {
-                onboarding.add_to(workspaces, previous);
-            }
+            let mut onboarding = onboarding::Onboarding::new(new_atelier, vault, cx);
             if past_nearby {
                 onboarding.skip_nearby();
             }
@@ -360,12 +362,12 @@ fn open_onboarding(
 /// Opens the window that pairs this computer with another device (see
 /// `pairing_join`).
 fn open_pairing_window(
-    purpose: pairing_join::PairingPurpose,
+    into: joining::JoinInto,
     vault: Box<dyn atelier_core::KeyVault>,
     cx: &mut App,
 ) {
     open_small_window(size(px(560.), px(440.)), cx, |_, cx| {
-        cx.new(|cx| pairing_join::PairingScreen::new(purpose, vault, cx))
+        cx.new(|cx| pairing_join::PairingScreen::new(into, vault, cx))
     });
 }
 
@@ -510,29 +512,16 @@ fn open_phrase_window(
         .ok();
 }
 
-/// Opens the window of a device joining a workspace (see `join_screen`),
-/// or says why it can't look for the other devices.
+/// Opens the window that looks for the atelier of `key` (see `join_screen`).
 fn open_join_window(
-    start: join_screen::JoinStart,
-    mut vault: Box<dyn atelier_core::KeyVault>,
+    into: joining::JoinInto,
+    key: atelier_core::WorkspaceKey,
+    vault: Box<dyn atelier_core::KeyVault>,
     cx: &mut App,
 ) {
-    match start.start(vault.as_mut()) {
-        Ok(state) => {
-            open_small_window(size(px(560.), px(360.)), cx, |window, cx| {
-                cx.new(|cx| join_screen::JoinScreen::new(state, vault, window, cx))
-            });
-        }
-        Err(error) => open_message_window(
-            "Atelier can't look for your other devices",
-            format!(
-                "{} Nothing was changed: open Atelier again to try once more.",
-                key_screens::sentence(&error)
-            ),
-            None,
-            cx,
-        ),
-    }
+    open_small_window(size(px(560.), px(360.)), cx, |window, cx| {
+        cx.new(|cx| join_screen::JoinScreen::new(into, key, vault, window, cx))
+    });
 }
 
 /// The content of the message window.

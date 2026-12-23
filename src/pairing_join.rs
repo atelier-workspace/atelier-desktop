@@ -1,34 +1,24 @@
-//! The window that pairs this computer with a device of a workspace
-//! (ADR 0105): it lists the devices around that accept it, asks one, shows
+//! The window that pairs this computer with a device of an atelier (ADR
+//! 0105, 0106): it lists the devices around that accept it, asks one, shows
 //! the digits both must show, and takes what that device gives once its
 //! user allowed it and this one said the digits match.
 //!
-//! It serves a workspace to join, in an empty folder, and a device removed
-//! from its workspace asking to sync again.
+//! What was given goes to `joining`: to a computer without an atelier, or to
+//! the one open here.
 
 use std::time::Duration;
 
-use atelier_core::{KeyVault, NewWorkspace, WorkspaceId};
+use atelier_core::KeyVault;
 use atelier_sync::{DeviceId, PairingEvent, PairingGrant, PairingSearch};
-use gpui::{
-    App, Context, IntoElement, Render, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
-};
+use gpui::{Context, IntoElement, Render, SharedString, Task, Window, div, prelude::*, px};
 
-use crate::editor::{Editor, computer_name};
-use crate::join_screen::JoinStart;
+use crate::editor::computer_name;
+use crate::joining::JoinInto;
 use crate::key_screens::{PhraseTarget, button, screen_frame, sentence, title};
 use crate::{startup, theme, window_frame};
 
 /// How often the search's events are read.
 const EVENTS_EVERY: Duration = Duration::from_millis(100);
-
-/// What the pairing is for.
-pub enum PairingPurpose {
-    /// Join a workspace in this empty folder. `None` once it was taken.
-    Join(Option<Box<NewWorkspace>>),
-    /// Let the workspace open in this editor sync again.
-    Rejoin(WeakEntity<Editor>),
-}
 
 /// Where the pairing stands.
 #[derive(Debug, Default)]
@@ -53,7 +43,7 @@ const FAILED_TEXT: &str = "The other device stopped answering.";
 
 /// The content of the pairing window.
 pub struct PairingScreen {
-    purpose: PairingPurpose,
+    into: JoinInto,
     vault: Box<dyn KeyVault>,
     search: Option<PairingSearch>,
     /// The devices around, with their names, as they were found.
@@ -66,9 +56,9 @@ pub struct PairingScreen {
 }
 
 impl PairingScreen {
-    /// A window that starts looking at once. `vault` gets the key of a
-    /// workspace joined.
-    pub fn new(purpose: PairingPurpose, vault: Box<dyn KeyVault>, cx: &mut Context<Self>) -> Self {
+    /// A window that starts looking at once. `vault` gets the key of
+    /// the atelier joined.
+    pub fn new(into: JoinInto, vault: Box<dyn KeyVault>, cx: &mut Context<Self>) -> Self {
         // The tests play the events themselves: they never touch the network.
         #[cfg(test)]
         let (search, error) = (None, None);
@@ -89,7 +79,7 @@ impl PairingScreen {
             }
         });
         Self {
-            purpose,
+            into,
             vault,
             search,
             found: Vec::new(),
@@ -149,16 +139,8 @@ impl PairingScreen {
         let Some(grant) = grant.take() else {
             return;
         };
-        let done = match &mut self.purpose {
-            PairingPurpose::Join(_) => self.join(grant, cx),
-            PairingPurpose::Rejoin(editor) => {
-                let workspace_id = grant.workspace_id;
-                let vault = self.vault.as_mut();
-                editor
-                    .update(cx, |editor, cx| editor.rejoin_sync(workspace_id, vault, cx))
-                    .unwrap_or_else(|_| Err("Atelier's window was closed.".to_string()))
-            }
-        };
+        let vault = std::mem::replace(&mut self.vault, startup::this_device_vault());
+        let done = self.into.join(grant.workspace_id, grant.key, vault, cx);
         match done {
             Ok(()) => window.remove_window(),
             Err(error) => {
@@ -169,69 +151,29 @@ impl PairingScreen {
         }
     }
 
-    /// Makes the workspace given in the empty folder, then waits for its
-    /// pages (`join_screen`).
-    fn join(&mut self, grant: PairingGrant, cx: &mut App) -> Result<(), String> {
-        if already_held(grant.workspace_id, self.vault.as_ref()) {
-            return Err(
-                "this computer already has that workspace: switch to it from its name, at the \
-                 bottom of the sidebar"
-                    .to_string(),
-            );
-        }
-        let PairingPurpose::Join(new_workspace) = &mut self.purpose else {
-            return Ok(());
-        };
-        let new_workspace = new_workspace.take().ok_or("this folder was already used")?;
-        let workspace = new_workspace
-            .join_with_key(grant.key)
-            .and_then(|mut joining| joining.create(grant.workspace_id, self.vault.as_mut()))
-            .map_err(|error| error.to_string())?;
-        let vault = std::mem::replace(&mut self.vault, startup::this_device_vault());
-        crate::open_join_window(JoinStart::Receive(Box::new(workspace)), vault, cx);
-        Ok(())
-    }
-
     /// "Back": to the choice of a device, or out of the window.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Choosing) {
             self.phase = Phase::Choosing;
             return cx.notify();
         }
-        if let PairingPurpose::Join(new_workspace) = &mut self.purpose {
-            let Some(new_workspace) = new_workspace.take() else {
-                return;
-            };
-            let vault = std::mem::replace(&mut self.vault, startup::this_device_vault());
-            crate::open_onboarding_window(new_workspace, vault, cx);
+        if self.into.back_to_onboarding(false, cx) {
+            window.remove_window();
         }
-        window.remove_window();
     }
 
     /// "Use the recovery phrase instead", when no device can be asked.
     fn use_phrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let PairingPurpose::Join(new_workspace) = &mut self.purpose else {
-            return;
-        };
-        let Some(new_workspace) = new_workspace.take() else {
-            return;
-        };
         let vault = std::mem::replace(&mut self.vault, startup::this_device_vault());
-        crate::open_phrase_window(PhraseTarget::Join(Some(new_workspace)), vault, cx);
+        crate::open_phrase_window(PhraseTarget::Join(self.into.take()), vault, cx);
         window.remove_window();
     }
 
-    /// "Start a new workspace": goes on with the onboarding.
+    /// "Start from nothing": goes on with the onboarding.
     fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let PairingPurpose::Join(new_workspace) = &mut self.purpose else {
-            return;
-        };
-        let Some(new_workspace) = new_workspace.take() else {
-            return;
-        };
-        let vault = std::mem::replace(&mut self.vault, startup::this_device_vault());
-        crate::open_onboarding_past_nearby(new_workspace, vault, cx);
-        window.remove_window();
+        if self.into.back_to_onboarding(true, cx) {
+            window.remove_window();
+        }
     }
 
     /// The devices found, one button each.
@@ -266,19 +208,8 @@ impl PairingScreen {
     }
 }
 
-/// Whether one of this computer's workspaces, other than the folder being
-/// joined, is `workspace_id`.
-fn already_held(workspace_id: WorkspaceId, vault: &dyn KeyVault) -> bool {
-    startup::chosen_workspace().is_some_and(|(workspaces, folder)| {
-        workspaces
-            .list(vault)
-            .iter()
-            .any(|held| held.folder != folder && held.workspace_id == workspace_id)
-    })
-}
-
 /// What the window says while looking.
-const LOOKING_TEXT: &str = "On a device that already has the workspace, open Atelier, on the same \
+const LOOKING_TEXT: &str = "On a device that already has your atelier, open Atelier, on the same \
     network, with Settings › Sync on. It will ask to allow this computer.";
 
 impl Render for PairingScreen {
@@ -305,7 +236,7 @@ impl Render for PairingScreen {
         };
         let can_confirm = matches!(self.phase, Phase::Code { grant: Some(_), .. });
         let choosing = matches!(self.phase, Phase::Choosing);
-        let joining = matches!(self.purpose, PairingPurpose::Join(_));
+        let is_new = self.into.is_new();
         let screen = screen_frame(window, cx)
             .debug_selector(|| "pairing-screen".to_string())
             .child(title(heading))
@@ -343,7 +274,7 @@ impl Render for PairingScreen {
                         button("pairing-back", "Back", false, cx)
                             .on_click(cx.listener(|screen, _, window, cx| screen.back(window, cx))),
                     )
-                    .when(choosing && joining, |buttons| {
+                    .when(choosing, |buttons| {
                         buttons.child(
                             button("pairing-phrase", "Use the recovery phrase", false, cx)
                                 .on_click(cx.listener(|screen, _, window, cx| {
@@ -351,9 +282,9 @@ impl Render for PairingScreen {
                                 })),
                         )
                     })
-                    .when(choosing && joining, |buttons| {
+                    .when(choosing && is_new, |buttons| {
                         buttons.child(
-                            button("pairing-new", "Start a new workspace", true, cx).on_click(
+                            button("pairing-new", "Start from nothing", true, cx).on_click(
                                 cx.listener(|screen, _, window, cx| screen.start_new(window, cx)),
                             ),
                         )
@@ -370,7 +301,7 @@ impl Render for PairingScreen {
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{MemoryKeyVault, OpenedFolder, open_workspace_folder};
+    use atelier_core::{MemoryKeyVault, OpenedAtelier, open_atelier};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -384,13 +315,12 @@ mod tests {
     ) {
         let root = tempfile::tempdir().expect("a temporary folder");
         let mut vault = MemoryKeyVault::default();
-        let Ok(OpenedFolder::New(new_workspace)) = open_workspace_folder(root.path(), &mut vault)
-        else {
-            panic!("an empty folder is new");
+        let Ok(OpenedAtelier::New(new_atelier)) = open_atelier(root.path(), &mut vault) else {
+            panic!("an empty folder has no atelier");
         };
-        let purpose = PairingPurpose::Join(Some(Box::new(new_workspace)));
+        let into = JoinInto::New(Some(Box::new(new_atelier)));
         let (screen, cx) =
-            cx.add_window_view(|_, cx| PairingScreen::new(purpose, Box::new(vault), cx));
+            cx.add_window_view(|_, cx| PairingScreen::new(into, Box::new(vault), cx));
         cx.run_until_parked();
         (root, screen, cx)
     }
@@ -405,7 +335,13 @@ mod tests {
 
         assert!(cx.debug_bounds("pairing-code").is_some());
         assert!(cx.debug_bounds("pairing-confirm").is_none());
-        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
+        assert!(
+            !root
+                .path()
+                .join("atelier")
+                .join(atelier_core::KEYS_FILE_NAME)
+                .exists()
+        );
     }
 
     #[gpui::test]
