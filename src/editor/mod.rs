@@ -214,6 +214,7 @@ mod workspace_switcher;
 
 pub(crate) use backups::backup_folder_of;
 pub(crate) use page_cover::read_image_file;
+pub(crate) use sync::computer_name;
 
 use std::{
     cell::{Cell, RefCell},

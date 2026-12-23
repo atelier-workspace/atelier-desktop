@@ -48,7 +48,7 @@ pub(super) struct Phrase {
     /// `None` once given to "Join a workspace on this network".
     pub(super) new_workspace: Option<Box<NewWorkspace>>,
     /// Where the new workspace's key goes.
-    vault: Box<dyn KeyVault>,
+    pub(super) vault: Box<dyn KeyVault>,
     pub(super) words: Vec<&'static str>,
     /// Whether the words were copied (the screen says so).
     copied: bool,

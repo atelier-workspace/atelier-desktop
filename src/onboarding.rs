@@ -26,6 +26,7 @@ use gpui::{Context, FocusHandle, Window, div, img, prelude::*, px};
 
 use crate::editor::full_background;
 use crate::key_screens::{button, screen_frame, title};
+use crate::pairing_join::PairingPurpose;
 use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, Appearance, TintChoice};
 use crate::window_frame;
@@ -175,6 +176,8 @@ pub struct Onboarding {
     /// When a workspace is added: those of this computer, and the folder of
     /// the one to go back to.
     added: Option<(Workspaces, PathBuf)>,
+    /// Whether the devices around were already offered, after the welcome.
+    nearby_offered: bool,
 }
 
 impl Onboarding {
@@ -193,6 +196,7 @@ impl Onboarding {
             preferences_file: None,
             used: false,
             added: None,
+            nearby_offered: false,
         }
     }
 
@@ -200,6 +204,24 @@ impl Onboarding {
     /// "Cancel" goes back to the one in `previous`.
     pub fn add_to(&mut self, workspaces: Workspaces, previous: PathBuf) {
         self.added = Some((workspaces, previous));
+    }
+
+    /// Starts at the screen after the welcome: the user looked for their
+    /// devices and chose a new workspace.
+    pub fn skip_nearby(&mut self) {
+        self.nearby_offered = true;
+        self.step = self.steps()[1];
+    }
+
+    /// "Get started" first looks for a device that has a workspace to join
+    /// (`pairing_join`), in its own window.
+    fn offer_nearby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new_workspace) = self.phrase.new_workspace.take() else {
+            return;
+        };
+        let vault = std::mem::replace(&mut self.phrase.vault, crate::startup::this_device_vault());
+        crate::open_pairing_window(PairingPurpose::Join(Some(new_workspace)), vault, cx);
+        window.remove_window();
     }
 
     /// The screens of this onboarding, in order.
@@ -280,6 +302,9 @@ impl Onboarding {
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.step == OnboardingStep::Import && !self.import.is_complete() {
             return;
+        }
+        if self.step == OnboardingStep::Welcome && !self.nearby_offered {
+            return self.offer_nearby(window, cx);
         }
         match self.step.next_in(self.steps()) {
             Some(step) => self.show(Some(step), window, cx),
@@ -473,8 +498,30 @@ mod tests {
         };
         let (view, cx) = cx
             .add_window_view(|_, cx| Onboarding::new(Box::new(new_workspace), Box::new(vault), cx));
+        // The offer of nearby devices has its own test.
+        view.update(cx, |onboarding, _| onboarding.nearby_offered = true);
         cx.run_until_parked();
         (root, view, cx)
+    }
+
+    #[gpui::test]
+    fn get_started_first_looks_for_devices_to_join(cx: &mut TestAppContext) {
+        let (root, view, cx) = new_onboarding(cx);
+        view.update(cx, |onboarding, _| onboarding.nearby_offered = false);
+
+        click("onboarding-next", cx);
+
+        let pairing_windows = cx
+            .windows()
+            .into_iter()
+            .filter(|window| {
+                window
+                    .downcast::<crate::pairing_join::PairingScreen>()
+                    .is_some()
+            })
+            .count();
+        assert_eq!(pairing_windows, 1);
+        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
     }
 
     fn onboarding(cx: &mut TestAppContext) -> &mut VisualTestContext {

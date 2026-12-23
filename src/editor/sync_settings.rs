@@ -2,6 +2,8 @@
 //! workspace's other devices with "Remove". The sync itself is in
 //! `sync`; its icon and panel in `sync_panel`.
 
+use crate::key_screens::button;
+use crate::pairing_join::PairingPurpose;
 use atelier_core::{SyncDevice, SyncDeviceId, SyncPacketError};
 use atelier_sync::{DeviceId, Refusal};
 use gpui::{AnyElement, Context, CursorStyle, Hsla, IntoElement, div, prelude::*, px};
@@ -67,7 +69,22 @@ impl Editor {
             .children(status.into_iter().map(|line| {
                 div().text_size(px(12.)).text_color(muted).child(line)
             }))
-            .when(shows_devices, |rows| {
+            .when(self.sync.on && self.sync.removed_here, |rows| {
+                rows.child(
+                    div().flex().child(
+                        button("settings-sync-rejoin", "Ask to sync again", false, cx).on_click(
+                            cx.listener(|_, _, _, cx| {
+                                crate::open_pairing_window(
+                                    PairingPurpose::Rejoin(cx.entity().downgrade()),
+                                    crate::startup::this_device_vault(),
+                                    cx,
+                                );
+                            }),
+                        ),
+                    ),
+                )
+            })
+            .when(shows_devices && !self.sync.removed_here, |rows| {
                 rows.children(self.render_this_device_row(cx))
                     .children(self.render_other_device_rows(cx))
             })

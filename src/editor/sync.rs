@@ -12,7 +12,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use atelier_core::{AssetId, DocumentId, ReceivedChanges, SyncDevice, SyncDeviceId};
+use atelier_core::{
+    AssetId, DocumentId, KeyVault, ReceivedChanges, SyncDevice, SyncDeviceId, WorkspaceId,
+};
 use atelier_sync::{
     Answered, DeviceId, Direction, PairingRequest, Refusal, SyncConfig, SyncEvent, SyncService,
     Transfer, Transferred,
@@ -280,6 +282,27 @@ impl Editor {
         cx.notify();
     }
 
+    /// "Ask to sync again" went through: another device gave the workspace
+    /// `granted` to this one, removed earlier, which syncs again as a new
+    /// device.
+    pub(crate) fn rejoin_sync(
+        &mut self,
+        granted: WorkspaceId,
+        vault: &mut dyn KeyVault,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match self.workspace.rejoin_sync(granted, vault) {
+            Ok(true) => {}
+            Ok(false) => return Err("that device gave another workspace".to_string()),
+            Err(error) => return Err(error.to_string()),
+        }
+        self.stop_sync();
+        self.sync.removed_here = false;
+        self.start_sync(cx);
+        cx.notify();
+        Ok(())
+    }
+
     /// Lets devices without the workspace ask for it, shown this device's
     /// name.
     fn accept_pairing(&self) {
@@ -534,7 +557,7 @@ impl Editor {
 
 /// The computer's name, as its system shows it ("MacBook Pro"), or
 /// "This computer" if it can't be read.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     let name = system_computer_name().unwrap_or_default();
     let name = name.trim();
     if name.is_empty() {

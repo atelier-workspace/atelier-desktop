@@ -42,6 +42,7 @@ mod network;
 mod newer_workspace_screen;
 mod onboarding;
 mod page_icons;
+mod pairing_join;
 mod perf;
 mod preferences;
 mod reminders;
@@ -313,6 +314,25 @@ fn open_onboarding_window(
     vault: Box<dyn atelier_core::KeyVault>,
     cx: &mut App,
 ) {
+    open_onboarding(new_workspace, vault, false, cx);
+}
+
+/// The onboarding after the devices around were offered: it goes on to the
+/// screen after the welcome.
+fn open_onboarding_past_nearby(
+    new_workspace: Box<atelier_core::NewWorkspace>,
+    vault: Box<dyn atelier_core::KeyVault>,
+    cx: &mut App,
+) {
+    open_onboarding(new_workspace, vault, true, cx);
+}
+
+fn open_onboarding(
+    new_workspace: Box<atelier_core::NewWorkspace>,
+    vault: Box<dyn atelier_core::KeyVault>,
+    past_nearby: bool,
+    cx: &mut App,
+) {
     let (width, height) = theme::ONBOARDING_WINDOW_SIZE;
     open_small_window(size(px(width), px(height)), cx, |window, cx| {
         cx.new(|cx| {
@@ -324,6 +344,9 @@ fn open_onboarding_window(
             {
                 onboarding.add_to(workspaces, previous);
             }
+            if past_nearby {
+                onboarding.skip_nearby();
+            }
             // Without a home folder, the look isn't remembered.
             if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
                 onboarding.use_preferences_file(preferences_file);
@@ -332,6 +355,18 @@ fn open_onboarding_window(
         })
     });
     onboarding::float_until_used();
+}
+
+/// Opens the window that pairs this computer with another device (see
+/// `pairing_join`).
+fn open_pairing_window(
+    purpose: pairing_join::PairingPurpose,
+    vault: Box<dyn atelier_core::KeyVault>,
+    cx: &mut App,
+) {
+    open_small_window(size(px(560.), px(440.)), cx, |_, cx| {
+        cx.new(|cx| pairing_join::PairingScreen::new(purpose, vault, cx))
+    });
 }
 
 /// Opens a small window (the onboarding, the key screens, messages): centred,
