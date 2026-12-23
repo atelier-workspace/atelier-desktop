@@ -107,7 +107,7 @@ Atelier is built in four repositories:
 |---|---|
 | `atelier-desktop` (this one) | The desktop app: windows, drawing, keyboard and mouse, built with [GPUI](https://gpui.rs), the UI framework of the Zed editor. |
 | `atelier-core` | Every rule and all the data: the block tree, databases, saving, encryption, search. It never depends on a UI library. |
-| `atelier-docs` | The product spec, the architecture with diagrams, and every design decision (ADRs). Not public yet. |
+| [`atelier-docs`](https://github.com/atelier-workspace/atelier-docs) | The product spec (in French), the architecture with diagrams, and every design decision (ADRs). |
 | `atelier-website` | The [website](https://atelier-workspace.github.io/atelier-website/), with the release notes of every version. |
 
 The app builds the core from a clone of `atelier-core` next to this
