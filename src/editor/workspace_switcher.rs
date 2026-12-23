@@ -13,8 +13,21 @@ use super::Editor;
 use super::menu::{self, Shortcut};
 use super::sidebar::sidebar_icon;
 use super::workspace_name::DEFAULT_WORKSPACE_NAME;
+use crate::key_screens::button;
 use crate::theme;
 use crate::workspaces::Workspaces;
+
+/// Restarts the app, which closes the workspace the way quitting does.
+// The app restarts for real, using neither; the tests only note the request.
+#[allow(unused_variables)]
+fn restart(switcher: &mut Switcher, cx: &mut Context<Editor>) {
+    #[cfg(not(test))]
+    cx.restart();
+    #[cfg(test)]
+    {
+        switcher.restarted = true;
+    }
+}
 
 /// The workspaces the switcher offers.
 pub(super) struct Switcher {
@@ -24,6 +37,8 @@ pub(super) struct Switcher {
     /// Those held, read as the menu opens.
     listed: Vec<WorkspaceSummary>,
     pub(super) open: bool,
+    /// "Remove" was clicked once in Settings, and waits for the second.
+    confirming_removal: bool,
     /// The app was asked to restart: the tests don't restart it.
     #[cfg(test)]
     restarted: bool,
@@ -42,6 +57,7 @@ impl Editor {
             current: folder,
             listed: Vec::new(),
             open: false,
+            confirming_removal: false,
             #[cfg(test)]
             restarted: false,
         });
@@ -86,12 +102,81 @@ impl Editor {
             log::error!("the workspace couldn't be chosen: {error}");
             return;
         }
-        #[cfg(not(test))]
-        cx.restart();
-        #[cfg(test)]
-        {
-            switcher.restarted = true;
+        restart(switcher, cx);
+    }
+
+    /// Forgets a first click on "Remove", as Settings closes.
+    pub(super) fn forget_workspace_removal(&mut self) {
+        if let Some(switcher) = &mut self.switcher {
+            switcher.confirming_removal = false;
         }
+    }
+
+    /// "Remove" in Settings: the second click takes the open workspace off
+    /// this computer, by restarting.
+    fn remove_this_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(switcher) = &mut self.switcher else {
+            return;
+        };
+        cx.notify();
+        if !switcher.confirming_removal {
+            switcher.confirming_removal = true;
+            return;
+        }
+        if let Err(error) = switcher.workspaces.remove_at_next_launch(&switcher.current) {
+            log::error!("the workspace couldn't be removed: {error}");
+            return;
+        }
+        restart(switcher, cx);
+    }
+
+    /// The row of Settings that takes this workspace off the computer, with
+    /// what would be lost.
+    pub(super) fn render_remove_workspace_row(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let switcher = self.switcher.as_ref()?;
+        let has_other_devices = self
+            .sync
+            .listed
+            .iter()
+            .any(|device| Some(device.id) != self.sync.this_device && !device.removed);
+        let warning = if has_other_devices {
+            "Deletes its pages from this computer. The other devices keep theirs; the backups \
+             made here stay."
+        } else {
+            "This may be the only copy: only a backup made here, with the 24 words, brings it \
+             back."
+        };
+        let label = if switcher.confirming_removal {
+            "Click again to remove"
+        } else {
+            "Remove from this computer"
+        };
+        let colour = theme::palette(cx).danger;
+        Some(
+            div()
+                .mt(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::palette(cx).text_muted)
+                        .child(warning),
+                )
+                .child(
+                    div().flex().child(
+                        button("settings-remove-workspace", label, false, cx)
+                            .text_color(colour)
+                            .on_click(
+                                cx.listener(|editor, _, _, cx| editor.remove_this_workspace(cx)),
+                            ),
+                    ),
+                ),
+        )
     }
 
     /// The button right of the workspace's name, with its menu above it.
@@ -210,6 +295,31 @@ mod tests {
 
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
     use crate::workspaces::Workspaces;
+
+    #[gpui::test]
+    fn removing_the_workspace_takes_a_second_click(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let workspaces = Workspaces::in_data_folder(data.path());
+        let open = workspaces.new_folder();
+        std::fs::create_dir_all(&open).unwrap();
+        let mut workspace = Workspace::new();
+        let page = workspace.create_page("Today");
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.use_workspaces(workspaces.clone(), open.clone());
+            editor.remove_this_workspace(cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.switcher.as_ref().unwrap().restarted);
+        });
+
+        editor.update(cx, |editor, cx| editor.remove_this_workspace(cx));
+
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.switcher.as_ref().unwrap().restarted);
+        });
+        assert!(data.path().join("remove-workspace.txt").exists());
+    }
 
     #[gpui::test]
     fn the_menu_adds_a_workspace_by_restarting_on_a_new_folder(cx: &mut TestAppContext) {

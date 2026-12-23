@@ -224,6 +224,7 @@ impl Editor {
         if self.settings_panel.take().is_none() {
             return false;
         }
+        self.forget_workspace_removal();
         cx.notify();
         true
     }
@@ -389,6 +390,7 @@ impl Editor {
             })
             .when(show(SettingsSection::Sync), |rows| {
                 rows.child(self.render_sync_rows(cx))
+                    .children(self.render_remove_workspace_row(cx))
             })
             .when(show(SettingsSection::Updates), |rows| {
                 rows.children(self.render_updates_rows(cx))

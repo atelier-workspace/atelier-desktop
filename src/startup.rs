@@ -444,6 +444,7 @@ fn unreadable_workspace(workspace: &mut Workspace) -> OpenFailure {
 /// [`Workspaces::folder_to_open`]).
 fn default_workspace_folder() -> Result<PathBuf, String> {
     let workspaces = Workspaces::in_data_folder(app_data_folder()?);
+    workspaces.remove_asked(this_device_vault().as_mut());
     let folder = workspaces.folder_to_open();
     // Set once, at launch: the editor window reads it later.
     let _ = CHOSEN_WORKSPACE.set((workspaces, folder.clone()));

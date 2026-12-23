@@ -9,6 +9,9 @@
 //!   to switch or to add a workspace. It is read once: quitting before a new
 //!   workspace is made brings the previous one back.
 //!
+//! A third, `remove-workspace.txt`, names one to delete at the next launch:
+//! an open workspace can't be deleted.
+//!
 //! Without them (an earlier version, a first launch), the oldest opens.
 
 use std::{
@@ -17,12 +20,14 @@ use std::{
 };
 
 use atelier_core::{
-    DocumentId, KeyVault, RecoveryPhrase, WorkspaceSummary, folder_with_phrase, workspaces_in,
+    DocumentId, KeyVault, RecoveryPhrase, WorkspaceSummary, folder_with_phrase,
+    remove_workspace_folder, workspaces_in,
 };
 
 const WORKSPACES_FOLDER_NAME: &str = "workspaces";
 const CURRENT_FILE_NAME: &str = "current-workspace.txt";
 const NEXT_FILE_NAME: &str = "next-workspace.txt";
+const REMOVE_FILE_NAME: &str = "remove-workspace.txt";
 
 /// The workspaces kept in the app's data folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +101,30 @@ impl Workspaces {
         self.write_name(NEXT_FILE_NAME, folder)
     }
 
+    /// Takes the workspace in `folder` off this computer at the next launch.
+    pub fn remove_at_next_launch(&self, folder: &Path) -> io::Result<()> {
+        self.write_name(REMOVE_FILE_NAME, folder)
+    }
+
+    /// Deletes the workspace asked for by
+    /// [`remove_at_next_launch`](Self::remove_at_next_launch), with its keys
+    /// in `vault`; its backups stay. A failure is only logged, and leaves it
+    /// listed.
+    pub fn remove_asked(&self, vault: &mut dyn KeyVault) {
+        let Some(folder) = self.named_in(REMOVE_FILE_NAME) else {
+            return;
+        };
+        // Asked once: never deleted by surprise at a later launch.
+        if let Err(error) = fs::remove_file(self.data_folder.join(REMOVE_FILE_NAME)) {
+            log::warn!("the removal couldn't be forgotten, so it waits: {error}");
+            return;
+        }
+        match remove_workspace_folder(&folder, vault) {
+            Ok(()) => log::info!("a workspace was removed from this computer"),
+            Err(error) => log::error!("the workspace couldn't be removed: {error}"),
+        }
+    }
+
     /// Keeps that `folder` is the workspace open.
     pub fn remember(&self, folder: &Path) -> io::Result<()> {
         self.write_name(CURRENT_FILE_NAME, folder)
@@ -142,6 +171,8 @@ impl Workspaces {
 
 #[cfg(test)]
 mod tests {
+    use atelier_core::{MemoryKeyVault, OpenedFolder, open_workspace_folder};
+
     use super::*;
 
     /// A data folder holding the workspace folders `names`.
@@ -195,6 +226,30 @@ mod tests {
 
         assert_eq!(workspaces.open_before(&added), Some(open.clone()));
         assert_eq!(workspaces.open_before(&open), None);
+    }
+
+    #[test]
+    fn a_workspace_asked_to_go_is_deleted_once_and_the_others_stay() {
+        let data = tempfile::tempdir().unwrap();
+        let workspaces = Workspaces::in_data_folder(data.path());
+        let mut vault = MemoryKeyVault::default();
+        let [kept, removed] = ["a", "b"].map(|name| {
+            let folder = workspaces.root().join(name);
+            fs::create_dir_all(&folder).unwrap();
+            let Ok(OpenedFolder::New(mut new)) = open_workspace_folder(&folder, &mut vault) else {
+                panic!("an empty folder is new");
+            };
+            drop(new.create(&mut vault).unwrap());
+            folder
+        });
+        workspaces.remember(&removed).unwrap();
+        workspaces.remove_at_next_launch(&removed).unwrap();
+
+        workspaces.remove_asked(&mut vault);
+
+        assert!(!removed.exists());
+        assert!(kept.exists());
+        assert_eq!(workspaces.folder_to_open(), kept);
     }
 
     #[test]
