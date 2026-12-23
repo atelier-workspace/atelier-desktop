@@ -1,18 +1,16 @@
-# Continuous integration: runs the same checks as `scripts/check.sh`, for the
-# core and the desktop app, on macOS and Linux, when `main` changes (a
-# release merges `proto` into it) or on demand. Pushes to `proto` run
-# nothing: `scripts/check.sh` runs before every commit, and `release.sh`
-# runs it again before a release.
+# Continuous integration: runs `scripts/check.sh`, of the core and of the
+# desktop app, on macOS and Linux, at each push on a release branch, when
+# `main` changes, or on demand. Pushes to `proto` run nothing:
+# `scripts/check.sh` runs before every commit.
 #
-# The repositories are private, so the core is cloned with a read-only deploy
-# key stored in the secret `CORE_DEPLOY_KEY` (see docs: "Making a release").
+# On a release branch (ADR 0111), two more jobs say whether the app can be
+# released: "Release requirements" and "Core released". A pull request to
+# `main` needs them all, so only a release branch can be merged there.
 name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   # The "Run workflow" button of the Actions tab, on any branch.
   workflow_dispatch:
 
@@ -33,8 +31,64 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  requirements:
+    name: Release requirements
+    if: startsWith(github.ref_name, 'release/')
+    runs-on: ubuntu-22.04
+    steps:
+      # Every branch: the check compares this one with `proto`.
+      - name: Clone the desktop app
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check what the release needs
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: scripts/check-release.sh "${BRANCH}"
+
+  # One core for the whole run, even if someone pushes to it meanwhile.
+  core:
+    name: Choose the core
+    runs-on: ubuntu-22.04
+    outputs:
+      commit: ${{ steps.choose.outputs.commit }}
+      tree: ${{ steps.choose.outputs.tree }}
+    steps:
+      - name: Clone the desktop app
+        uses: actions/checkout@v4
+        with:
+          path: atelier-desktop
+
+      - name: Clone the core, with its branches and tags
+        uses: actions/checkout@v4
+        with:
+          repository: atelier-workspace/atelier-core
+          fetch-depth: 0
+          path: atelier-core
+
+      # A release takes the core of `core-version`, `main` too once that
+      # core is released; everything else takes the core's `proto`.
+      - name: Choose the core
+        id: choose
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          find_core() {
+            atelier-desktop/scripts/release-core.sh find atelier-core "$(cat atelier-desktop/core-version)"
+          }
+          case "${BRANCH}" in
+            release/*) commit="$(find_core)" ;;
+            main) commit="$(find_core || git -C atelier-core rev-parse origin/main)" ;;
+            *) commit="$(git -C atelier-core rev-parse origin/proto)" ;;
+          esac
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          echo "tree=$(git -C atelier-core rev-parse "${commit}^{tree}")" >> "${GITHUB_OUTPUT}"
+          git -C atelier-core log -1 --format='The core: %h %s' "${commit}"
+
   checks:
     name: Checks (${{ matrix.os }})
+    needs: core
     runs-on: ${{ matrix.os }}
     strategy:
       # Let the other system finish if one fails: both results are useful.
@@ -54,10 +108,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: atelier-workspace/atelier-core
-          ssh-key: ${{ secrets.CORE_DEPLOY_KEY }}
-          # The core branch matching the desktop one: `main` for `main`,
-          # `proto` for everything else (proto and pull requests).
-          ref: ${{ github.ref_name == 'main' && 'main' || 'proto' }}
+          ref: ${{ needs.core.outputs.commit }}
           path: atelier-core
 
       # The Linux runner comes with about 14 GB free, too little for the
@@ -93,3 +144,42 @@ jobs:
 
       - name: Desktop checks
         run: atelier-desktop/scripts/check.sh
+
+  # The last one to pass: red until the core's pull request (and, for
+  # `X.Y.0`, the one of the docs) is merged. Then "Re-run failed jobs" is
+  # enough, as it compares the released core with the one tested above.
+  released:
+    name: Core released
+    if: startsWith(github.ref_name, 'release/')
+    needs: [requirements, core, checks]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clone the desktop app
+        uses: actions/checkout@v4
+        with:
+          path: atelier-desktop
+
+      - name: Clone the core, with its tags
+        uses: actions/checkout@v4
+        with:
+          repository: atelier-workspace/atelier-core
+          fetch-depth: 0
+          path: atelier-core
+
+      - name: Check that the core is released
+        env:
+          TREE: ${{ needs.core.outputs.tree }}
+        run: |
+          atelier-desktop/scripts/release-core.sh released atelier-core \
+            "$(cat atelier-desktop/core-version)" "${TREE}"
+
+      - name: Check that the docs are released
+        if: endsWith(github.ref_name, '.0')
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          tag="v${BRANCH#release/}"
+          git ls-remote --exit-code https://github.com/atelier-workspace/atelier-docs "refs/tags/${tag}" || {
+            echo "error: the docs ${tag} aren't released yet: merge their pull request, then run this job again." >&2
+            exit 1
+          }
