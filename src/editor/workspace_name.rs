@@ -11,7 +11,7 @@ use super::text_field::TextField;
 use crate::theme;
 
 /// Shown while the workspace has no name of its own.
-const DEFAULT_WORKSPACE_NAME: &str = "Workspace";
+pub(super) const DEFAULT_WORKSPACE_NAME: &str = "Workspace";
 
 impl Editor {
     /// The workspace's name as shown: its own, or the default.
@@ -40,6 +40,7 @@ impl Editor {
             return false;
         };
         self.workspace.rename_workspace(field.text());
+        self.share_workspace_name();
         cx.notify();
         true
     }
@@ -85,6 +86,7 @@ impl Editor {
                     .bg(theme::palette(cx).cta),
             )
             .child(name)
+            .children(self.render_workspace_switcher(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.finish_renaming_workspace(cx);
             }))

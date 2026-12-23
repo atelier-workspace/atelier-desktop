@@ -1,20 +1,21 @@
-//! Sync with the workspace's other devices on the local network (ADR
-//! 0083): the editor starts `atelier-sync`'s service when the window
+//! Sync with the atelier's other devices on the local network (ADR 0083,
+//! 0110): the editor starts `atelier-sync`'s [`AtelierSync`] when the window
 //! opens, answers what it asks between two frames, tells it after each
-//! save, and keeps the workspace's list of devices (ADR 0087): this
-//! device names itself there, and stops syncing once removed from it.
-//! Settings › Sync and the sidebar's line are drawn in `sync_settings`.
+//! save, and shows the atelier's list of devices (ADR 0087): this device
+//! names itself there, and stops syncing once removed from it. Settings ›
+//! Sync and the sidebar's line are drawn in `sync_settings`.
 //!
-//! The service runs on a thread of its own; it never touches the
-//! workspace. Its events are read every [`EVENTS_EVERY`], on the
-//! interface's thread: merging a few changes takes milliseconds there.
+//! The network runs on threads of its own, and so do the workspaces that
+//! aren't open; neither touches the open one. The events are read every
+//! [`EVENTS_EVERY`], on the interface's thread: merging a few changes takes
+//! milliseconds there.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use atelier_core::{AssetId, DocumentId, ReceivedChanges, SyncDevice, SyncDeviceId};
 use atelier_sync::{
-    Answered, DeviceId, Direction, Refusal, SyncConfig, SyncEvent, SyncService, Transfer,
+    AtelierEvent, AtelierSync, DeviceId, Direction, PairingRequest, Refusal, SyncEvent, Transfer,
     Transferred,
 };
 use gpui::{Context, Pixels, Point, Task};
@@ -66,13 +67,13 @@ impl TransferredItem {
     }
 }
 
-/// The sync of the open workspace on this device.
+/// The sync of the atelier on this device.
 pub(super) struct DeviceSync {
     /// The device's preference: sync on this network.
     pub(super) on: bool,
-    /// The service, while it runs.
-    pub(super) service: Option<SyncService>,
-    /// Reads the service's events, while it runs.
+    /// The sync, while it runs.
+    pub(super) service: Option<AtelierSync>,
+    /// Reads its events, while it runs.
     events: Option<Task<()>>,
     /// The devices connected now.
     pub(super) devices: Vec<DeviceId>,
@@ -80,13 +81,13 @@ pub(super) struct DeviceSync {
     pub(super) refused: Option<(DeviceId, Refusal)>,
     /// Why the service couldn't start, if it couldn't.
     pub(super) problem: Option<String>,
-    /// This device, as the workspace's list knows it, once sync started
+    /// This device, as the atelier's list knows it, once sync started
     /// once.
     pub(super) this_device: Option<SyncDeviceId>,
-    /// The workspace's devices, read again whenever the list may have
+    /// The atelier's devices, read again whenever the list may have
     /// changed.
     pub(super) listed: Vec<SyncDevice>,
-    /// Whether this device was removed from the workspace: it doesn't
+    /// Whether this device was removed from the atelier: it doesn't
     /// sync any more.
     pub(super) removed_here: bool,
     /// The device whose "Remove" was clicked, waiting for the second
@@ -98,6 +99,8 @@ pub(super) struct DeviceSync {
     pub(super) busy_until: Option<Instant>,
     /// The last transfers, newest first.
     pub(super) recent: VecDeque<RecentTransfer>,
+    /// The device asking to join the atelier, until the user answers.
+    pub(super) pairing: Option<PairingRequest>,
     /// Where the sync's panel is open (the click on its icon).
     pub(super) panel: Option<Point<Pixels>>,
     /// The state the sidebar's icon shows, to redraw when it changes.
@@ -120,6 +123,7 @@ impl Default for DeviceSync {
             transferring: HashMap::new(),
             busy_until: None,
             recent: VecDeque::new(),
+            pairing: None,
             panel: None,
             shown_state: None,
         }
@@ -137,56 +141,60 @@ impl DeviceSync {
 
 impl Editor {
     /// Starts the sync, if this device's preference allows it and the
-    /// workspace syncs (an encrypted workspace on disk, not read-only).
-    /// What fails is logged and shown in Settings › Sync: the app works
-    /// the same without sync.
+    /// workspace has an atelier (and isn't read-only). What fails is logged
+    /// and shown in Settings › Sync: the app works the same without sync.
     pub fn start_sync(&mut self, cx: &mut Context<Self>) {
         if !self.sync.on || self.sync.service.is_some() {
             return;
         }
         self.sync.problem = None;
-        let mut vault = startup::this_device_vault();
-        let config = match SyncConfig::for_workspace(&self.workspace, vault.as_mut(), true) {
-            Ok(Some(config)) => config,
-            Ok(None) => {
-                log::info!("sync: this workspace doesn't sync (in memory or read-only)");
-                return;
-            }
+        let is_read_only = self.is_read_only();
+        let Some(atelier) = self
+            .atelier_state
+            .atelier
+            .as_mut()
+            .filter(|_| !is_read_only)
+        else {
+            log::info!("sync: this workspace doesn't sync (without an atelier, or read-only)");
+            return;
+        };
+        let started = AtelierSync::start(
+            atelier,
+            Some(&self.workspace),
+            &computer_name(),
+            startup::this_device_vault().as_mut(),
+            // The tests never touch the network.
+            cfg!(not(test)),
+            || {},
+        );
+        let sync = match started {
+            Ok(sync) => sync,
             Err(error) => {
-                log::warn!("sync: this device's identity couldn't be read ({error})");
+                log::warn!("sync: {error}");
                 self.sync.problem = Some(error.to_string());
                 return;
             }
         };
-        let this_device = config.this_device();
-        self.sync.this_device = Some(this_device);
+        self.sync.this_device = Some(sync.this_device());
+        self.sync.removed_here = sync.is_removed();
         self.read_sync_devices();
         if self.sync.removed_here {
-            log::info!("sync: this device was removed from the workspace");
+            log::info!("sync: this device was removed from the atelier");
             return;
         }
-        self.name_this_device_once(this_device);
-        match SyncService::start(config) {
-            Ok(service) => {
-                log::info!("sync: started, this device is {}", service.device());
-                self.sync.service = Some(service);
-                self.sync.events = Some(cx.spawn(async move |editor, cx| {
-                    loop {
-                        cx.background_executor().timer(EVENTS_EVERY).await;
-                        if editor
-                            .update(cx, |editor, cx| editor.read_sync_events(cx))
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }));
+        log::info!("sync: started");
+        self.sync.service = Some(sync);
+        self.sync.events = Some(cx.spawn(async move |editor, cx| {
+            loop {
+                cx.background_executor().timer(EVENTS_EVERY).await;
+                if editor
+                    .update(cx, |editor, cx| editor.read_sync_events(cx))
+                    .is_err()
+                {
+                    return;
+                }
             }
-            Err(error) => {
-                log::warn!("sync: {error}");
-                self.sync.problem = Some(error.to_string());
-            }
-        }
+        }));
     }
 
     /// Stops the sync: before closing the workspace, or when turned off.
@@ -210,40 +218,15 @@ impl Editor {
         };
     }
 
-    /// Gives this device the computer's name in the list of devices, the
-    /// first time it syncs: a name given since (here or on another
-    /// device) stays.
-    fn name_this_device_once(&mut self, this_device: SyncDeviceId) {
-        let named = self
-            .sync
-            .listed
-            .iter()
-            .any(|device| device.id == this_device && !device.name.is_empty());
-        if named {
+    /// Reads the atelier's list of devices again.
+    pub(super) fn read_sync_devices(&mut self) {
+        let Some(atelier) = &self.atelier_state.atelier else {
             return;
-        }
-        match self
-            .workspace
-            .name_sync_device(this_device, &computer_name())
-        {
-            Ok(_) => self.read_sync_devices(),
-            Err(error) => log::warn!("sync: this device couldn't be named: {error}"),
-        }
-    }
-
-    /// Reads the workspace's list of devices again, and whether this
-    /// device is removed from it.
-    fn read_sync_devices(&mut self) {
-        match self.workspace.sync_devices() {
+        };
+        match atelier.keyring().sync_devices() {
             Ok(listed) => self.sync.listed = listed,
             Err(error) => log::warn!("sync: the list of devices couldn't be read: {error}"),
         }
-        let this_device = self.sync.this_device;
-        self.sync.removed_here = self
-            .sync
-            .listed
-            .iter()
-            .any(|device| Some(device.id) == this_device && device.removed);
     }
 
     /// The name of this device in the list, the computer's name until it
@@ -259,16 +242,15 @@ impl Editor {
     }
 
     /// The name given to this device in Settings › Sync: saved in the
-    /// workspace, so the other devices show it too.
+    /// atelier, so the other devices show it too.
     pub(super) fn rename_this_device(&mut self, typed: &str, cx: &mut Context<Self>) {
-        let Some(this_device) = self.sync.this_device else {
+        let (Some(this_device), Some(atelier)) =
+            (self.sync.this_device, &mut self.atelier_state.atelier)
+        else {
             return;
         };
-        match self.workspace.name_sync_device(this_device, typed) {
-            Ok(true) => {
-                self.read_sync_devices();
-                self.sync.changes_saved();
-            }
+        match atelier.keyring_mut().name_sync_device(this_device, typed) {
+            Ok(true) => self.share_atelier(),
             Ok(false) => {}
             Err(error) => log::warn!("sync: this device couldn't be renamed: {error}"),
         }
@@ -276,134 +258,128 @@ impl Editor {
     }
 
     /// "Remove" in Settings › Sync, clicked a second time: the device is
-    /// removed from the workspace, for every device, and let go at once.
+    /// removed from the atelier, for every device, and let go at once.
     pub(super) fn remove_device(&mut self, device: SyncDeviceId, cx: &mut Context<Self>) {
         self.sync.confirming_removal = None;
-        if let Err(error) = self.workspace.remove_sync_device(device) {
-            log::warn!("sync: the device couldn't be removed: {error}");
-            return cx.notify();
-        }
-        log::info!("sync: a device was removed from the workspace");
-        self.read_sync_devices();
-        if let Some(service) = &self.sync.service {
-            service.remove(device);
-            service.changes_saved();
+        let Some(atelier) = &mut self.atelier_state.atelier else {
+            return;
+        };
+        match atelier.keyring_mut().remove_sync_device(device) {
+            Ok(_) => {
+                log::info!("sync: a device was removed from the atelier");
+                self.share_atelier();
+            }
+            Err(error) => log::warn!("sync: the device couldn't be removed: {error}"),
         }
         cx.notify();
     }
 
-    /// Lets go of the connected devices the list now says are removed
-    /// (removed on another device), and stops syncing if this one is.
-    fn apply_removals(&mut self) {
-        if self.sync.removed_here {
-            log::info!("sync: this device was removed from the workspace");
-            return self.stop_sync();
-        }
-        let Some(service) = &self.sync.service else {
-            return;
-        };
-        for connected in &self.sync.devices {
-            let removed = self
-                .sync
-                .listed
-                .iter()
-                .any(|device| device.id == connected.sync_id() && device.removed);
-            if removed {
-                service.remove(connected.sync_id());
-            }
-        }
-    }
-
     /// Reads and answers the service's events.
-    fn read_sync_events(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_sync_events(&mut self, cx: &mut Context<Self>) {
         let state = self.sync_state().map(|(state, _)| state);
         if state != self.sync.shown_state {
             self.sync.shown_state = state;
             cx.notify();
         }
-        let mut events = Vec::new();
-        if let Some(service) = &self.sync.service {
-            while let Some(event) = service.try_event() {
-                events.push(event);
-            }
-        }
-        for event in events {
-            match event {
-                SyncEvent::Request(request) => match request.answer(&mut self.workspace) {
-                    Ok(Answered::Changes(received)) if !received.is_empty() => {
-                        self.after_changes_received(&received, cx);
-                        // The list of devices is in the workspace's own
-                        // document: it may have changed too.
-                        self.read_sync_devices();
-                        self.apply_removals();
-                    }
-                    Ok(Answered::Asset(asset_id)) => {
-                        // Drawn empty while it was missing: read it again.
-                        self.decoded_images.forget_image(asset_id);
-                        cx.notify();
-                    }
-                    Ok(_) => {}
-                    Err(error) => log::error!("sync: the workspace couldn't answer: {error}"),
-                },
-                SyncEvent::Connected(device) => {
-                    log::info!("sync: connected to {device}");
-                    self.sync.devices.push(device);
-                    self.device_seen(device);
-                    cx.notify();
-                }
-                SyncEvent::Disconnected(device) => {
-                    log::info!("sync: disconnected from {device}");
-                    self.sync.devices.retain(|connected| *connected != device);
-                    self.sync.transferring.remove(&device);
-                    // What was on its way with it didn't arrive.
-                    self.sync
-                        .recent
-                        .retain(|transfer| transfer.device != device || transfer.done);
-                    self.device_seen(device);
-                    cx.notify();
-                }
-                SyncEvent::Transferring { device, transfer } => {
-                    self.transfer_started(device, &transfer);
-                    cx.notify();
-                }
-                SyncEvent::Transferred { device, transfer } => {
-                    self.transfer_ended(device, &transfer);
-                    cx.notify();
-                }
-                SyncEvent::Refused { device, refusal } => {
-                    if super::sync_settings::needs_the_user(&refusal) {
-                        log::warn!("sync: {device} refused: {refusal:?}");
-                        self.sync.refused = Some((device, refusal));
-                        cx.notify();
-                    } else {
-                        log::info!("sync: {device} refused: {refusal:?}");
-                    }
-                }
-                SyncEvent::ThisDeviceRemoved => {
-                    if let Some(this_device) = self.sync.this_device
-                        && let Err(error) = self.workspace.remove_sync_device(this_device)
-                    {
-                        log::warn!("sync: the removal couldn't be kept: {error}");
-                    }
-                    self.read_sync_devices();
-                    self.sync.removed_here = true;
-                    self.apply_removals();
-                    cx.notify();
-                    // The service is stopped: its other events don't count.
-                    return;
-                }
-                // Only a device joining is told which workspace it is.
-                SyncEvent::WorkspaceFound { .. } => {}
-            }
+        while let (Some(atelier), Some(sync)) =
+            (&mut self.atelier_state.atelier, &mut self.sync.service)
+        {
+            let Some(event) = sync.next_event(atelier, Some(&mut self.workspace)) else {
+                return;
+            };
+            self.take_atelier_event(event, cx);
         }
     }
 
-    /// Keeps when `device` was last connected, on this device only.
-    fn device_seen(&mut self, device: DeviceId) {
-        let now = super::trash::seconds_since_1970();
-        match self.workspace.sync_device_seen(device.sync_id(), now) {
-            Ok(()) => self.read_sync_devices(),
-            Err(error) => log::warn!("sync: when a device was seen couldn't be kept: {error}"),
+    fn take_atelier_event(&mut self, event: AtelierEvent, cx: &mut Context<Self>) {
+        match event {
+            AtelierEvent::Changes(received) => {
+                self.after_changes_received(&received, cx);
+                // Its name may be one of them.
+                self.share_workspace_name();
+            }
+            AtelierEvent::Asset(asset_id) => {
+                // Drawn empty while it was missing: read it again.
+                self.decoded_images.forget_image(asset_id);
+            }
+            AtelierEvent::AtelierChanged => self.atelier_received(),
+            AtelierEvent::BackgroundChanged(_) => {}
+            AtelierEvent::Offloaded(id) => self.offload_ended(id, true),
+            AtelierEvent::OffloadStopped(id) => self.offload_ended(id, false),
+            AtelierEvent::KeptAsNew(_, name) => self.show_notice(format!(
+                "A workspace deleted on another device had changes made here: they are in “{name}”"
+            )),
+            AtelierEvent::Removed => {
+                log::info!("sync: this device was removed from the atelier");
+                self.stop_sync();
+                self.sync.removed_here = true;
+                self.read_sync_devices();
+            }
+            AtelierEvent::NewKey(new_key) => self.take_new_key(&new_key, cx),
+            AtelierEvent::Failed(error) => log::error!("sync: {error}"),
+            AtelierEvent::Service(event) => return self.take_service_event(event, cx),
+        }
+        cx.notify();
+    }
+
+    /// What the network tells of devices, transfers and pairing.
+    fn take_service_event(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        match event {
+            SyncEvent::Connected(device) => {
+                log::info!("sync: connected to {device}");
+                self.sync.devices.push(device);
+                self.read_sync_devices();
+                cx.notify();
+            }
+            SyncEvent::Disconnected(device) => {
+                log::info!("sync: disconnected from {device}");
+                self.sync.devices.retain(|connected| *connected != device);
+                self.sync.transferring.remove(&device);
+                // What was on its way with it didn't arrive.
+                self.sync
+                    .recent
+                    .retain(|transfer| transfer.device != device || transfer.done);
+                self.read_sync_devices();
+                cx.notify();
+            }
+            SyncEvent::Transferring { device, transfer } => {
+                self.transfer_started(device, &transfer);
+                cx.notify();
+            }
+            SyncEvent::Transferred { device, transfer } => {
+                self.transfer_ended(device, &transfer);
+                cx.notify();
+            }
+            SyncEvent::Refused { device, refusal } => {
+                if super::sync_settings::needs_the_user(&refusal) {
+                    log::warn!("sync: {device} refused: {refusal:?}");
+                    self.sync.refused = Some((device, refusal));
+                    cx.notify();
+                } else {
+                    log::info!("sync: {device} refused: {refusal:?}");
+                }
+            }
+            SyncEvent::PairingRequest(request) => {
+                self.sync.pairing = Some(request);
+                cx.notify();
+            }
+            SyncEvent::PairingEnded(device) => {
+                if self
+                    .sync
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|request| request.device == device)
+                {
+                    self.sync.pairing = None;
+                    cx.notify();
+                }
+            }
+            // Answered by the atelier's sync, or for a device joining.
+            SyncEvent::Request { .. }
+            | SyncEvent::ThisDeviceRemoved
+            | SyncEvent::KeptElsewhere { .. }
+            | SyncEvent::NewKey { .. }
+            | SyncEvent::WorkspaceFound { .. } => {}
         }
     }
 
@@ -499,7 +475,7 @@ impl Editor {
 
 /// The computer's name, as its system shows it ("MacBook Pro"), or
 /// "This computer" if it can't be read.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     let name = system_computer_name().unwrap_or_default();
     let name = name.trim();
     if name.is_empty() {

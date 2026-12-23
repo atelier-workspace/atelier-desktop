@@ -6,10 +6,11 @@
 //! - [`MissingDatabaseScreen`]: when the pages (`workspace.db`) are missing:
 //!   put them back, or start over with the same phrase.
 //!
-//! [`UnlockScreen`] also takes the phrase of a workspace to join
-//! ([`PhraseTarget::Join`]); `join_screen` then brings its pages.
+//! [`UnlockScreen`] also opens the atelier whose key isn't on this computer,
+//! takes the phrase of an atelier to join ([`PhraseTarget::Join`], then
+//! `join_screen` looks for it), and checks one ([`PhraseTarget::Check`]).
 //!
-//! The phrase of a new workspace is shown by `onboarding`.
+//! The phrase of a new atelier is shown by `onboarding`.
 //!
 //! Each screen is its own small window. Once done, a screen opens the
 //! editor window and closes its own. Simple and functional for now: their final
@@ -18,18 +19,19 @@
 use std::path::PathBuf;
 
 use atelier_core::{
-    BackupError, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedFolder, MissingDatabase,
-    NewWorkspace, OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
+    BackupError, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedAtelier, LockedFolder,
+    MissingDatabase, OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
 };
 use gpui::{
     App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, PathPromptOptions, Render,
-    SharedString, Window, div, prelude::*, px,
+    SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use zeroize::Zeroizing;
 
-use crate::join_screen::JoinStart;
+use crate::editor::Editor;
+use crate::joining::JoinInto;
 use crate::startup::ready_to_show;
-use crate::{theme, window_frame};
+use crate::{startup, theme, window_frame};
 
 // --- The phrase to type ---------------------------------------------------------
 
@@ -44,9 +46,12 @@ pub enum PhraseTarget {
     /// Restoring a backup in place of the missing pages (ADR 0032), when
     /// this computer doesn't keep the key.
     RestoreBackup(Box<MissingDatabase>, PathBuf),
-    /// Joining, in this empty folder, a workspace another device holds
-    /// (ADR 0086). `None` once the phrase was taken.
-    Join(Option<Box<NewWorkspace>>),
+    /// Opening the atelier, whose key isn't on this computer.
+    UnlockAtelier(Box<LockedAtelier>),
+    /// Joining the atelier another device has (ADR 0110).
+    Join(JoinInto),
+    /// Checking a phrase against the atelier open in this editor.
+    Check(WeakEntity<Editor>),
 }
 
 /// Asks for the recovery phrase, then opens the workspace (or starts it
@@ -58,7 +63,19 @@ pub struct UnlockScreen {
     typed: Zeroizing<String>,
     /// Why the last try failed, shown under the field.
     error: Option<SharedString>,
+    /// Whether the phrase checked is the atelier's.
+    is_right: bool,
     focus_handle: FocusHandle,
+}
+
+/// What the screen says first when the keychain refused to give the key.
+fn keychain_failure(reason: &LockReason) -> Option<SharedString> {
+    match reason {
+        LockReason::KeychainFailed(error) => {
+            Some(format!("The keychain couldn't give the key: {error}.").into())
+        }
+        _ => None,
+    }
 }
 
 impl UnlockScreen {
@@ -66,21 +83,19 @@ impl UnlockScreen {
     /// `vault` afterwards.
     pub fn new(target: PhraseTarget, vault: Box<dyn KeyVault>, cx: &mut Context<Self>) -> Self {
         let error = match &target {
-            PhraseTarget::Unlock(locked) => match locked.reason() {
-                LockReason::KeychainFailed(error) => Some(SharedString::from(format!(
-                    "The keychain couldn't give the key: {error}."
-                ))),
-                _ => None,
-            },
+            PhraseTarget::Unlock(locked) => keychain_failure(locked.reason()),
+            PhraseTarget::UnlockAtelier(locked) => keychain_failure(&locked.reason()),
             PhraseTarget::StartOver(_)
             | PhraseTarget::RestoreBackup(..)
-            | PhraseTarget::Join(_) => None,
+            | PhraseTarget::Join(_)
+            | PhraseTarget::Check(_) => None,
         };
         Self {
             target,
             vault,
             typed: Zeroizing::new(String::new()),
             error,
+            is_right: false,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -109,11 +124,22 @@ impl UnlockScreen {
                  to open the backup.",
                 "Restore",
             ),
+            PhraseTarget::UnlockAtelier(_) => (
+                "Enter your recovery phrase",
+                "This computer doesn't have the key of your atelier (a copy, or a reset keychain). \
+                 Its 24 words open it; this computer then keeps the key.",
+                "Unlock",
+            ),
             PhraseTarget::Join(_) => (
-                "Join a workspace on this network",
-                "Enter the 24-word recovery phrase of the workspace. Atelier then looks for one of \
-                 your devices that has it, on this network, and brings your pages from it.",
+                "Join your atelier",
+                "Enter your 24-word recovery phrase. Atelier then looks for one of your devices, \
+                 on this network, and brings your workspaces from it.",
                 "Join",
+            ),
+            PhraseTarget::Check(_) => (
+                "Check a recovery phrase",
+                "Enter the 24 words you kept, to know whether they are the ones of this atelier.",
+                "Check",
             ),
             PhraseTarget::StartOver(_) => (
                 "Start over with an empty workspace",
@@ -135,11 +161,13 @@ impl UnlockScreen {
         match keystroke.key.as_str() {
             "backspace" => {
                 self.typed.pop();
+                self.is_right = false;
             }
             "enter" => return self.submit(window, cx),
             _ => {
                 if let Some(character) = &keystroke.key_char {
                     self.typed.push_str(character);
+                    self.is_right = false;
                 }
             }
         }
@@ -162,8 +190,46 @@ impl UnlockScreen {
                 return cx.notify();
             }
         };
-        if matches!(self.target, PhraseTarget::Join(_)) {
-            return self.join(&phrase, window, cx);
+        self.error = None;
+        match &mut self.target {
+            PhraseTarget::Join(into) => {
+                let into = into.take();
+                return self.join(into, &phrase, window, cx);
+            }
+            PhraseTarget::Check(editor) => {
+                let checked = editor.update(cx, |editor, _| editor.is_recovery_phrase(&phrase));
+                match checked.unwrap_or_else(|_| Err("Atelier's window was closed".to_string())) {
+                    Ok(is_right) => {
+                        self.is_right = is_right;
+                        if !is_right {
+                            self.error = Some("These words aren't this atelier's.".into());
+                        }
+                    }
+                    Err(error) => self.error = Some(sentence(&error).into()),
+                }
+                return cx.notify();
+            }
+            PhraseTarget::UnlockAtelier(locked) => {
+                return match locked.unlock(&phrase, self.vault.as_mut()) {
+                    Ok(atelier) => {
+                        let (startup, atelier) =
+                            startup::open_last_workspace(atelier, startup::this_device_vault());
+                        crate::show_startup(startup, atelier, cx);
+                        window.remove_window();
+                    }
+                    Err(StoreError::Key(KeyError::WrongPhrase)) => {
+                        self.error = Some("This phrase doesn't open this atelier.".into());
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        self.error = Some(sentence(&error.to_string()).into());
+                        cx.notify();
+                    }
+                };
+            }
+            PhraseTarget::Unlock(_)
+            | PhraseTarget::StartOver(_)
+            | PhraseTarget::RestoreBackup(..) => {}
         }
         let opened = match &mut self.target {
             PhraseTarget::Unlock(locked) => locked.unlock(&phrase, self.vault.as_mut()),
@@ -173,7 +239,9 @@ impl UnlockScreen {
             PhraseTarget::RestoreBackup(missing, backup) => missing
                 .restore_backup(backup, Some(&phrase), self.vault.as_mut())
                 .map_err(store_error_of),
-            PhraseTarget::Join(_) => return,
+            PhraseTarget::UnlockAtelier(_) | PhraseTarget::Join(_) | PhraseTarget::Check(_) => {
+                return;
+            }
         };
         match opened {
             Ok(opened) => return open_opened_and_close(opened, window, cx),
@@ -187,23 +255,33 @@ impl UnlockScreen {
 }
 
 impl UnlockScreen {
-    /// Takes the workspace another device holds, whose phrase is
-    /// `phrase`, then looks for that device (`join_screen`).
-    fn join(&mut self, phrase: &RecoveryPhrase, window: &mut Window, cx: &mut Context<Self>) {
-        let PhraseTarget::Join(new_workspace) = &mut self.target else {
-            return;
+    /// "Back": from joining, the onboarding again.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let can_close = match &mut self.target {
+            PhraseTarget::Join(into) => into.back_to_onboarding(false, cx),
+            _ => true,
         };
-        let Some(new_workspace) = new_workspace.take() else {
-            return;
-        };
-        match new_workspace.join(phrase) {
-            Ok(joining) => {
-                let vault = std::mem::replace(&mut self.vault, crate::startup::this_device_vault());
-                crate::open_join_window(JoinStart::Search(Box::new(joining)), vault, cx);
+        if can_close {
+            window.remove_window();
+        }
+    }
+
+    /// Looks for the atelier whose phrase is `phrase` (`join_screen`).
+    fn join(
+        &mut self,
+        into: JoinInto,
+        phrase: &RecoveryPhrase,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match phrase.workspace_key() {
+            Ok(key) => {
+                let vault = std::mem::replace(&mut self.vault, startup::this_device_vault());
+                crate::open_join_window(into, key, vault, cx);
                 window.remove_window();
             }
             Err(error) => {
-                // The folder isn't empty: nothing to join into.
+                self.target = PhraseTarget::Join(into);
                 self.error = Some(sentence(&error.to_string()).into());
                 cx.notify();
             }
@@ -260,10 +338,25 @@ impl Render for UnlockScreen {
                             .child(error),
                     )
                 })
+                .when(self.is_right, |screen| {
+                    screen.child(
+                        div()
+                            .debug_selector(|| "phrase-is-right".to_string())
+                            .child("These are the words of this atelier."),
+                    )
+                })
                 .child(
                     div()
                         .flex()
                         .gap(px(10.))
+                        .when(
+                            matches!(self.target, PhraseTarget::Join(_) | PhraseTarget::Check(_)),
+                            |buttons| {
+                                buttons.child(button("phrase-back", "Back", false, cx).on_click(
+                                    cx.listener(|screen, _, window, cx| screen.leave(window, cx)),
+                                ))
+                            },
+                        )
                         .child(
                             button("paste", "Paste", false, cx)
                                 .on_click(cx.listener(|screen, _, _, cx| screen.paste(cx))),
@@ -486,17 +579,6 @@ pub(crate) fn open_workspace_and_close(
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
-    // A joined workspace whose pages didn't come yet waits for them: the
-    // welcome pages would go to every device (ADR 0086).
-    if workspace.is_waiting_for_its_pages().unwrap_or(false) {
-        crate::open_join_window(
-            JoinStart::Receive(Box::new(workspace)),
-            crate::startup::this_device_vault(),
-            cx,
-        );
-        window.remove_window();
-        return;
-    }
     match ready_to_show(workspace) {
         Ok((workspace, start_page)) => {
             crate::open_editor_window(workspace, start_page, cx);
@@ -550,7 +632,7 @@ pub(crate) fn title(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-fn explanation(text: &'static str, cx: &gpui::App) -> impl IntoElement {
+pub(crate) fn explanation(text: &'static str, cx: &gpui::App) -> impl IntoElement {
     div().text_color(theme::palette(cx).text_muted).child(text)
 }
 

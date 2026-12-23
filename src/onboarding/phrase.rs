@@ -1,28 +1,30 @@
 //! The three screens of the recovery phrase: what it is for, the 24 words to
 //! keep, and a check that they were kept. Only after that check is the
-//! workspace created (ADR 0065 in the docs repository).
+//! atelier made (ADR 0065 in the docs repository).
 
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant};
 
-use atelier_core::{KeyVault, NewWorkspace, RECOVERY_PHRASE_WORD_COUNT};
+use atelier_core::{KeyVault, NewAtelier, RECOVERY_PHRASE_WORD_COUNT};
 use gpui::{
-    App, AsyncApp, ClipboardItem, Context, CursorStyle, FontWeight, KeyDownEvent, SharedString,
-    Window, div, prelude::*, px, svg,
+    App, AsyncApp, ClipboardItem, Context, CursorStyle, Div, FontWeight, KeyDownEvent,
+    SharedString, Window, div, prelude::*, px, svg,
 };
 use zeroize::Zeroizing;
 
 use super::Onboarding;
+use crate::arrival_screen::NEW_WORKSPACE_NAME;
 use crate::editor::CaretBlink;
-use crate::key_screens::{button, sentence, title};
-use crate::startup::ready_to_show;
+use crate::joining::JoinInto;
+use crate::key_screens::{PhraseTarget, button, sentence, title};
+use crate::startup::{self, Startup};
 use crate::theme;
 
 /// How long copied words stay in the clipboard.
 const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(60);
 
 /// How many words the check asks for, each from its own part of the phrase.
-const ASKED_WORD_COUNT: usize = 3;
+pub(crate) const ASKED_WORD_COUNT: usize = 3;
 
 /// The questions of the first screen, and their answers.
 const EXPLANATIONS: [(&str, &str); 3] = [
@@ -45,10 +47,10 @@ const EXPLANATIONS: [(&str, &str); 3] = [
 
 /// What the three screens keep, from one to another.
 pub(super) struct Phrase {
-    /// `None` once given to "Join a workspace on this network".
-    pub(super) new_workspace: Option<Box<NewWorkspace>>,
-    /// Where the new workspace's key goes.
-    vault: Box<dyn KeyVault>,
+    /// `None` once another window took it, to join.
+    pub(super) new_atelier: Option<Box<NewAtelier>>,
+    /// Where the new atelier's key goes.
+    pub(super) vault: Box<dyn KeyVault>,
     pub(super) words: Vec<&'static str>,
     /// Whether the words were copied (the screen says so).
     copied: bool,
@@ -59,15 +61,15 @@ pub(super) struct Phrase {
     /// The field the keyboard writes in.
     active_field: usize,
     caret_blink: CaretBlink,
-    /// Why the workspace couldn't be created.
+    /// Why the atelier couldn't be made.
     error: Option<SharedString>,
 }
 
 impl Phrase {
-    pub(super) fn new(new_workspace: Box<NewWorkspace>, vault: Box<dyn KeyVault>) -> Self {
+    pub(super) fn new(new_atelier: Box<NewAtelier>, vault: Box<dyn KeyVault>) -> Self {
         Self {
-            words: new_workspace.phrase().words(),
-            new_workspace: Some(new_workspace),
+            words: new_atelier.phrase().words(),
+            new_atelier: Some(new_atelier),
             vault,
             copied: false,
             asked: random_places(),
@@ -96,10 +98,28 @@ impl Phrase {
 
 /// One place in each third of the phrase, different from one launch to the
 /// next. Not a secret: it only chooses which words are asked for.
-fn random_places() -> [usize; ASKED_WORD_COUNT] {
+pub(crate) fn random_places() -> [usize; ASKED_WORD_COUNT] {
     let part = RECOVERY_PHRASE_WORD_COUNT / ASKED_WORD_COUNT;
     let random = RandomState::new();
     std::array::from_fn(|field| field * part + random.hash_one(field) as usize % part)
+}
+
+/// Copies `words`, and empties the clipboard after [`CLIPBOARD_LIFETIME`] if
+/// it still holds them.
+pub(crate) fn copy_for_a_minute(words: &[&'static str], cx: &mut App) {
+    let words = Zeroizing::new(words.join(" "));
+    cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
+    // On the app, not on a window: it may be closed by then.
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        cx.background_executor().timer(CLIPBOARD_LIFETIME).await;
+        cx.update(|cx| {
+            let held = cx.read_from_clipboard().and_then(|item| item.text());
+            if held.as_deref() == Some(words.as_str()) {
+                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            }
+        });
+    })
+    .detach();
 }
 
 impl Onboarding {
@@ -113,24 +133,10 @@ impl Onboarding {
             .advance(Instant::now(), false, find, window, cx)
     }
 
-    /// Copies the words, and empties the clipboard later if it still holds
-    /// them.
     fn copy_words(&mut self, cx: &mut Context<Self>) {
-        let words = Zeroizing::new(self.phrase.words.join(" "));
-        cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
+        copy_for_a_minute(&self.phrase.words, cx);
         self.phrase.copied = true;
         cx.notify();
-        // On the app, not on this window: it may be closed by then.
-        App::spawn(cx, async move |cx: &mut AsyncApp| {
-            cx.background_executor().timer(CLIPBOARD_LIFETIME).await;
-            cx.update(|cx| {
-                let held = cx.read_from_clipboard().and_then(|item| item.text());
-                if held.as_deref() == Some(words.as_str()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                }
-            });
-        })
-        .detach();
     }
 
     /// Opens the print panel on the words.
@@ -158,7 +164,7 @@ impl Onboarding {
         self.phrase.wake_caret();
         let phrase = &mut self.phrase;
         match keystroke.key.as_str() {
-            "enter" => return self.create_workspace(window, cx),
+            "enter" => return self.create_atelier(window, cx),
             "tab" => {
                 // Shift goes back: forward by all the fields but one.
                 let step = if keystroke.modifiers.shift {
@@ -183,51 +189,57 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// "Join a workspace on this network": asks for the phrase of the
-    /// workspace to join instead (ADR 0086), and closes the onboarding.
+    /// "Already use Atelier on another device?": asks for the phrase of the
+    /// atelier to join instead (ADR 0110), and closes the onboarding.
     pub(super) fn join_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(new_workspace) = self.phrase.new_workspace.take() else {
+        let Some(new_atelier) = self.phrase.new_atelier.take() else {
             return;
         };
-        let vault = std::mem::replace(&mut self.phrase.vault, crate::startup::this_device_vault());
-        crate::open_phrase_window(
-            crate::key_screens::PhraseTarget::Join(Some(new_workspace)),
-            vault,
-            cx,
-        );
+        let vault = std::mem::replace(&mut self.phrase.vault, startup::this_device_vault());
+        let into = JoinInto::New(Some(new_atelier));
+        crate::open_phrase_window(PhraseTarget::Join(into), vault, cx);
         window.remove_window();
     }
 
-    /// Creates the workspace and opens it, once the words are checked. A
-    /// failed creation is said on the screen, and can be tried again with
-    /// the same phrase.
-    pub(super) fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes the atelier and opens it, once the words are checked: on a new
+    /// workspace, or on one this computer already had. A failure is said on
+    /// the screen, and it can be tried again with the same phrase.
+    pub(super) fn create_atelier(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.phrase.is_verified() {
             return;
         }
-        let Some(new_workspace) = &mut self.phrase.new_workspace else {
+        let Some(new_atelier) = &mut self.phrase.new_atelier else {
             return;
         };
-        match new_workspace.create(self.phrase.vault.as_mut()) {
-            Ok(workspace) => {
-                match ready_to_show(workspace) {
-                    Ok((workspace, start_page)) => {
-                        let editor = crate::open_editor_window(workspace, start_page, cx);
-                        if let Some(chosen) = self.import.pending()
-                            && let Err(error) = editor
-                                .update(cx, |editor, _, cx| editor.import_on_opening(chosen, cx))
-                        {
-                            log::warn!("the chosen import couldn't start: {error}");
-                        }
-                    }
-                    Err(failure) => crate::open_failure_window(failure, cx),
-                }
-                window.remove_window();
-            }
+        let mut atelier = match new_atelier.create(self.phrase.vault.as_mut()) {
+            Ok(atelier) => atelier,
             Err(error) => {
                 self.phrase.error = Some(sentence(&error.to_string()).into());
-                cx.notify();
+                return cx.notify();
             }
+        };
+        self.phrase.new_atelier = None;
+        window.remove_window();
+        if !self.adopts
+            && let Err(error) = atelier.create_workspace(NEW_WORKSPACE_NAME)
+        {
+            // The atelier's own window then offers to make one again.
+            log::error!("the first workspace couldn't be made: {error}");
+        }
+        let (startup, atelier) =
+            startup::open_last_workspace(atelier, startup::this_device_vault());
+        let chosen = self.import.pending();
+        match (startup, atelier, chosen) {
+            (Startup::Ready(workspace, start_page), Some(atelier), Some(chosen)) => {
+                crate::held_atelier::hold(atelier, cx);
+                let editor = crate::open_editor_window(*workspace, start_page, cx);
+                if let Err(error) =
+                    editor.update(cx, |editor, _, cx| editor.import_on_opening(chosen, cx))
+                {
+                    log::warn!("the chosen import couldn't start: {error}");
+                }
+            }
+            (startup, atelier, _) => crate::show_startup(startup, atelier, cx),
         }
     }
 }
@@ -279,10 +291,10 @@ pub(super) fn explanation_screen(cx: &App) -> impl IntoElement {
         )
 }
 
-/// The 24 words, and the button that copies them.
-pub(super) fn words_screen(phrase: &Phrase, cx: &mut Context<Onboarding>) -> impl IntoElement {
+/// The words of a recovery phrase, numbered, as many a line as fit.
+pub(crate) fn words_grid(words: &[&'static str], cx: &App) -> Div {
     let palette = *theme::palette(cx);
-    let words = phrase.words.iter().enumerate().map(|(index, word)| {
+    let words = words.iter().enumerate().map(|(index, word)| {
         div()
             .w(px(132.))
             .flex()
@@ -301,6 +313,12 @@ pub(super) fn words_screen(phrase: &Phrase, cx: &mut Context<Onboarding>) -> imp
             )
             .child(*word)
     });
+    div().flex().flex_wrap().gap(px(6.)).children(words)
+}
+
+/// The 24 words, and the button that copies them.
+pub(super) fn words_screen(phrase: &Phrase, cx: &mut Context<Onboarding>) -> impl IntoElement {
+    let palette = *theme::palette(cx);
     let copy_label = if phrase.copied {
         "Copied"
     } else {
@@ -315,19 +333,10 @@ pub(super) fn words_screen(phrase: &Phrase, cx: &mut Context<Onboarding>) -> imp
         .items_center()
         .gap(px(14.))
         .child(title("Save these 24 words"))
-        .child(
-            div().text_color(palette.text_muted).child(
-                "In this order. Once your workspace is created, they are never shown again.",
-            ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .w(px(546.))
-                .children(words),
-        )
+        .child(div().text_color(palette.text_muted).child(
+            "In this order. They open your atelier on a new computer, or if you lose this one.",
+        ))
+        .child(words_grid(&phrase.words, cx).w(px(546.)))
         .child(
             div()
                 .flex()

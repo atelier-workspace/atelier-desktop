@@ -292,6 +292,44 @@ fn each_tool_of_the_toolbar_has_its_key(cx: &mut TestAppContext) {
     }
 }
 
+/// Opens the board of [`open_cities`] with a click on its row of the
+/// sidebar, which leaves the keyboard on the tree.
+fn open_board_from_the_sidebar(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
+    let row = editor.read_with(cx, |editor, _| {
+        let board = editor.pane.whiteboard.as_ref().unwrap().id;
+        let listed = editor.visible_sidebar_pages();
+        listed.iter().position(|&page| page == board).unwrap()
+    });
+    let row = cx
+        .debug_bounds(format!("sidebar-row-{row}").leak())
+        .expect("the row is drawn");
+    cx.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.shows_whiteboard());
+        assert!(editor.sidebar_keyboard_target().is_some());
+    });
+}
+
+#[gpui::test]
+fn the_tools_have_their_keys_on_a_board_opened_from_the_sidebar(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    open_board_from_the_sidebar(&editor, cx);
+    cx.simulate_keystrokes("s");
+    let sticky_note = BoardTool::Shape(ShapeForm::StickyNote);
+    assert_eq!(tool_in_hand(&editor, cx), sticky_note);
+}
+
+#[gpui::test]
+fn a_press_on_the_canvas_takes_the_keyboard_from_the_sidebar(cx: &mut TestAppContext) {
+    let (editor, cx, _) = open_cities(cx);
+    open_board_from_the_sidebar(&editor, cx);
+    click_canvas(&editor, FREE, Modifiers::none(), cx);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.sidebar_keyboard_target(), None);
+    });
+}
+
 #[gpui::test]
 fn dragging_with_a_shape_in_hand_draws_its_size(cx: &mut TestAppContext) {
     let (editor, cx, _) = open_cities(cx);

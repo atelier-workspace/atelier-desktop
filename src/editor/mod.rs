@@ -79,6 +79,8 @@
 //! - `whiteboard_view`: a whiteboard shown in the window: its canvas, its
 //!   cards, its title and its toolbar (ADR 0025).
 
+mod atelier;
+mod atelier_settings;
 mod backups;
 mod block_drag;
 mod block_flash;
@@ -141,6 +143,7 @@ mod page_cover;
 mod page_history;
 mod page_menu;
 mod page_palette;
+mod pairing_request;
 mod pane;
 mod panel_motion;
 mod panel_resize;
@@ -211,9 +214,12 @@ mod whiteboard_ui_tests;
 mod whiteboard_view;
 mod whiteboard_zoom;
 mod workspace_name;
+mod workspace_switcher;
 
 pub(crate) use backups::backup_folder_of;
 pub(crate) use page_cover::read_image_file;
+pub(crate) use sync::computer_name;
+pub(crate) use trash::seconds_since_1970;
 
 use std::{
     cell::{Cell, RefCell},
@@ -686,6 +692,8 @@ pub struct Editor {
     trash_panel_open: bool,
     /// Whether the sidebar's feedback menu is open (see `feedback`).
     feedback_menu_open: bool,
+    /// The atelier the open workspace belongs to (see `atelier`).
+    atelier_state: atelier::AtelierState,
     /// A deletion for good waiting for the user's yes, if any.
     confirmation: Option<Confirmation>,
     /// The import running, if any (see `import_screen`).
@@ -1025,6 +1033,7 @@ impl Editor {
             notification_card: None,
             trash_panel_open: false,
             feedback_menu_open: false,
+            atelier_state: Default::default(),
             confirmation: None,
             import: None,
             backups: None,
@@ -1243,6 +1252,7 @@ impl Editor {
         }
         // The workspace is closed: a confirmed restore can replace it.
         self.restore_after_closing();
+        self.finish_after_closing();
     }
 
     /// Saves every change now (after the timer, when changing page). If saving fails, the changes stay in memory and the next
@@ -1954,6 +1964,10 @@ impl Editor {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        // The pairing window is over everything: it closes first.
+        if self.refuse_pairing(cx) {
+            return;
+        }
         if self.has_focused_field() {
             return self.field_escape(cx);
         }
@@ -1980,6 +1994,7 @@ impl Editor {
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
             || self.close_feedback_menu(cx)
+            || self.close_workspace_menu(cx)
             || self.clear_row_selection(cx)
         {
             return;
@@ -4955,6 +4970,7 @@ impl Render for Editor {
         let sidebar_is_in_use = self.settings_panel.is_some()
             || self.trash_panel_open
             || self.feedback_menu_open
+            || self.atelier_state.menu_open
             || self.page_menu.is_some()
             || self.sync.panel.is_some()
             || self.is_moving_a_page_with_the_palette()
@@ -5593,7 +5609,8 @@ impl Render for Editor {
             .children(self.render_import_dialog(cx))
             .children(self.render_shortcuts_list(cx))
             .children(self.render_notification_card(cx))
-            .children(self.render_confirmation(window_corners, cx));
+            .children(self.render_confirmation(window_corners, cx))
+            .children(self.render_pairing_request(window_corners, cx));
         window_frame::frame(content, window, cx)
     }
 }

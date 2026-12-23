@@ -7,13 +7,15 @@
 //! shortcuts are those of the app (`crate::commands::bind_keys`).
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use atelier_core::{
-    AssetId, Block, BlockKind, Caret, DocumentId, MemoryPageStore, PageFormatError,
-    PagePropertiesValues, PageStore, StoreChanges, StoreError, StoredDocument, Workspace,
-    WorkspaceSettings,
+    AssetId, Atelier, Block, BlockKind, Caret, DocumentId, InsecureFileKeyVault, MemoryKeyVault,
+    MemoryPageStore, OpenedAtelier, PageFormatError, PagePropertiesValues, PageStore, StoreChanges,
+    StoreError, StoredDocument, Workspace, WorkspaceSettings, open_atelier,
 };
+use atelier_sync::AtelierSync;
 use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
 use super::Editor;
@@ -39,7 +41,7 @@ pub(super) fn open_editor<'test>(
 
 /// Opens an editor on `page_id` of `workspace`, focused, with the app's
 /// shortcuts and the cursor at `caret`.
-pub(super) fn open_editor_on(
+pub(crate) fn open_editor_on(
     cx: &mut TestAppContext,
     workspace: Workspace,
     page_id: DocumentId,
@@ -56,10 +58,42 @@ pub(super) fn open_editor_on(
     (editor, cx)
 }
 
+/// The keys of a test's data folder, in plain files there.
+pub(super) fn test_vault(data_folder: &Path) -> InsecureFileKeyVault {
+    InsecureFileKeyVault::new(data_folder.join("keys"))
+}
+
+/// A new atelier in `data_folder`, without a workspace.
+pub(crate) fn new_atelier(data_folder: &Path) -> Atelier {
+    let mut vault = test_vault(data_folder);
+    let Ok(OpenedAtelier::New(mut new)) = open_atelier(data_folder, &mut vault) else {
+        panic!("an empty folder has no atelier");
+    };
+    new.create(&mut vault).unwrap()
+}
+
+/// The atelier of `data_folder`, closed since.
+pub(super) fn reopen_atelier(data_folder: &Path) -> Atelier {
+    match open_atelier(data_folder, &mut test_vault(data_folder)) {
+        Ok(OpenedAtelier::Ready(atelier)) => atelier,
+        Ok(_) => panic!("its key is in the folder"),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Makes `editor` sync `atelier`, off the network, whatever its workspace is.
+pub(super) fn sync_off_network(editor: &mut Editor, mut atelier: Atelier) {
+    let mut vault = MemoryKeyVault::default();
+    let open = Some(&editor.workspace);
+    let sync = AtelierSync::start(&mut atelier, open, "Computer", &mut vault, false, || {});
+    editor.use_atelier(atelier);
+    editor.sync.service = Some(sync.unwrap());
+}
+
 /// Clicks the middle of the element tagged `selector` (`debug_selector`),
 /// once everything pending has run. Panics when it isn't drawn, which
 /// makes the test fail with its name.
-pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(crate) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
     let bounds = cx
         .debug_bounds(selector)
@@ -69,7 +103,7 @@ pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
 
 /// Whether the element tagged `selector` (`debug_selector`) is on screen,
 /// once everything pending has run.
-pub(super) fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+pub(crate) fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.run_until_parked();
     cx.debug_bounds(selector).is_some()
 }

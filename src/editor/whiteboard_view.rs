@@ -481,12 +481,13 @@ impl Editor {
             .or(view.image_address.as_ref())
     }
 
-    /// Whether a letter typed now takes a tool of the board: nothing else
-    /// has the keyboard.
+    /// Whether a letter typed now takes a tool of the board: nothing is
+    /// typed elsewhere. The sidebar's tree may have the keyboard, as after
+    /// a click on the board's row: it only uses the arrows, Enter and the
+    /// shortcuts of its pages, so the letters stay the board's.
     pub(super) fn board_has_keys(&self) -> bool {
         self.shows_whiteboard()
             && !self.panel_has_focus
-            && !self.keys_go_to_page()
             && !self.typing_goes_to_field()
             && self.confirmation.is_none()
     }

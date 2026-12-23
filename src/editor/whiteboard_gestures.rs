@@ -283,7 +283,8 @@ impl Editor {
     // --- Pressing ---------------------------------------------------------------
 
     /// A press on the canvas: whatever is there, the tool in hand says what
-    /// it does.
+    /// it does. The keyboard leaves the sidebar's tree, as with a click in a
+    /// page.
     pub(super) fn on_board_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -291,6 +292,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        self.leave_sidebar_keyboard(cx);
         // Space held: the press takes the board, whatever is under it.
         if self.space_holds_board() {
             return self.start_board_pan(MouseButton::Left, event.position, cx);

@@ -1,14 +1,17 @@
 //! Which workspace the app opens at launch, and where it lives on disk
 //! (ADR 0007 in the docs repository).
 //!
-//! - By default, the user's workspace, in the app's data folder:
-//!   `~/Library/Application Support/Atelier/workspaces/<id>/` on macOS. The
-//!   first launch creates it with the welcome pages; the next ones open it
-//!   again, with everything written since. Only an official build uses
-//!   that folder (and a local release candidate); every other build uses
+//! - By default, the atelier of the app's data folder (ADR 0110),
+//!   `~/Library/Application Support/Atelier/` on macOS, on the workspace
+//!   open last (`workspaces`). The first launch makes the atelier and a
+//!   workspace with the welcome pages. Only an official build uses that
+//!   folder (and a local release candidate); every other build uses
 //!   "Atelier Dev" (`build_kind`).
-//! - `--workspace <folder>`: the workspace in that folder (created if
-//!   needed). Useful to try things without touching one's real notes.
+//! - `--atelier <folder>` (development builds only): the same, in that data
+//!   folder. Two of them sync on one computer.
+//! - `--workspace <folder>`: the workspace in that folder alone, without an
+//!   atelier or sync (created if needed). Useful to try things without
+//!   touching one's real notes.
 //! - `--stress`, `--bench <n>`, `--stress-databases [n]` (see
 //!   `stress_databases`), `--stress-whiteboard [n]` (see
 //!   `stress_whiteboard`) and `--stress-previews [n]` (see
@@ -37,9 +40,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use atelier_core::{
-    DevicePeerId, DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase,
-    NewWorkspace, NewerWorkspace, OpenedFolder, PAGE_FORMAT_VERSION, PageFormatError,
-    PendingUpgrade, StoreError, SystemKeyVault, Workspace, open_workspace_folder,
+    Atelier, DevicePeerId, DocumentId, InsecureFileKeyVault, KeyVault, LockedAtelier, LockedFolder,
+    MissingDatabase, NewAtelier, NewerWorkspace, OpenedAtelier, OpenedFolder, PAGE_FORMAT_VERSION,
+    PageFormatError, PendingUpgrade, StoreError, Workspace, open_atelier, open_workspace_folder,
 };
 
 use crate::build_kind::BUILD_KIND;
@@ -47,22 +50,23 @@ use crate::sample;
 use crate::stress_databases::StressDatabases;
 use crate::stress_previews;
 use crate::stress_whiteboard;
+use crate::workspaces;
 
 /// What the app opens at launch.
 pub enum Startup {
     /// A workspace, and the page to show first.
     Ready(Box<Workspace>, DocumentId),
-    /// No workspace yet: the onboarding shows its recovery phrase, then
-    /// creates it.
-    Onboarding(Box<NewWorkspace>, Box<dyn KeyVault>),
-    /// No workspace yet, and `--join` (development builds): asks for the
-    /// recovery phrase of a workspace to join (ADR 0086).
-    Join(Box<NewWorkspace>, Box<dyn KeyVault>),
-    /// A workspace joined from another device, whose pages didn't come
-    /// yet: the join window waits for them.
-    WaitingForPages(Box<Workspace>, Box<dyn KeyVault>),
-    /// The recovery phrase is needed: the key isn't on this computer, or
-    /// the keys file is missing.
+    /// No atelier yet: the onboarding shows its recovery phrase, then makes
+    /// it, or joins the one of another device.
+    Onboarding(Box<NewAtelier>, Box<dyn KeyVault>),
+    /// The atelier's key isn't on this computer: its recovery phrase is
+    /// needed.
+    UnlockAtelier(Box<LockedAtelier>, Box<dyn KeyVault>),
+    /// The atelier has no workspace ready on this computer: its window waits
+    /// for one to arrive, or makes one (`arrival_screen`).
+    NoWorkspace(Box<Atelier>),
+    /// The recovery phrase of a workspace opened alone is needed: the key
+    /// isn't on this computer, or the keys file is missing.
     AskPhrase(Box<LockedFolder>, Box<dyn KeyVault>),
     /// The keys file is here but not the pages (`workspace.db`): put them
     /// back, or start over.
@@ -109,44 +113,23 @@ impl From<String> for OpenFailure {
     }
 }
 
-/// Reads the command line and opens the workspace to show.
-pub fn open_from_args() -> Startup {
-    let all_args: Vec<String> = std::env::args().collect();
-    if let Some(stress) = StressDatabases::from_args(&all_args) {
-        let (workspace, start_page) = stress.build();
-        return Startup::Ready(Box::new(workspace), start_page);
+/// Reads the command line and opens the workspace to show, with its atelier
+/// if it has one.
+pub fn open_from_args() -> (Startup, Option<Atelier>) {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(startup) = generated_workspace(&args) {
+        return (startup, None);
     }
-    if let Some(preview_count) = stress_previews::preview_count_from_args(&all_args) {
-        let (workspace, start_page) = stress_previews::build(preview_count);
-        return Startup::Ready(Box::new(workspace), start_page);
-    }
-    if let Some(stroke_count) = stress_whiteboard::stroke_count_from_args(&all_args) {
-        let (workspace, start_page) = stress_whiteboard::build(stroke_count);
-        return Startup::Ready(Box::new(workspace), start_page);
-    }
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter().skip(1);
     let mut workspace_folder = None;
+    let mut atelier_folder = None;
     let mut insecure_dev_keys = false;
-    let mut new_folder_start = NewFolderStart::Editor;
     let mut simulation = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--stress" => {
-                let (workspace, start_page) = sample::stress();
-                return Startup::Ready(Box::new(workspace), start_page);
-            }
-            "--bench" => {
-                let block_count = args
-                    .next()
-                    .and_then(|count| count.parse().ok())
-                    .unwrap_or(10_000);
-                let (workspace, start_page) = sample::bench(block_count);
-                return Startup::Ready(Box::new(workspace), start_page);
-            }
             "--workspace" => workspace_folder = args.next().map(PathBuf::from),
+            "--atelier" => atelier_folder = args.next().map(PathBuf::from),
             "--insecure-dev-keys" => insecure_dev_keys = true,
-            "--join" => new_folder_start = NewFolderStart::Join,
-            "--onboarding" => new_folder_start = NewFolderStart::Onboarding,
             "--simulate-update" => {
                 simulation = Some(Simulation::Update(UpdateSimulation::Succeeds));
             }
@@ -160,24 +143,51 @@ pub fn open_from_args() -> Startup {
             _ => {}
         }
     }
-    let chosen_folder = workspace_folder.is_some();
-    let folder = match workspace_folder {
-        Some(folder) => folder,
-        None => match default_workspace_folder() {
-            Ok(folder) => folder,
-            Err(message) => return Startup::Failed(message.into()),
-        },
+    if let Some(folder) = atelier_folder
+        && !BUILD_KIND.is_installed_app()
+    {
+        // Set once, at launch, before anything reads the data folder.
+        let _ = CHOSEN_DATA_FOLDER.set(folder);
+    }
+    let folder = match workspace_folder.clone().map_or_else(app_data_folder, Ok) {
+        Ok(folder) => folder,
+        Err(message) => return (Startup::Failed(message.into()), None),
     };
     if insecure_dev_keys {
         // Set once, at launch: the editor window reads it later.
         let _ = INSECURE_KEYS_FOLDER.set(folder.join("insecure-dev-keys"));
     }
-    let startup = open_folder(&folder, this_device_vault());
-    let startup = if BUILD_KIND.is_installed_app() {
-        startup
+    let (startup, atelier) = if workspace_folder.is_some() {
+        (open_alone(&folder, this_device_vault()), None)
     } else {
-        development_start(startup, new_folder_start, chosen_folder, &folder)
+        open_atelier_in(&folder, this_device_vault())
     };
+    (simulated(startup, simulation), atelier)
+}
+
+/// The workspace a generated-workspace option asks for, in memory only.
+fn generated_workspace(all_args: &[String]) -> Option<Startup> {
+    let (workspace, start_page) = if let Some(stress) = StressDatabases::from_args(all_args) {
+        stress.build()
+    } else if let Some(preview_count) = stress_previews::preview_count_from_args(all_args) {
+        stress_previews::build(preview_count)
+    } else if let Some(stroke_count) = stress_whiteboard::stroke_count_from_args(all_args) {
+        stress_whiteboard::build(stroke_count)
+    } else if all_args.iter().any(|arg| arg == "--stress") {
+        sample::stress()
+    } else {
+        let bench = all_args.iter().position(|arg| arg == "--bench")?;
+        let block_count = all_args
+            .get(bench + 1)
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(10_000);
+        sample::bench(block_count)
+    };
+    Some(Startup::Ready(Box::new(workspace), start_page))
+}
+
+/// `startup` as a `--simulate-…` option of a development build shows it.
+fn simulated(startup: Startup, simulation: Option<Simulation>) -> Startup {
     match (startup, simulation) {
         (Startup::Ready(workspace, start_page), Some(simulation))
             if !BUILD_KIND.is_installed_app() =>
@@ -197,16 +207,50 @@ pub fn open_from_args() -> Startup {
     }
 }
 
+/// Opens the atelier of `data_folder` with the keys of `vault`, on the
+/// workspace open last.
+fn open_atelier_in(data_folder: &Path, mut vault: Box<dyn KeyVault>) -> (Startup, Option<Atelier>) {
+    match open_atelier(data_folder, vault.as_mut()) {
+        Ok(OpenedAtelier::Ready(atelier)) => open_last_workspace(atelier, vault),
+        Ok(OpenedAtelier::New(new)) => (Startup::Onboarding(Box::new(new), vault), None),
+        Ok(OpenedAtelier::Locked(locked)) => {
+            (Startup::UnlockAtelier(Box::new(locked), vault), None)
+        }
+        Err(StoreError::AlreadyOpen(_)) => (Startup::AlreadyOpen, None),
+        Err(error) => (open_error(error, data_folder), None),
+    }
+}
+
+/// Opens the workspace of `atelier` that was open last, or another one on
+/// this computer.
+pub fn open_last_workspace(
+    atelier: Atelier,
+    mut vault: Box<dyn KeyVault>,
+) -> (Startup, Option<Atelier>) {
+    let Some((id, folder)) = workspaces::to_open(&atelier) else {
+        return (Startup::NoWorkspace(Box::new(atelier)), None);
+    };
+    let opened = atelier.open_workspace(id, vault.as_mut());
+    (show_opened(opened, &folder, vault), Some(atelier))
+}
+
+/// The data folder `--atelier` asked for; unset, the build's own.
+static CHOSEN_DATA_FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
 /// The folder of the plain key files `--insecure-dev-keys` asked for;
 /// unset, this device's keys are in the system keychain.
 static INSECURE_KEYS_FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Where this device keeps its keys: the system keychain, or the plain
-/// files of `--insecure-dev-keys`.
+/// files of `--insecure-dev-keys`. In the tests, in memory: they never touch
+/// the keychain of the computer they run on.
 pub fn this_device_vault() -> Box<dyn KeyVault> {
+    #[cfg(test)]
+    return Box::new(atelier_core::MemoryKeyVault::default());
+    #[cfg(not(test))]
     match INSECURE_KEYS_FOLDER.get() {
         Some(folder) => Box::new(InsecureFileKeyVault::new(folder)),
-        None => Box::new(SystemKeyVault),
+        None => Box::new(atelier_core::SystemKeyVault),
     }
 }
 
@@ -258,9 +302,27 @@ pub enum UpdateSimulation {
 /// The version a simulated update comes from.
 pub const SIMULATED_PREVIOUS_VERSION: &str = "0.0.0";
 
-/// Opens the encrypted workspace in `folder` with the keys of `vault`.
-fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
-    let opened = match open_workspace_folder(folder, vault.as_mut()) {
+/// Opens the workspace in `folder` alone, with the keys of `vault`: for
+/// `--workspace`. A folder without one gets one, with its welcome pages, whose
+/// recovery phrase is never shown.
+fn open_alone(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
+    match open_workspace_folder(folder, vault.as_mut()) {
+        Ok(OpenedFolder::New(mut new)) => {
+            log::info!("a workspace was made in the folder asked for");
+            let made = new.create(vault.as_mut()).map(OpenedFolder::Unlocked);
+            show_opened(made, folder, vault)
+        }
+        opened => show_opened(opened, folder, vault),
+    }
+}
+
+/// What to show of the workspace `opened` in `folder`.
+fn show_opened(
+    opened: Result<OpenedFolder, StoreError>,
+    folder: &Path,
+    vault: Box<dyn KeyVault>,
+) -> Startup {
+    let opened = match opened {
         Ok(opened) => opened,
         Err(StoreError::AlreadyOpen(_)) => return Startup::AlreadyOpen,
         Err(StoreError::WrongDatabase) => return Startup::WrongDatabase(folder.to_path_buf()),
@@ -268,16 +330,13 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
     };
     let failed_in_folder = |failure: OpenFailure| failure_in_folder(failure, folder);
     match opened {
-        OpenedFolder::Unlocked(workspace)
-            if workspace.is_waiting_for_its_pages().unwrap_or(false) =>
-        {
-            Startup::WaitingForPages(Box::new(workspace), vault)
-        }
         OpenedFolder::Unlocked(workspace) => match ready_to_show(workspace) {
             Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
             Err(failure) => failed_in_folder(failure),
         },
-        OpenedFolder::New(new) => Startup::Onboarding(Box::new(new), vault),
+        OpenedFolder::New(_) => {
+            failed_in_folder("this folder holds no workspace".to_string().into())
+        }
         OpenedFolder::Locked(locked) => Startup::AskPhrase(Box::new(locked), vault),
         OpenedFolder::DatabaseMissing(missing) => {
             Startup::DatabaseMissing(Box::new(missing), vault)
@@ -287,55 +346,6 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             Startup::Failed(failure) => failed_in_folder(failure),
             other => other,
         },
-    }
-}
-
-/// What a development build shows for a `--workspace` folder with no
-/// workspace yet.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NewFolderStart {
-    /// Straight to the editor: the onboarding is for real workspaces.
-    Editor,
-    /// `--onboarding`: the onboarding, to get the recovery phrase another
-    /// device joins with.
-    Onboarding,
-    /// `--join`: the phrase of a workspace to join (ADR 0086).
-    Join,
-}
-
-/// `startup` as a development build shows it: `new_folder_start` decides
-/// for a folder with no workspace yet. Without a `chosen_folder` on the
-/// command line, only [`NewFolderStart::Join`] skips the onboarding.
-fn development_start(
-    startup: Startup,
-    new_folder_start: NewFolderStart,
-    chosen_folder: bool,
-    folder: &Path,
-) -> Startup {
-    match (startup, new_folder_start) {
-        (Startup::Onboarding(new, vault), NewFolderStart::Join) => Startup::Join(new, vault),
-        (Startup::Onboarding(new, vault), NewFolderStart::Editor) if chosen_folder => {
-            create_without_onboarding(*new, vault, folder)
-        }
-        (startup, _) => startup,
-    }
-}
-
-/// Creates a new workspace (with its welcome pages) the way the
-/// onboarding's last screen does, without showing it: for a development
-/// build's `--workspace` folder. Its recovery phrase is never shown.
-fn create_without_onboarding(
-    mut new: NewWorkspace,
-    mut vault: Box<dyn KeyVault>,
-    folder: &Path,
-) -> Startup {
-    log::info!("development workspace: created without the onboarding");
-    match new.create(vault.as_mut()) {
-        Ok(workspace) => match ready_to_show(workspace) {
-            Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
-            Err(failure) => failure_in_folder(failure, folder),
-        },
-        Err(error) => open_error(error, folder),
     }
 }
 
@@ -439,31 +449,15 @@ fn unreadable_workspace(workspace: &mut Workspace) -> OpenFailure {
     }
 }
 
-/// The folder of the user's workspace: the one already in the app's data
-/// folder, or a new one (named after a fresh id) on first launch.
-fn default_workspace_folder() -> Result<PathBuf, String> {
-    let workspaces = app_data_folder()?.join("workspaces");
-    if let Ok(entries) = std::fs::read_dir(&workspaces) {
-        let mut existing: Vec<PathBuf> = entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.is_dir())
-            .collect();
-        // One workspace for now (choosing among several comes later): the
-        // oldest, as ids sort by creation time.
-        existing.sort();
-        if let Some(folder) = existing.into_iter().next() {
-            return Ok(folder);
-        }
-    }
-    Ok(workspaces.join(DocumentId::new().0.to_string()))
-}
-
 /// Where this build keeps its data (workspaces, backups, preferences): the
 /// folder each OS expects, named "Atelier" for the installed app (an
 /// official build or a local release candidate) and "Atelier Dev" for a
 /// development build, so that one can never change the installed app's
 /// workspace (ADRs 0039 and 0043 in the docs repository).
 pub(crate) fn app_data_folder() -> Result<PathBuf, String> {
+    if let Some(folder) = CHOSEN_DATA_FOLDER.get() {
+        return Ok(folder.clone());
+    }
     data_folder(BUILD_KIND.is_installed_app(), |name| {
         std::env::var_os(name).map(PathBuf::from)
     })
@@ -629,14 +623,10 @@ mod tests {
         Box::new(InsecureFileKeyVault::new(root.join("keys")))
     }
 
-    /// Ends the onboarding of a new folder the way its last screen does.
+    /// Makes a workspace in a new folder.
     fn create_workspace(folder: &Path, root: &Path) -> DocumentId {
-        let Startup::Onboarding(mut new, mut vault) = open_folder(folder, test_vault(root)) else {
-            panic!("a new folder starts with the onboarding");
-        };
-        let workspace = new.create(vault.as_mut()).expect("created");
-        let Ok((workspace, start_page)) = ready_to_show(workspace) else {
-            panic!("ready to show");
+        let Startup::Ready(workspace, start_page) = open_alone(folder, test_vault(root)) else {
+            panic!("a new folder gets a workspace");
         };
         assert!(workspace.document_count() > 1, "welcome pages");
         assert!(!workspace.has_unsaved_changes(), "saved at once");
@@ -644,11 +634,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_folder_has_the_onboarding_once_then_opens_directly() {
+    fn a_folder_opened_alone_gets_a_workspace_once() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
         let first_page = create_workspace(&folder, root.path());
-        match open_folder(&folder, test_vault(root.path())) {
+        match open_alone(&folder, test_vault(root.path())) {
             Startup::Ready(workspace, start_page) => {
                 assert_eq!(start_page, first_page, "same pages, not new ones");
                 assert_eq!(workspace.validate(), Ok(()));
@@ -659,7 +649,7 @@ mod tests {
 
     /// The workspace in `folder`, opened with the keys of the test folder.
     fn open_ready(folder: &Path, root: &Path) -> Workspace {
-        match open_folder(folder, test_vault(root)) {
+        match open_alone(folder, test_vault(root)) {
             Startup::Ready(workspace, _) => *workspace,
             _ => panic!("this computer has the key"),
         }
@@ -704,13 +694,42 @@ mod tests {
 
     #[test]
     fn leaving_before_the_phrase_is_confirmed_shows_a_phrase_again() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("workspace");
+        let data = tempfile::tempdir().unwrap();
         // Closed during the onboarding: the first launch's result is dropped.
-        drop(open_folder(&folder, test_vault(root.path())));
+        drop(open_atelier_in(data.path(), test_vault(data.path())));
         assert!(matches!(
-            open_folder(&folder, test_vault(root.path())),
-            Startup::Onboarding(..)
+            open_atelier_in(data.path(), test_vault(data.path())),
+            (Startup::Onboarding(..), None)
+        ));
+    }
+
+    #[test]
+    fn an_atelier_opens_on_its_workspace_and_waits_without_one() {
+        let data = tempfile::tempdir().unwrap();
+        let open = || open_atelier_in(data.path(), test_vault(data.path()));
+        let (Startup::Onboarding(mut new, mut vault), None) = open() else {
+            panic!("a new data folder starts with the onboarding");
+        };
+        let mut atelier = new.create(vault.as_mut()).unwrap();
+        let (Startup::NoWorkspace(_), None) = open_last_workspace(atelier, vault) else {
+            panic!("an atelier without a workspace waits for one");
+        };
+        let (Startup::NoWorkspace(held), None) = open() else {
+            panic!("still none");
+        };
+        atelier = *held;
+        drop(atelier.create_workspace("Home").unwrap());
+        drop(atelier);
+
+        let (Startup::Ready(workspace, _), Some(atelier)) = open() else {
+            panic!("this computer has the key");
+        };
+        assert_eq!(workspace.name(), "Home");
+        assert!(matches!(open().0, Startup::AlreadyOpen));
+        drop((workspace, atelier));
+        assert!(matches!(
+            open_atelier_in(data.path(), test_vault(&data.path().join("other computer"))),
+            (Startup::UnlockAtelier(..), None)
         ));
     }
 
@@ -735,7 +754,7 @@ mod tests {
         create_workspace(&folder, root.path());
         let other_computer = root.path().join("other computer");
         assert!(matches!(
-            open_folder(&folder, test_vault(&other_computer)),
+            open_alone(&folder, test_vault(&other_computer)),
             Startup::AskPhrase(..)
         ));
     }
@@ -744,55 +763,11 @@ mod tests {
     fn a_workspace_open_elsewhere_is_reported() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("workspace");
-        let first = open_folder(&folder, test_vault(root.path()));
-        assert!(matches!(first, Startup::Onboarding(..)));
+        let first = open_alone(&folder, test_vault(root.path()));
+        assert!(matches!(first, Startup::Ready(..)));
         assert!(matches!(
-            open_folder(&folder, test_vault(root.path())),
+            open_alone(&folder, test_vault(root.path())),
             Startup::AlreadyOpen
-        ));
-    }
-
-    #[test]
-    fn a_development_folder_is_created_without_the_onboarding() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("workspace");
-        let Startup::Onboarding(new, vault) = open_folder(&folder, test_vault(root.path())) else {
-            panic!("a new folder");
-        };
-        let Startup::Ready(workspace, _) = create_without_onboarding(*new, vault, &folder) else {
-            panic!("opened at once");
-        };
-        assert!(workspace.document_count() > 1, "welcome pages");
-        drop(workspace);
-        assert!(matches!(
-            open_folder(&folder, test_vault(root.path())),
-            Startup::Ready(..)
-        ));
-    }
-
-    #[test]
-    fn a_development_folder_shows_what_its_option_asks_for() {
-        let start = |option, chosen_folder| {
-            let root = tempfile::tempdir().unwrap();
-            let folder = root.path().join("workspace");
-            let new = open_folder(&folder, test_vault(root.path()));
-            development_start(new, option, chosen_folder, &folder)
-        };
-        assert!(matches!(
-            start(NewFolderStart::Editor, true),
-            Startup::Ready(..)
-        ));
-        assert!(matches!(
-            start(NewFolderStart::Editor, false),
-            Startup::Onboarding(..)
-        ));
-        assert!(matches!(
-            start(NewFolderStart::Onboarding, true),
-            Startup::Onboarding(..)
-        ));
-        assert!(matches!(
-            start(NewFolderStart::Join, true),
-            Startup::Join(..)
         ));
     }
 }
