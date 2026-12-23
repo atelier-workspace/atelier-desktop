@@ -8,13 +8,19 @@
 # for the Mac's password again (twice) after each rebuild. Signed with the
 # same certificate every time, the app keeps its permission.
 #
-# Setup, once per Mac: create a code-signing certificate in Keychain Access
-# (Certificate Assistant > Create a Certificate, type "Code Signing"), then
-# put its name in your shell profile (~/.zshrc):
+# The certificate is, in order:
 #
-#   export ATELIER_SIGNING_IDENTITY="<the certificate's name>"
+#   1. the one named by ATELIER_SIGNING_IDENTITY, if it is set;
+#   2. an "Apple Development" one, which Xcode makes for whoever builds the
+#      iPad app;
+#   3. none: the app runs unsigned, and the Keychain keeps asking. Create one
+#      in Keychain Access (Certificate Assistant > Create a Certificate, type
+#      "Code Signing"), then name it in ~/.zshrc:
 #
-# Without it, the app runs unsigned (and the Keychain keeps asking).
+#        export ATELIER_SIGNING_IDENTITY="<the certificate's name>"
+#
+# The Keychain still asks once per key the first time the app is signed with a
+# certificate: "Always Allow" then holds after every rebuild.
 #
 # Usage, from anywhere in the repository:
 #
@@ -41,11 +47,20 @@ app="target/${profile}/atelier"
 if [[ "$(uname)" == "Darwin" ]]; then
     identity="${ATELIER_SIGNING_IDENTITY:-}"
     if [[ -z "${identity}" ]]; then
-        echo "note: ATELIER_SIGNING_IDENTITY is not set, so the app is not signed:" \
-            "macOS will ask for the keychain again after each rebuild." >&2
+        # By its fingerprint: a name can stand for two certificates. Sorted,
+        # so that every build takes the same one.
+        identity="$(security find-identity -v -p codesigning |
+            awk '/"Apple Development/ { print $2 }' | sort | head -n 1)"
+    fi
+    if [[ -z "${identity}" ]]; then
+        echo "note: no code-signing certificate, so the app is not signed:" \
+            "macOS will ask for the keychain again after each rebuild" \
+            "(see the top of scripts/run.sh)." >&2
     else
-        # --force replaces the signature the linker gave the app.
-        codesign --force --sign "${identity}" "${app}"
+        # --force replaces the signature the linker gave the app. The
+        # identifier is fixed: the linker's changes with the build.
+        codesign --force --sign "${identity}" \
+            --identifier com.atelier-brainhelper.atelier.dev "${app}"
     fi
 fi
 
