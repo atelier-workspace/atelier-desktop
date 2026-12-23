@@ -19,6 +19,8 @@ mod phrase;
 #[cfg(any(target_os = "macos", test))]
 mod print;
 
+use std::path::PathBuf;
+
 use atelier_core::{KeyVault, NewWorkspace};
 use gpui::{Context, FocusHandle, Window, div, img, prelude::*, px};
 
@@ -27,6 +29,7 @@ use crate::key_screens::{button, screen_frame, title};
 use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, Appearance, TintChoice};
 use crate::window_frame;
+use crate::workspaces::Workspaces;
 use import::ImportChoice;
 use phrase::Phrase;
 
@@ -37,6 +40,12 @@ const WELCOME_TEXT: &str = "Your pages, databases and whiteboards, kept on this 
 /// The link of the first screen for a workspace that already exists on
 /// another device (ADR 0086).
 const JOIN_LABEL: &str = "Already use Atelier on another computer? Join its workspace";
+
+/// The first screen's texts when another workspace is added to those of
+/// this computer (ADR 0104).
+const ADD_TEXT: &str = "A new workspace, kept apart from the others, with its own recovery \
+    phrase.";
+const ADD_JOIN_LABEL: &str = "Or join a workspace that another computer has";
 
 /// Puts the onboarding window above the others, so that it is seen at
 /// launch. Call it once the window is open, while it is the only one.
@@ -111,17 +120,15 @@ impl OnboardingStep {
         Self::PhraseCheck,
     ];
 
-    /// The place of this screen in [`Self::ALL`].
-    fn index(self) -> usize {
-        match self {
-            Self::Welcome => 0,
-            Self::Appearance => 1,
-            Self::Import => 2,
-            Self::PhraseExplanation => 3,
-            Self::PhraseWords => 4,
-            Self::PhraseCheck => 5,
-        }
-    }
+    /// The screens of an added workspace: the look of this computer is
+    /// chosen already.
+    const ADDED: [Self; 5] = [
+        Self::Welcome,
+        Self::Import,
+        Self::PhraseExplanation,
+        Self::PhraseWords,
+        Self::PhraseCheck,
+    ];
 
     /// The button that leaves this screen forward.
     fn next_label(self) -> &'static str {
@@ -134,15 +141,20 @@ impl OnboardingStep {
         }
     }
 
-    /// The screen after this one, if any.
-    fn next(self) -> Option<Self> {
-        Self::ALL.get(self.index() + 1).copied()
+    /// The place of this screen among `steps`.
+    fn index_in(self, steps: &[Self]) -> usize {
+        steps.iter().position(|step| *step == self).unwrap_or(0)
     }
 
-    /// The screen before this one, if any.
-    fn previous(self) -> Option<Self> {
-        let previous_index = self.index().checked_sub(1)?;
-        Self::ALL.get(previous_index).copied()
+    /// The screen after this one among `steps`, if any.
+    fn next_in(self, steps: &[Self]) -> Option<Self> {
+        steps.get(self.index_in(steps) + 1).copied()
+    }
+
+    /// The screen before this one among `steps`, if any.
+    fn previous_in(self, steps: &[Self]) -> Option<Self> {
+        let previous_index = self.index_in(steps).checked_sub(1)?;
+        steps.get(previous_index).copied()
     }
 }
 
@@ -160,6 +172,9 @@ pub struct Onboarding {
     /// Where the chosen look is kept; without one it only lasts until the
     /// app closes.
     preferences_file: Option<PreferencesFile>,
+    /// When a workspace is added: those of this computer, and the folder of
+    /// the one to go back to.
+    added: Option<(Workspaces, PathBuf)>,
 }
 
 impl Onboarding {
@@ -177,7 +192,38 @@ impl Onboarding {
             focus_handle: cx.focus_handle(),
             preferences_file: None,
             used: false,
+            added: None,
         }
+    }
+
+    /// Makes this the onboarding of a workspace added to `workspaces`:
+    /// "Cancel" goes back to the one in `previous`.
+    pub fn add_to(&mut self, workspaces: Workspaces, previous: PathBuf) {
+        self.added = Some((workspaces, previous));
+    }
+
+    /// The screens of this onboarding, in order.
+    fn steps(&self) -> &'static [OnboardingStep] {
+        if self.added.is_some() {
+            &OnboardingStep::ADDED
+        } else {
+            &OnboardingStep::ALL
+        }
+    }
+
+    /// "Cancel": restarts on the workspace that was open.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        let Some((workspaces, previous)) = &self.added else {
+            return;
+        };
+        if let Err(error) = workspaces.open_next(previous) {
+            log::error!("the previous workspace couldn't be chosen: {error}");
+            return;
+        }
+        #[cfg(not(test))]
+        cx.restart();
+        #[cfg(test)]
+        cx.notify();
     }
 
     /// The first click or key: from then on the window stacks like any other.
@@ -235,7 +281,7 @@ impl Onboarding {
         if self.step == OnboardingStep::Import && !self.import.is_complete() {
             return;
         }
-        match self.step.next() {
+        match self.step.next_in(self.steps()) {
             Some(step) => self.show(Some(step), window, cx),
             None => self.create_workspace(window, cx),
         }
@@ -252,11 +298,19 @@ impl Onboarding {
             .max_w(px(460.))
             .text_center()
             .child(img("app-icon/atelier.svg").size(px(theme::ONBOARDING_ICON_SIZE)))
-            .child(title("Welcome to Atelier"))
+            .child(title(if self.added.is_some() {
+                "Add a workspace"
+            } else {
+                "Welcome to Atelier"
+            }))
             .child(
                 div()
                     .text_color(theme::palette(cx).text_muted)
-                    .child(WELCOME_TEXT),
+                    .child(if self.added.is_some() {
+                        ADD_TEXT
+                    } else {
+                        WELCOME_TEXT
+                    }),
             )
             .child(
                 div()
@@ -267,7 +321,11 @@ impl Onboarding {
                     .text_color(theme::palette(cx).accent)
                     .cursor_pointer()
                     .hover(|style| style.underline())
-                    .child(JOIN_LABEL)
+                    .child(if self.added.is_some() {
+                        ADD_JOIN_LABEL
+                    } else {
+                        JOIN_LABEL
+                    })
                     .on_click(cx.listener(|onboarding, _, window, cx| {
                         onboarding.join_instead(window, cx);
                     })),
@@ -276,14 +334,19 @@ impl Onboarding {
 
     /// "Back", one dot per screen, and the button to the next screen.
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let previous = self.step.previous();
-        let dots = OnboardingStep::ALL.map(|step| {
-            div().size(px(7.)).rounded_full().bg(if step == self.step {
-                theme::palette(cx).accent
-            } else {
-                theme::palette(cx).stroke_strong
+        let previous = self.step.previous_in(self.steps());
+        let current = self.step;
+        let dots: Vec<_> = self
+            .steps()
+            .iter()
+            .map(|step| {
+                div().size(px(7.)).rounded_full().bg(if *step == current {
+                    theme::palette(cx).accent
+                } else {
+                    theme::palette(cx).stroke_strong
+                })
             })
-        });
+            .collect();
         // Import waits for its files, the last button for the checked words.
         let next_is_ready = match self.step {
             OnboardingStep::Import => self.import.is_complete(),
@@ -297,13 +360,23 @@ impl Onboarding {
             .flex()
             .items_center()
             .justify_between()
-            .child(side().when(previous.is_some(), |side| {
-                side.child(
-                    button("onboarding-back", "Back", false, cx).on_click(cx.listener(
-                        move |onboarding, _, window, cx| onboarding.show(previous, window, cx),
-                    )),
-                )
-            }))
+            .child(
+                side()
+                    .when(previous.is_some(), |side| {
+                        side.child(button("onboarding-back", "Back", false, cx).on_click(
+                            cx.listener(move |onboarding, _, window, cx| {
+                                onboarding.show(previous, window, cx)
+                            }),
+                        ))
+                    })
+                    .when(previous.is_none() && self.added.is_some(), |side| {
+                        side.child(
+                            button("onboarding-cancel", "Cancel", false, cx).on_click(
+                                cx.listener(|onboarding, _, _, cx| onboarding.cancel(cx)),
+                            ),
+                        )
+                    }),
+            )
             .child(div().flex().gap(px(6.)).children(dots))
             .child(
                 side().justify_end().child(
@@ -420,16 +493,31 @@ mod tests {
     }
 
     #[test]
-    fn every_step_is_at_its_own_place_in_the_list() {
-        for (place, step) in OnboardingStep::ALL.into_iter().enumerate() {
-            assert_eq!(step.index(), place);
-        }
+    fn the_first_step_has_no_previous_and_the_last_no_next() {
+        let steps = &OnboardingStep::ALL;
+        assert_eq!(OnboardingStep::Welcome.previous_in(steps), None);
+        assert_eq!(OnboardingStep::PhraseCheck.next_in(steps), None);
     }
 
-    #[test]
-    fn the_first_step_has_no_previous_and_the_last_no_next() {
-        assert_eq!(OnboardingStep::Welcome.previous(), None);
-        assert_eq!(OnboardingStep::PhraseCheck.next(), None);
+    #[gpui::test]
+    fn an_added_workspace_can_be_cancelled_and_keeps_the_look(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("a temporary folder");
+        let workspaces = Workspaces::in_data_folder(data.path());
+        let previous = workspaces.new_folder();
+        let (root, onboarding, cx) = new_onboarding(cx);
+        onboarding.update(cx, |onboarding, cx| {
+            onboarding.add_to(workspaces.clone(), previous.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        click("onboarding-next", cx);
+        assert!(cx.debug_bounds("onboarding-import").is_some());
+        click("onboarding-back", cx);
+        click("onboarding-cancel", cx);
+
+        assert_eq!(workspaces.folder_to_open(), previous);
+        assert!(!root.path().join(atelier_core::KEYS_FILE_NAME).exists());
     }
 
     #[gpui::test]

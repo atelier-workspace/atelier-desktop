@@ -319,6 +319,11 @@ fn open_onboarding_window(
             // The "System" tint follows an accent changed meanwhile.
             system_accent::follow(window, cx);
             let mut onboarding = onboarding::Onboarding::new(new_workspace, vault, cx);
+            if let Some((workspaces, folder)) = startup::chosen_workspace()
+                && let Some(previous) = workspaces.open_before(&folder)
+            {
+                onboarding.add_to(workspaces, previous);
+            }
             // Without a home folder, the look isn't remembered.
             if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
                 onboarding.use_preferences_file(preferences_file);

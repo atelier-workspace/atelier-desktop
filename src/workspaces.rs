@@ -16,7 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use atelier_core::{DocumentId, KeyVault, WorkspaceSummary, workspaces_in};
+use atelier_core::{
+    DocumentId, KeyVault, RecoveryPhrase, WorkspaceSummary, folder_with_phrase, workspaces_in,
+};
 
 const WORKSPACES_FOLDER_NAME: &str = "workspaces";
 const CURRENT_FILE_NAME: &str = "current-workspace.txt";
@@ -63,6 +65,30 @@ impl Workspaces {
     /// A folder for a workspace about to be made or joined.
     pub fn new_folder(&self) -> PathBuf {
         self.root().join(DocumentId::new().0.to_string())
+    }
+
+    /// The workspace to go back to from `folder`, when `folder` is one
+    /// being added: the one open before.
+    pub fn open_before(&self, folder: &Path) -> Option<PathBuf> {
+        self.named_in(CURRENT_FILE_NAME)
+            .filter(|current| current != folder && current.is_dir())
+    }
+
+    /// The folder of the workspace `phrase` opens, if this computer has it
+    /// somewhere else than in `folder`.
+    pub fn already_holding(&self, phrase: &RecoveryPhrase, folder: &Path) -> Option<PathBuf> {
+        let folders = self.existing_folders();
+        let others = folders
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(|held| *held != folder);
+        match folder_with_phrase(others, phrase) {
+            Ok(found) => found.map(Path::to_path_buf),
+            Err(error) => {
+                log::warn!("the workspaces held couldn't be checked: {error}");
+                None
+            }
+        }
     }
 
     /// Opens `folder` at the next launch.
@@ -156,6 +182,19 @@ mod tests {
         workspaces.remember(&workspaces.root().join("a")).unwrap();
 
         assert!(workspaces.folder_to_open().ends_with("b"));
+    }
+
+    #[test]
+    fn only_a_workspace_being_added_has_one_to_go_back_to() {
+        let (_data, workspaces) = holding(&["a"]);
+        let open = workspaces.root().join("a");
+        let added = workspaces.new_folder();
+        assert_eq!(workspaces.open_before(&added), None, "a first launch");
+
+        workspaces.remember(&open).unwrap();
+
+        assert_eq!(workspaces.open_before(&added), Some(open.clone()));
+        assert_eq!(workspaces.open_before(&open), None);
     }
 
     #[test]

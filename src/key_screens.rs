@@ -187,12 +187,36 @@ impl UnlockScreen {
 }
 
 impl UnlockScreen {
+    /// "Back" from joining: the onboarding of a new workspace again.
+    fn leave_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PhraseTarget::Join(new_workspace) = &mut self.target else {
+            return;
+        };
+        let Some(new_workspace) = new_workspace.take() else {
+            return;
+        };
+        let vault = std::mem::replace(&mut self.vault, crate::startup::this_device_vault());
+        crate::open_onboarding_window(new_workspace, vault, cx);
+        window.remove_window();
+    }
+
     /// Takes the workspace another device holds, whose phrase is
     /// `phrase`, then looks for that device (`join_screen`).
     fn join(&mut self, phrase: &RecoveryPhrase, window: &mut Window, cx: &mut Context<Self>) {
         let PhraseTarget::Join(new_workspace) = &mut self.target else {
             return;
         };
+        // Never two copies of a workspace on one computer.
+        if let Some((workspaces, folder)) = crate::startup::chosen_workspace()
+            && workspaces.already_holding(phrase, &folder).is_some()
+        {
+            self.error = Some(
+                "This computer already has that workspace: switch to it from its name, at the \
+                 bottom of the sidebar."
+                    .into(),
+            );
+            return cx.notify();
+        }
         let Some(new_workspace) = new_workspace.take() else {
             return;
         };
@@ -264,6 +288,11 @@ impl Render for UnlockScreen {
                     div()
                         .flex()
                         .gap(px(10.))
+                        .when(matches!(self.target, PhraseTarget::Join(_)), |buttons| {
+                            buttons.child(button("join-back", "Back", false, cx).on_click(
+                                cx.listener(|screen, _, window, cx| screen.leave_join(window, cx)),
+                            ))
+                        })
                         .child(
                             button("paste", "Paste", false, cx)
                                 .on_click(cx.listener(|screen, _, _, cx| screen.paste(cx))),
